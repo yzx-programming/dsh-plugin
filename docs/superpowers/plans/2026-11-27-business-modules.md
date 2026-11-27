@@ -645,9 +645,10 @@ export function parseDecision(text, state) {
   if (state === 'reviewing') {
     if (SEND_WORDS.includes(t)) return { kind: 'send' };
     if (DISMISS_WORDS.includes(t)) return { kind: 'dismiss' };
-    const m = t.match(/^(?:修改|改|调整)[:：]?(.*)$/);
-    if (m) return { kind: 'revise', note: m[1] || t };
-    return { kind: 'revise', note: String(text || '').trim() };
+    const raw = String(text || '').trim();
+    const m = raw.match(/^(?:修改|改|调整)[:：]?\s*([\s\S]*)$/);
+    if (m) return { kind: 'revise', note: m[1] || raw };
+    return { kind: 'revise', note: raw };
   }
   return null;
 }
