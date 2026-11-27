@@ -1081,7 +1081,30 @@ window.__ModuleLoader__.load({
       link: 'var(--dsw-alias-link, #2f7dd1)',
       hover: 'var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.10))',
       accent: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
-      accentSoft: 'rgba(47,125,209,0.12)',
+      // 淡底一律用 color-mix 跟着主题变量走，别在 var() 后面拼 hex 透明度（拼出来是无效 CSS）
+      accentSoft: 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f7dd1) 12%, transparent)',
+      // 警示（到期 / 待审阅）：和宿主 warning 色一致，缺变量时回落到原来的琥珀色
+      warn: 'var(--dsw-alias-state-warn-primary, #d99a2b)',
+      page: 'transparent',
+    };
+
+    /** 把任意主题色按比例调成半透明，替代 color + '33' 这类无效写法。 */
+    function colorMix(color, percent) {
+      return 'color-mix(in srgb, ' + color + ' ' + percent + '%, transparent)';
+    }
+
+    // 工具栏下拉统一样式（消息 / 待办 / 事项工具栏共用，别各写一套字号圆角）
+    var TOOL_SELECT_STYLE = {
+      fontSize: 11.5,
+      background: DC.card2,
+      color: DC.dim,
+      border: '1px solid ' + DC.border,
+      borderRadius: 8,
+      padding: '4px 7px',
+      fontFamily: 'inherit',
+      cursor: 'pointer',
+      maxWidth: 190,
+      flex: '0 0 auto',
     };
 
     // ---------------------------------------------------------------- 小组件
@@ -1109,6 +1132,70 @@ window.__ModuleLoader__.load({
                 style: { fontSize: 11.5, color: DC.dimmer, textAlign: 'center', lineHeight: 1.8, maxWidth: 440 },
               },
               props.hint,
+            )
+          : null,
+      );
+    }
+
+    /** 取数中的骨架：几条灰条，别让视图先闪一下「空了」再跳出内容。 */
+    function LoadingBlock(props) {
+      var rows = props && props.rows ? props.rows : 4;
+      var bars = [];
+      for (var i = 0; i < rows; i++) {
+        bars.push(
+          h('div', {
+            key: i,
+            style: {
+              height: i === 0 ? 16 : 34,
+              borderRadius: 8,
+              background: DC.soft,
+              opacity: 0.55 - i * 0.06,
+            },
+          }),
+        );
+      }
+      return h(
+        'div',
+        {
+          role: 'status',
+          style: { display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 2px', minWidth: 0 },
+        },
+        h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, (props && props.label) || '正在加载…'),
+        bars,
+      );
+    }
+
+    /** 取数失败：错误文案 + 重试。重试回调由各视图传（reload / reloadShared）。 */
+    function LoadErrorState(props) {
+      return h(
+        'div',
+        {
+          role: 'alert',
+          style: {
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 8,
+            padding: '22px 16px',
+            border: '1px dashed ' + colorMix(DC.error, 28),
+            borderRadius: 12,
+            background: colorMix(DC.error, 6),
+            minWidth: 0,
+          },
+        },
+        h('span', { style: { fontSize: 12.5, color: DC.error, textAlign: 'center' } }, props.title || '数据读不出来'),
+        props.message
+          ? h(
+              'span',
+              { style: { fontSize: 11.5, color: DC.dimmer, textAlign: 'center', lineHeight: 1.75, maxWidth: 460, overflowWrap: 'anywhere' } },
+              String(props.message),
+            )
+          : null,
+        props.onRetry
+          ? h(
+              GhostButton,
+              { onClick: props.onRetry, title: props.retryHint || '再读一次' },
+              props.retryLabel || '重试',
             )
           : null,
       );
@@ -1583,7 +1670,7 @@ window.__ModuleLoader__.load({
             minWidth: 0,
             padding: '11px 12px',
             borderRadius: 12,
-            border: '1px solid ' + (hover ? DC.accent + '55' : DC.soft),
+            border: '1px solid ' + (hover ? colorMix(DC.accent, 34) : DC.soft),
             background: hover ? DC.card2 : DC.card,
             cursor: 'pointer',
             transition: 'background .15s ease, border-color .15s ease',
@@ -1685,9 +1772,14 @@ window.__ModuleLoader__.load({
       var [ownItems, setItems] = useState([]);
       var [ownLoop, setLoopActions] = useState([]);
       var [ownAuto, setAuto] = useState(null);
+      // 自取两态：/items 只在没订阅共享快照时才自取，就按它的状态给骨架 / 错误 + 重试
+      var [ownItemsState, setOwnItemsState] = useState({ status: 'idle', error: '' });
       var items = sharedItems || ownItems;
       var loopActions = sharedLoop || ownLoop;
       var auto = hasSharedAuto ? sharedAuto : ownAuto;
+      // 事项的加载 / 错误态：订阅了顶层共享快照就看父级给的，否则看自己那次 /items
+      var itemsLoading = sharedItems ? !!props.itemsLoading : ownItemsState.status === 'loading' || ownItemsState.status === 'idle';
+      var itemsError = sharedItems ? props.itemsError || '' : ownItemsState.status === 'error' ? ownItemsState.error : '';
       var [nowMs, setNowMs] = useState(function () {
         return Date.now();
       });
@@ -1695,12 +1787,20 @@ window.__ModuleLoader__.load({
       var alive = useRef(true);
 
       var loadItems = useCallback(function () {
+        // idle = 首次还没回来，给骨架而不是空态
+        setOwnItemsState(function (prev) {
+          return prev.status === 'error' ? prev : { status: 'loading', error: '' };
+        });
         return api('/items?module=')
           .then(function (payload) {
             if (!alive.current) return;
             setItems(payload && Array.isArray(payload.items) ? payload.items : []);
+            setOwnItemsState({ status: 'ready', error: '' });
           })
-          .catch(function () {});
+          .catch(function (error) {
+            if (!alive.current) return;
+            setOwnItemsState({ status: 'error', error: String(error && error.message ? error.message : error) });
+          });
       }, []);
       var loadLoop = useCallback(function () {
         return api('/loop/state')
@@ -1795,14 +1895,15 @@ window.__ModuleLoader__.load({
         if (m) return m.name || m.id;
         return id ? id : '通用';
       };
-      // biz 是 general 或模块已被停用时，落到第一个启用模块，别导航到不存在的模块
+      // 只认精确的模块 id：general / 已停用的模块不猜，交给调用方提示，别跳错业务线
       var resolveModule = function (id) {
-        return (id && moduleById(id)) || modules[0] || null;
+        if (!id || id === 'general') return null;
+        return moduleById(id);
       };
       var openItemsOf = function (id) {
         var target = resolveModule(id);
         if (!target) {
-          if (props.notify) props.notify('先在「模块管理」里建一个业务模块');
+          if (props.notify) props.notify('这条事项还没归入启用的业务线，先到「模块管理」里归属它');
           return;
         }
         if (props.goItems) props.goItems(target.id);
@@ -1810,7 +1911,7 @@ window.__ModuleLoader__.load({
       var openTodosOf = function (id) {
         var target = resolveModule(id);
         if (!target) {
-          if (props.notify) props.notify('先在「模块管理」里建一个业务模块');
+          if (props.notify) props.notify('这条待办还没归入启用的业务线，先到「模块管理」里归属它');
           return;
         }
         if (props.goTodos) props.goTodos(target.id);
@@ -1949,13 +2050,13 @@ window.__ModuleLoader__.load({
         { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(132px, 100%), 1fr))', gap: 10 } },
         h(StatTile, { label: '未读消息', value: feishu.unread || 0, tone: feishu.unread ? DC.accent : DC.text }),
         h(StatTile, { label: '未完成待办', value: allOpenTodos }),
-        h(StatTile, { label: '今日到期', value: dueToday.length, tone: dueToday.length ? '#d99a2b' : DC.text }),
+        h(StatTile, { label: '今日到期', value: dueToday.length, tone: dueToday.length ? DC.warn : DC.text }),
         h(StatTile, { label: 'P0 待办', value: p0Todos.length, tone: p0Todos.length ? DC.error : DC.text }),
         h(StatTile, { label: '事项总数', value: items.length }),
         h(StatTile, {
           label: '闭环待处理',
           value: loopActive.length,
-          tone: loopFailed ? DC.error : loopActive.length ? '#d99a2b' : DC.text,
+          tone: loopFailed ? DC.error : loopActive.length ? DC.warn : DC.text,
         }),
       );
 
@@ -2019,85 +2120,93 @@ window.__ModuleLoader__.load({
           open: true,
           extra: importantAll.length ? h(Pill, { text: '近 ' + importantRows.length + ' / ' + importantAll.length, color: DC.dimmer }) : null,
         },
-        importantRows.length
-          ? h(
-              'div',
-              { style: { display: 'flex', flexDirection: 'column' } },
-              importantRows.map(function (row) {
-                return h(
+        itemsError && !items.length
+          ? h(LoadErrorState, {
+              title: '事项读不出来',
+              message: itemsError,
+              onRetry: refreshAll,
+            })
+          : itemsLoading && !items.length
+            ? h(LoadingBlock, { label: '正在读重要事项…', rows: 3 })
+            : importantRows.length
+              ? h(
                   'div',
-                  {
-                    key: row.messageId || row.chatId + ':' + row.time,
-                    onClick: function () {
-                      openItemsOf(row.biz);
-                    },
-                    onMouseEnter: hoverOn,
-                    onMouseLeave: hoverOff,
-                    style: rowStyle,
-                  },
-                  h('span', {
-                    title: '紧急度 ' + (row.urgency || 'P2'),
-                    style: {
-                      width: 7,
-                      height: 7,
-                      flex: '0 0 auto',
-                      borderRadius: 999,
-                      background: URGENCY_COLORS[row.urgency] || DC.dimmer,
-                    },
+                  { style: { display: 'flex', flexDirection: 'column' } },
+                  importantRows.map(function (row) {
+                    return h(
+                      'div',
+                      {
+                        key: row.messageId || row.chatId + ':' + row.time,
+                        onClick: function () {
+                          openItemsOf(row.biz);
+                        },
+                        onMouseEnter: hoverOn,
+                        onMouseLeave: hoverOff,
+                        style: rowStyle,
+                      },
+                      h('span', {
+                        title: '紧急度 ' + (row.urgency || 'P2'),
+                        style: {
+                          width: 7,
+                          height: 7,
+                          flex: '0 0 auto',
+                          borderRadius: 999,
+                          background: URGENCY_COLORS[row.urgency] || DC.dimmer,
+                        },
+                      }),
+                      h(
+                        'span',
+                        {
+                          title: row.summary || '',
+                          style: {
+                            flex: '1 1 auto',
+                            minWidth: 0,
+                            fontSize: 12.2,
+                            color: DC.text,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          },
+                        },
+                        clip(row.summary || '（没有要点）', 64),
+                      ),
+                      h(
+                        'span',
+                        {
+                          style: {
+                            flex: '0 0 auto',
+                            maxWidth: 110,
+                            fontSize: 10.5,
+                            color: DC.dimmer,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          },
+                        },
+                        row.bizLabel || moduleLabel(row.biz),
+                      ),
+                      h(
+                        'span',
+                        { style: { flex: '0 0 auto', fontSize: 10.5, color: DC.dimmer, fontVariantNumeric: 'tabular-nums' } },
+                        clockOf(row.time),
+                      ),
+                    );
                   }),
-                  h(
-                    'span',
-                    {
-                      title: row.summary || '',
-                      style: {
-                        flex: '1 1 auto',
-                        minWidth: 0,
-                        fontSize: 12.2,
-                        color: DC.text,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      },
-                    },
-                    clip(row.summary || '（没有要点）', 64),
-                  ),
-                  h(
-                    'span',
-                    {
-                      style: {
-                        flex: '0 0 auto',
-                        maxWidth: 110,
-                        fontSize: 10.5,
-                        color: DC.dimmer,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      },
-                    },
-                    row.bizLabel || moduleLabel(row.biz),
-                  ),
-                  h(
-                    'span',
-                    { style: { flex: '0 0 auto', fontSize: 10.5, color: DC.dimmer, fontVariantNumeric: 'tabular-nums' } },
-                    clockOf(row.time),
-                  ),
-                );
-              }),
-            )
-          : h(DarkEmptyState, {
-              title: '暂无重要事项',
-              hint: '分诊判为报错 / 需求 / 提问，或紧急度 P0 / P1 的事项会出现在这里',
-            }),
+                )
+              : h(DarkEmptyState, {
+                  title: '暂无重要事项',
+                  hint: '分诊判为报错 / 需求 / 提问，或紧急度 P0 / P1 的事项会出现在这里',
+                }),
       );
 
       var loopPanel = h(
         Card,
         {
           title: '闭环待处理',
-          icon: h(IconCheck, { size: 13, color: '#d99a2b' }),
+          icon: h(IconCheck, { size: 13, color: DC.warn }),
           collapsible: false,
           open: true,
-          extra: loopActive.length ? h(Pill, { text: '近 ' + loopRows.length + ' / ' + loopActive.length, color: '#d99a2b' }) : null,
+          extra: loopActive.length ? h(Pill, { text: '近 ' + loopRows.length + ' / ' + loopActive.length, color: DC.warn }) : null,
         },
         loopRows.length
           ? h(
@@ -2388,8 +2497,8 @@ window.__ModuleLoader__.load({
             fontSize: Math.round(size * 0.42),
             fontWeight: 600,
             color: color,
-            background: color + '1f',
-            border: '1px solid ' + color + '33',
+            background: colorMix(color, 12),
+            border: '1px solid ' + colorMix(color, 20),
           },
         },
         initialOf(props.name),
@@ -2412,8 +2521,8 @@ window.__ModuleLoader__.load({
             padding: '0 6px',
             borderRadius: 999,
             color: props.solid ? '#fff' : color,
-            background: props.solid ? color : color + '18',
-            border: '1px solid ' + (props.solid ? color : color + '55'),
+            background: props.solid ? color : colorMix(color, 10),
+            border: '1px solid ' + (props.solid ? color : colorMix(color, 34)),
             whiteSpace: 'nowrap',
           },
         },
@@ -2744,7 +2853,7 @@ window.__ModuleLoader__.load({
             cursor: 'pointer',
             opacity: 1,
             background: props.selected ? DC.accentSoft : hovered ? DC.hover : 'transparent',
-            border: '1px solid ' + (props.selected ? DC.accent + '44' : 'transparent'),
+            border: '1px solid ' + (props.selected ? colorMix(DC.accent, 27) : 'transparent'),
           },
         },
         // 分类色条
@@ -2786,7 +2895,7 @@ window.__ModuleLoader__.load({
             h(Pill, { text: sceneOf(row, props.sum), color: DC.dimmer }),
             row.todoCreated ? h(Pill, { text: '待办', color: DC.accent }) : null,
             mentionsMe(row, props.meId, props.botId) ? h(Pill, { text: '@我', color: DC.error }) : null,
-            props.sum && (props.sum.u === 'P0' || props.sum.u === 'P1') ? h(Pill, { text: props.sum.u, color: props.sum.u === 'P0' ? DC.error : '#d99a2b' }) : null,
+            props.sum && (props.sum.u === 'P0' || props.sum.u === 'P1') ? h(Pill, { text: props.sum.u, color: props.sum.u === 'P0' ? DC.error : DC.warn }) : null,
             h('div', { style: { flex: 1 } }),
             row.dupCount > 1
               ? h(
@@ -2910,7 +3019,7 @@ window.__ModuleLoader__.load({
             margin: '8px 4px 0',
             padding: open ? '8px 12px' : '5px 12px',
             borderRadius: 12,
-            background: DC.accentSoft || DC.card,
+            background: DC.accentSoft,
             border: '1px solid ' + DC.soft,
             display: 'flex',
             flexDirection: 'column',
@@ -2952,7 +3061,7 @@ window.__ModuleLoader__.load({
                   },
                   style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: DC.dim, cursor: 'pointer', padding: '3px 4px', borderRadius: 6 },
                 },
-                u ? h('span', { style: { fontSize: 9.4, fontWeight: 700, color: u === 'P0' ? DC.error : '#d99a2b', flex: '0 0 auto' } }, u) : null,
+                u ? h('span', { style: { fontSize: 9.4, fontWeight: 700, color: u === 'P0' ? DC.error : DC.warn, flex: '0 0 auto' } }, u) : null,
                 h('span', { style: { flex: '0 0 auto', maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: DC.text, fontWeight: 600 } }, mainNameOf(row, props.meId)),
                 h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, (sums[row.id] || {}).s || row.text || ''),
               );
@@ -3289,6 +3398,28 @@ window.__ModuleLoader__.load({
         [current && current.id],
       );
 
+      // 三态自检：首次取数失败给「错误 + 重试」，还没回来给骨架，别先闪一屏空列表。
+      // 这里之后没有 hook，可以提前 return。
+      if (!state.data && state.status === 'error') {
+        return h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 } },
+          h(LoadErrorState, {
+            title: '飞书消息读不出来',
+            message: state.error,
+            onRetry: function () { load(false); },
+            retryHint: '重新读一次 /feishu/state',
+          }),
+        );
+      }
+      if (!state.data) {
+        return h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 } },
+          h(LoadingBlock, { label: '正在读飞书消息…', rows: 5 }),
+        );
+      }
+
       var sessionImages = function (row) {
         var out = [];
         enriched.forEach(function (r) {
@@ -3608,8 +3739,8 @@ window.__ModuleLoader__.load({
                 gap: 8,
                 fontSize: 11.5,
                 color: DC.error,
-                background: 'rgba(214,69,69,0.10)',
-                border: '1px solid rgba(214,69,69,0.28)',
+                background: colorMix(DC.error, 10),
+                border: '1px solid ' + colorMix(DC.error, 28),
                 borderRadius: 8,
                 padding: '6px 10px',
                 marginTop: 8,
@@ -3621,7 +3752,7 @@ window.__ModuleLoader__.load({
                   'button',
                   {
                     onClick: function () { openUrl(statusError.applyUrl); },
-                    style: { fontSize: 11, color: DC.error, background: 'transparent', border: '1px solid rgba(214,69,69,0.4)', borderRadius: 6, padding: '2px 8px', cursor: 'pointer' },
+                    style: { fontSize: 11, color: DC.error, background: 'transparent', border: '1px solid ' + colorMix(DC.error, 40), borderRadius: 6, padding: '2px 8px', cursor: 'pointer' },
                   },
                   '去申请权限',
                 )
@@ -3830,18 +3961,7 @@ window.__ModuleLoader__.load({
       })();
 
       // 顶部紧凑工具栏：分类 / 会话 / 状态 三个下拉 + 搜索框，替代原来的 300px 筛选树
-      var toolSelectStyle = {
-        fontSize: 11.5,
-        background: DC.card2,
-        color: DC.dim,
-        border: '1px solid ' + DC.border,
-        borderRadius: 8,
-        padding: '4px 7px',
-        fontFamily: 'inherit',
-        cursor: 'pointer',
-        maxWidth: 190,
-        flex: '0 0 auto',
-      };
+      var toolSelectStyle = TOOL_SELECT_STYLE;
       var catOptions = CAT_ORDER.map(function (key) {
         var n = catBase.filter(function (row) { return (row.category || 'other') === key; }).length;
         return { key: key, label: categoryLabel(key), n: n };
@@ -3935,7 +4055,7 @@ window.__ModuleLoader__.load({
             value: sort,
             onChange: function (ev) { setSort(ev.target.value); },
             title: '排序',
-            style: { fontSize: 10.8, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 6, padding: '2px 6px', cursor: 'pointer' },
+            style: toolSelectStyle,
           },
           h('option', { value: 'desc' }, '新→旧'),
           h('option', { value: 'asc' }, '旧→新'),
@@ -4036,8 +4156,8 @@ window.__ModuleLoader__.load({
 
       var list = h(
         'div',
-        { style: { flex: '1 1 360px', minWidth: 280, display: 'flex', flexDirection: 'column', borderRight: '1px solid ' + DC.soft, minHeight: 0, background: DC.card } },
-        h('div', { style: { padding: '0 8px' } }, toolbar, listHead, batchBar),
+        { style: { flex: '1 1 360px', minWidth: 'min(280px, 100%)', display: 'flex', flexDirection: 'column', borderRight: '1px solid ' + DC.soft, minHeight: 0, background: DC.card, boxSizing: 'border-box' } },
+        h('div', { style: { padding: '0 8px', flex: '0 0 auto' } }, toolbar, listHead, batchBar),
         h(
           'div',
           { ref: listRef, style: { flex: 1, overflowY: 'auto', minHeight: 0, paddingBottom: 8 } },
@@ -4089,7 +4209,7 @@ window.__ModuleLoader__.load({
           }),
                     listed.length ? null : h(DarkEmptyState, { title: '这里空了', hint: view === 'queue' ? '待处理队列清空了，休息一下' : '换个筛选条件看看' }),
         ),
-        h(Pager, { page: msgPageSafe, total: collapsed.length, size: 30, onPage: setMsgPage }),
+        h('div', { style: { flex: '0 0 auto' } }, h(Pager, { page: msgPageSafe, total: collapsed.length, size: 30, onPage: setMsgPage })),
       );
 
       // ------------------------------------------------------- L3 阅读窗
@@ -4107,7 +4227,7 @@ window.__ModuleLoader__.load({
         current
           ? h(
               'div',
-              { style: { flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '16px 24px' } },
+              { style: { flex: 1, overflowY: 'auto', overflowX: 'hidden', minHeight: 0, padding: '16px 24px' } },
               h(
                 'div',
                 { style: { maxWidth: 760, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 12 } },
@@ -4185,7 +4305,7 @@ window.__ModuleLoader__.load({
                         lineHeight: 1.5,
                         color: DC.dim,
                         background: DC.accentSoft,
-                        border: '1px solid ' + DC.accent + '33',
+                        border: '1px solid ' + colorMix(DC.accent, 20),
                         borderRadius: 12,
                         padding: '10px 14px',
                         cursor: 'pointer',
@@ -4197,7 +4317,7 @@ window.__ModuleLoader__.load({
                       { style: { display: 'flex', alignItems: 'flex-start', gap: 6, flexWrap: 'wrap' } },
                       h('span', { style: { color: DC.accent, flex: '0 0 auto' } }, '✦'),
                       h('span', { style: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' } }, currentSum.s),
-                      currentSum.u === 'P0' || currentSum.u === 'P1' ? h(Pill, { text: currentSum.u, color: currentSum.u === 'P0' ? DC.error : '#d99a2b' }) : null,
+                      currentSum.u === 'P0' || currentSum.u === 'P1' ? h(Pill, { text: currentSum.u, color: currentSum.u === 'P0' ? DC.error : DC.warn }) : null,
                     ),
                     h(
                       'div',
@@ -4530,7 +4650,7 @@ window.__ModuleLoader__.load({
           triage.todo
             ? h(
                 'div',
-                { style: { border: '1px solid ' + DC.accent + '44', borderRadius: 8, padding: 8, background: DC.accentSoft } },
+                { style: { border: '1px solid ' + colorMix(DC.accent, 27), borderRadius: 8, padding: 8, background: DC.accentSoft } },
                 h('div', { style: { fontSize: 10.5, color: DC.dimmer, marginBottom: 4 } }, '建议待办'),
                 h('div', { style: { fontSize: 12, fontWeight: 600 } }, triage.todo.title),
                 h(
@@ -4699,14 +4819,38 @@ window.__ModuleLoader__.load({
           : null,
       );
 
+      // 后台刷新失败（已有数据）也别闷着：顶部一条可重试的提示
+      var staleError = state.status === 'ready' && state.error && state.data
+        ? h(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                marginTop: 6,
+                padding: '5px 10px',
+                borderRadius: 8,
+                fontSize: 11,
+                color: DC.error,
+                background: colorMix(DC.error, 8),
+                border: '1px solid ' + colorMix(DC.error, 24),
+              },
+            },
+            h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } }, '刷新失败：' + state.error + '（显示的是上次数据）'),
+            h(GhostButton, { onClick: function () { load(false); }, title: '重新读一次' }, '重试'),
+          )
+        : null;
+
       return h(
         'div',
         {
           tabIndex: 0,
           onKeyDown: onKey,
-          style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 540, outline: 'none' },
+          style: { display: 'flex', flexDirection: 'column', height: '100%', flex: 1, minHeight: 0, outline: 'none' },
         },
         settings,
+        staleError,
         h(
           'div',
           {
@@ -4728,7 +4872,7 @@ window.__ModuleLoader__.load({
             focusCard,
             h(
               'div',
-              { style: { flex: 1, display: 'flex', minHeight: 0 } },
+              { style: { flex: 1, display: 'flex', minHeight: 0, minWidth: 0, overflow: 'hidden' } },
               list,
               h(
                 'div',
@@ -4743,7 +4887,7 @@ window.__ModuleLoader__.load({
                       top: 6,
                       right: 6,
                       bottom: 6,
-                      width: 348,
+                      width: 'min(348px, 100%)',
                       zIndex: 8,
                       display: 'flex',
                       borderRadius: 14,
@@ -4805,7 +4949,7 @@ window.__ModuleLoader__.load({
                 'div',
                 {
                   onClick: function (event) { event.stopPropagation(); },
-                  style: { width: 560, height: '100%', overflowY: 'auto', background: DC.card2, borderLeft: '1px solid ' + DC.border, padding: 14 },
+                  style: { width: 'min(560px, 100%)', maxWidth: '100%', height: '100%', overflowY: 'auto', background: DC.card2, borderLeft: '1px solid ' + DC.border, padding: 14, boxSizing: 'border-box' },
                 },
                 h(FeishuDrafts, { presets: presets, notify: notify, onCount: setDraftCount }),
               ),
@@ -4924,9 +5068,11 @@ window.__ModuleLoader__.load({
       };
 
       if (state.status === 'error') {
-        return h(DarkEmptyState, { title: '草稿读不出来', hint: state.error });
+        return h(LoadErrorState, { title: '草稿读不出来', message: state.error, onRetry: load });
       }
-
+      if (state.status === 'loading') {
+        return h(LoadingBlock, { label: '正在读草稿箱…', rows: 3 });
+      }
       var rows = state.drafts.filter(function (row) {
         return row.status !== 'discarded';
       });
@@ -5505,7 +5651,7 @@ window.__ModuleLoader__.load({
       if (!due) return { text: '无期限', color: DC.dimmer };
       var today = new Date().toISOString().slice(0, 10);
       if (due < today) return { text: '逾期 ' + due, color: DC.error };
-      if (due === today) return { text: '今天到期', color: '#d99a2b' };
+      if (due === today) return { text: '今天到期', color: DC.warn };
       return { text: due, color: DC.dimmer };
     }
 
@@ -5517,7 +5663,7 @@ window.__ModuleLoader__.load({
       notified: ['待确认', DC.dim],
       running: ['处理中', DC.accent],
       clarifying: ['待澄清', DC.accent],
-      reviewing: ['待审阅', '#d99a2b'],
+      reviewing: ['待审阅', DC.warn],
       sent: ['已发送', DC.ok],
       dismissed: ['已忽略', DC.dimmer],
       failed: ['失败', DC.error],
@@ -5659,7 +5805,7 @@ window.__ModuleLoader__.load({
                 fontSize: 10,
                 fontWeight: 700,
                 color: URGENCY_COLORS[priority] || DC.dimmer,
-                border: '1px solid ' + (URGENCY_COLORS[priority] || DC.dimmer) + '55',
+                border: '1px solid ' + colorMix(URGENCY_COLORS[priority] || DC.dimmer, 34),
                 borderRadius: 4,
                 padding: '0 4px',
                 flex: '0 0 auto',
@@ -5701,7 +5847,7 @@ window.__ModuleLoader__.load({
                   'span',
                   {
                     title: '同一事项被重复提交 ' + (item.bump + 1) + ' 次，已合并并提升优先级',
-                    style: { color: DC.error, border: '1px solid ' + DC.error + '66', borderRadius: 4, padding: '0 4px', fontWeight: 700 },
+                    style: { color: DC.error, border: '1px solid ' + colorMix(DC.error, 40), borderRadius: 4, padding: '0 4px', fontWeight: 700 },
                   },
                   '加急 ×' + (item.bump + 1),
                 )
@@ -6001,19 +6147,8 @@ window.__ModuleLoader__.load({
         todoBizCounts[k] = (todoBizCounts[k] || 0) + 1;
       });
       var bizLabels = Object.keys(todoBizCounts).sort(function (a, b) { return String(a).localeCompare(String(b), 'zh-CN'); });
-      // 工具栏下拉统一样式（与消息视图一致）
-      var toolSelectStyle = {
-        fontSize: 11.5,
-        background: DC.card2,
-        color: DC.dim,
-        border: '1px solid ' + DC.border,
-        borderRadius: 8,
-        padding: '4px 7px',
-        fontFamily: 'inherit',
-        cursor: 'pointer',
-        maxWidth: 190,
-        flex: '0 0 auto',
-      };
+      // 工具栏下拉统一样式（与消息视图共用一份）
+      var toolSelectStyle = TOOL_SELECT_STYLE;
 
       var dedupeBusy = useRef(false);
       var dedupeRun = function () {
@@ -6078,7 +6213,8 @@ window.__ModuleLoader__.load({
         mode === 'list'
           ? h(
               'div',
-              { style: { border: '1px solid ' + DC.soft, borderRadius: 10, overflow: 'hidden' } },
+              // 列表自己滚动：flex 撑满剩余高度 + minHeight:0，overflowY 才真的生效（原来 overflow:hidden 会把后面的待办裁掉）
+              { style: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', border: '1px solid ' + DC.soft, borderRadius: 10, boxSizing: 'border-box' } },
               pagedFiltered.length
                 ? (function () {
                     // 和消息同一套分类：外层消息分类（色点+名称），内层再按日期分组。
@@ -6161,7 +6297,8 @@ window.__ModuleLoader__.load({
             )
           : h(
               'div',
-              { style: { display: 'flex', gap: 10, alignItems: 'flex-start' } },
+              // 看板同样自己滚：撑满剩余高度再 overflowY，列多了才能往下翻
+              { style: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', display: 'flex', gap: 10, alignItems: 'flex-start' } },
               boardColumns.map(function (column) {
                 // 看板也是同一口径：先按模块过滤，再用和列表一致的 done 判定
                 var items = moduleRows.filter(function (row) {
@@ -6208,7 +6345,7 @@ window.__ModuleLoader__.load({
         var due2 = dueLabel(item.due);
         return h(
           'div',
-          { style: { width: 380, flex: '0 0 auto', border: '1px solid ' + DC.soft, borderRadius: 12, background: DC.card, padding: '14px 16px', overflowY: 'auto', minHeight: 0 } },
+          { style: { width: 'min(380px, 100%)', maxWidth: '100%', flex: '0 1 380px', border: '1px solid ' + DC.soft, borderRadius: 12, background: DC.card, padding: '14px 16px', overflowY: 'auto', minHeight: 0, boxSizing: 'border-box' } },
           h(
             'div',
             { style: { display: 'flex', alignItems: 'flex-start', gap: 8 } },
@@ -6221,7 +6358,7 @@ window.__ModuleLoader__.load({
             { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 } },
             h(Pill, { text: categoryLabel(item.cat || 'other'), color: catColor(item.cat || 'other') }),
             h(Pill, { text: item.bizLabel || '通用', color: DC.dimmer }),
-            item.priority ? h(Pill, { text: item.priority, color: item.priority === 'P0' ? DC.error : '#d99a2b' }) : null,
+            item.priority ? h(Pill, { text: item.priority, color: item.priority === 'P0' ? DC.error : DC.warn }) : null,
             due2.text ? h(Pill, { text: due2.text, color: due2.color }) : null,
           ),
           h(
@@ -6257,14 +6394,14 @@ window.__ModuleLoader__.load({
               h('select', {
                 value: item.priority || 'P2',
                 onChange: function (e) { api('/todos/update', { id: item.id, priority: e.target.value }).then(afterWrite).catch(writeError); },
-                style: { fontSize: 11, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.soft, borderRadius: 6, padding: '2px 4px', cursor: 'pointer' },
+                style: { fontSize: 11, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 6, padding: '2px 6px', cursor: 'pointer' },
               }, h('option', { value: 'P0' }, 'P0'), h('option', { value: 'P1' }, 'P1'), h('option', { value: 'P2' }, 'P2')),
               h('span', { style: { fontSize: 11, color: DC.dimmer, marginLeft: 4 } }, '截止'),
               h('input', {
                 type: 'date',
                 value: item.due || '',
                 onChange: function (e) { api('/todos/update', { id: item.id, due: e.target.value }).then(afterWrite).catch(writeError); },
-                style: { fontSize: 11, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.soft, borderRadius: 6, padding: '2px 4px', colorScheme: 'dark' },
+                style: { fontSize: 11, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 6, padding: '2px 6px', colorScheme: 'light dark', fontFamily: 'inherit' },
               }),
             ),
             h(GhostButton, { tone: 'danger', onClick: function () { remove(item); setSelTodo(''); }, title: '删除这条待办' }, '删除待办'),
@@ -6332,13 +6469,13 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { style: { display: 'flex', minHeight: 0, flex: 1 } },
+        { style: { display: 'flex', minHeight: 0, minWidth: 0, flex: 1, overflow: 'hidden' } },
         h(
           'div',
           { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0, padding: '4px 0 0 14px' } },
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', rowGap: 6 } },
+          { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', rowGap: 6, flex: '0 0 auto' } },
           h(
             'select',
             {
@@ -6390,7 +6527,7 @@ window.__ModuleLoader__.load({
                   padding: '5px 12px',
                   borderRadius: 999,
                   cursor: 'pointer',
-                  border: '1px solid ' + (active2 ? DC.accent + '66' : DC.soft),
+                  border: '1px solid ' + (active2 ? colorMix(DC.accent, 40) : DC.soft),
                   background: active2 ? DC.accentSoft : 'transparent',
                   color: active2 ? DC.accent : DC.dim,
                 },
@@ -6417,7 +6554,7 @@ window.__ModuleLoader__.load({
           ? moduleRows.length
             ? h(
                 'div',
-                { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 10, border: '1px dashed ' + DC.soft, fontSize: 11.5, color: DC.dim } },
+                { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 10, border: '1px dashed ' + DC.soft, fontSize: 11.5, color: DC.dim, flex: '0 0 auto', minWidth: 0 } },
                 h('span', { style: { color: DC.accent } }, '✓'),
                 '没有未完成的待办 · 下面 ' + done.length + ' 条已完成记录',
                 view !== 'done' ? h(GhostButton, { onClick: function () { setView('done'); } }, '只看已完成') : null,
@@ -6426,13 +6563,14 @@ window.__ModuleLoader__.load({
           : null,
         h(
           'div',
-          { style: { display: 'flex', gap: 14, minHeight: 0, flex: 1, alignItems: 'flex-start' } },
-          h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10 } },
+          // 父行拉伸到剩余高度：里面的 listBody 才有确定高度可滚，别用 flex-start 让列表被内容撑高后裁掉
+          { style: { display: 'flex', gap: 14, minHeight: 0, flex: 1, alignItems: 'stretch', overflow: 'hidden' } },
+          h('div', { style: { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 10, overflow: 'hidden' } },
         listBody,
-        h(Pager, { page: todoPageSafe, total: filtered.length, size: 30, onPage: setTodoPage }),
+        h('div', { style: { flex: '0 0 auto' } }, h(Pager, { page: todoPageSafe, total: filtered.length, size: 30, onPage: setTodoPage })),
         h(
           'div',
-          { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+          { style: { display: 'flex', gap: 6, alignItems: 'center', flex: '0 0 auto' } },
           h(TextInput, {
             value: draft,
             placeholder: '加一条待办，回车保存',
@@ -6522,7 +6660,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { style: { display: 'grid', gridTemplateColumns: 'minmax(200px, 260px) minmax(0, 1fr)', gap: 12, alignItems: 'start' } },
+        { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: 12, alignItems: 'start' } },
         h(
           Card,
           {
@@ -6639,7 +6777,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { style: { display: 'grid', gridTemplateColumns: 'minmax(240px, 320px) minmax(0, 1fr)', gap: 12, alignItems: 'start' } },
+        { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: 12, alignItems: 'start' } },
         h(
           Card,
           {
@@ -7335,7 +7473,9 @@ window.__ModuleLoader__.load({
                         hint: categoryLabel(row.category),
                         right: clockOf(row.time),
                         onClick: function () {
-                          if (props.go) props.go('feishu');
+                          // 按这条消息真实归属跳，别落到「最忙的模块」上
+                          if (props.goMessage) props.goMessage(row.id);
+                          else if (props.go) props.go('feishu');
                         },
                       });
                     }),
@@ -7377,7 +7517,9 @@ window.__ModuleLoader__.load({
                         hint: row.done ? '已做完' : '没做完',
                         dim: !!row.done,
                         onClick: function () {
-                          if (props.go) props.go('todos');
+                          // 按这条待办真实归属跳，通用待办留在当前线并提示
+                          if (props.goTodoById) props.goTodoById(row.id);
+                          else if (props.go) props.go('todos');
                         },
                       });
                     }),
@@ -7462,7 +7604,7 @@ window.__ModuleLoader__.load({
 
       var items = sharedItems || state.items || [];
       var status = hasSharedItems ? (props.itemsLoading ? 'loading' : 'ready') : state.status;
-      var loadError = hasSharedItems ? '' : state.error;
+      var loadError = hasSharedItems ? props.itemsError || '' : state.error;
       var counts = { important: 0, all: items.length, todo: 0 };
       items.forEach(function (row) {
         if (row.important) counts.important += 1;
@@ -7486,9 +7628,21 @@ window.__ModuleLoader__.load({
 
       var list = null;
       if (status === 'loading') {
-        list = h('div', { style: { fontSize: 12, color: DC.dimmer, padding: 10 } }, '正在读这个模块的事项…');
+        list = h(LoadingBlock, { label: '正在读这个模块的事项…', rows: 4 });
       } else if (status === 'error' && !items.length) {
-        list = h(DarkEmptyState, { title: '事项读不出来', hint: loadError + '。60 秒后会自动重试一次，切走再回来也行。' });
+        list = h(LoadErrorState, {
+          title: '事项读不出来',
+          message: loadError,
+          // 共享快照失败由顶层重拉；本视图自取就自己再读一次
+          onRetry: hasSharedItems ? props.onRetry : function () { load(false); },
+        });
+      } else if (!items.length && hasSharedItems && loadError) {
+        // 共享快照拉失败且过滤后没内容：也给错误 + 重试，别显示成「这个模块还没有事项」
+        list = h(LoadErrorState, {
+          title: '事项读不出来',
+          message: loadError,
+          onRetry: props.onRetry,
+        });
       } else if (!items.length) {
         list = h(DarkEmptyState, {
           title: '这个模块还没有事项',
@@ -7606,10 +7760,11 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        // 事项是长列表：根容器撑满高度，列表区自己滚动（overflowY:auto + minHeight:0），不然模块视图 overflow:hidden 会裁掉后面的事项
+        { style: { display: 'flex', flexDirection: 'column', gap: 10, flex: 1, minHeight: 0, minWidth: 0 } },
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+          { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: '0 0 auto' } },
           filters.map(function (item) {
             var active = filter === item[0];
             var count = counts[item[0]] || 0;
@@ -7626,7 +7781,7 @@ window.__ModuleLoader__.load({
                   borderRadius: 999,
                   cursor: 'pointer',
                   fontFamily: 'inherit',
-                  border: '1px solid ' + (active ? DC.accent + '66' : DC.soft),
+                  border: '1px solid ' + (active ? colorMix(DC.accent, 40) : DC.soft),
                   background: active ? DC.accentSoft : 'transparent',
                   color: active ? DC.accent : DC.dim,
                 },
@@ -7639,7 +7794,11 @@ window.__ModuleLoader__.load({
             ? h('span', { style: { fontSize: 10.5, color: DC.error } }, loadError)
             : null,
         ),
-        list,
+        h(
+          'div',
+          { style: { flex: 1, minHeight: 0, minWidth: 0, overflowY: 'auto', overflowX: 'hidden', paddingRight: 2 } },
+          list,
+        ),
       );
     }
 
@@ -7675,9 +7834,9 @@ window.__ModuleLoader__.load({
               gap: 8,
               flexWrap: 'wrap',
               padding: '5px 10px',
-              border: '1px solid ' + (loopWarn ? DC.error + '55' : DC.soft),
+              border: '1px solid ' + (loopWarn ? colorMix(DC.error, 34) : DC.soft),
               borderRadius: 9,
-              background: loopWarn ? 'rgba(214,69,69,0.08)' : DC.card,
+              background: loopWarn ? colorMix(DC.error, 8) : DC.card,
               fontSize: 11.5,
               color: loopWarn ? DC.error : DC.dim,
             },
@@ -7709,7 +7868,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } },
+        { style: { display: 'flex', flexDirection: 'column', height: '100%', flex: 1, minHeight: 0 } },
         h(
           'div',
           { style: { flex: '0 0 auto', display: 'flex', flexDirection: 'column', gap: 8, padding: '2px 2px 8px' } },
@@ -7920,7 +8079,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 } }, control),
         );
       };
-      var selectStyle = { fontSize: 12, background: DC.card2, color: DC.text, border: '1px solid ' + DC.border, borderRadius: 8, padding: '5px 7px', fontFamily: 'inherit', maxWidth: 320 };
+      var selectStyle = { fontSize: 12, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 8, padding: '5px 7px', fontFamily: 'inherit', maxWidth: 320, cursor: 'pointer' };
 
       var chatIndex = {};
       meta.chats.forEach(function (row) {
@@ -7955,7 +8114,7 @@ window.__ModuleLoader__.load({
               cursor: 'pointer',
               fontFamily: 'inherit',
               textAlign: 'left',
-              border: '1px solid ' + (selected ? DC.accent + '55' : 'transparent'),
+              border: '1px solid ' + (selected ? colorMix(DC.accent, 34) : 'transparent'),
               background: selected ? DC.accentSoft : 'transparent',
               color: selected ? DC.accent : DC.dim,
               fontSize: 11.8,
@@ -8015,7 +8174,7 @@ window.__ModuleLoader__.load({
             ),
             h(
               'div',
-              { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 2, maxHeight: 220, overflowY: 'auto', border: '1px solid ' + DC.soft, borderRadius: 8, padding: 4 } },
+              { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(220px, 100%), 1fr))', gap: 2, maxHeight: 220, overflowY: 'auto', border: '1px solid ' + DC.soft, borderRadius: 8, padding: 4 } },
               extraChats.map(function (id) {
                 return chatRow(id, true, true);
               }),
@@ -8128,7 +8287,7 @@ window.__ModuleLoader__.load({
       });
       var notifyChat = reg ? reg.notifyChat || '' : '';
       var p2pRouting = reg ? reg.p2pRouting || 'ai' : 'ai';
-      var selectStyle = { fontSize: 11.5, background: DC.card2, color: DC.text, border: '1px solid ' + DC.border, borderRadius: 8, padding: '5px 7px', fontFamily: 'inherit', maxWidth: 320 };
+      var selectStyle = { fontSize: 11.5, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 8, padding: '5px 7px', fontFamily: 'inherit', maxWidth: 320, cursor: 'pointer' };
       // 群列表检索：群名和 chat_id 都参与匹配；通知群可能还没被采集到，单独兜底显示
       var notifyKeyword = notifyQuery.trim().toLowerCase();
       var notifyGroups = groups.filter(function (row) {
@@ -8329,7 +8488,7 @@ window.__ModuleLoader__.load({
                       cursor: selected ? 'default' : 'pointer',
                       fontFamily: 'inherit',
                       textAlign: 'left',
-                      border: '1px solid ' + (selected ? DC.accent + '55' : 'transparent'),
+                      border: '1px solid ' + (selected ? colorMix(DC.accent, 34) : 'transparent'),
                       borderLeft: '2px solid ' + (selected ? DC.accent : 'transparent'),
                       background: selected ? DC.accentSoft : 'transparent',
                       color: selected ? DC.accent : DC.dim,
@@ -8549,6 +8708,12 @@ window.__ModuleLoader__.load({
       var [sub, setSub] = useState(function () {
         try {
           var saved = JSON.parse(localStorage.getItem('aiw.nav.v3') || 'null');
+          // 模块线优先用它记住的子菜单（无记忆时默认「消息」）；「全部」/工具沿用上次的 sub
+          var savedSel = saved && saved.sel;
+          var stored = saved && saved.lineSubs;
+          if (savedSel && savedSel.kind === 'line' && savedSel.id && savedSel.id !== 'all' && stored && typeof stored === 'object') {
+            if (SUB_KEYS.indexOf(stored[savedSel.id]) >= 0) return stored[savedSel.id];
+          }
           if (saved && SUB_KEYS.indexOf(saved.sub) >= 0) return saved.sub;
         } catch (err) {}
         return 'feishu';
@@ -8561,11 +8726,38 @@ window.__ModuleLoader__.load({
           return true;
         }
       });
+      // 每条业务线各自记住上次停在哪个子菜单：切走再回来恢复，没记忆默认「消息」
+      var [lineSubs, setLineSubs] = useState(function () {
+        try {
+          var saved = JSON.parse(localStorage.getItem('aiw.nav.v3') || 'null');
+          var stored = saved && saved.lineSubs;
+          var out = {};
+          if (stored && typeof stored === 'object') {
+            Object.keys(stored).forEach(function (key) {
+              if (key && SUB_KEYS.indexOf(stored[key]) >= 0) out[key] = stored[key];
+            });
+          }
+          return out;
+        } catch (err) {
+          return {};
+        }
+      });
+      // 运行时也留一份 ref：navigate 里要同步读「上一条线的子菜单」，不能等 state 更新
+      var lineSubsRef = useRef(lineSubs);
+      lineSubsRef.current = lineSubs;
+      var rememberSub = function (moduleId, nextSub) {
+        if (!moduleId || moduleId === 'all' || SUB_KEYS.indexOf(nextSub) < 0) return;
+        if (lineSubsRef.current[moduleId] === nextSub) return;
+        var next = Object.assign({}, lineSubsRef.current);
+        next[moduleId] = nextSub;
+        lineSubsRef.current = next;
+        setLineSubs(next);
+      };
       useEffect(function () {
         try {
-          localStorage.setItem('aiw.nav.v3', JSON.stringify({ sel: sel, sub: sub, lineOpen: lineOpen }));
+          localStorage.setItem('aiw.nav.v3', JSON.stringify({ sel: sel, sub: sub, lineOpen: lineOpen, lineSubs: lineSubs }));
         } catch (err) {}
-      }, [sel, sub, lineOpen]);
+      }, [sel, sub, lineOpen, lineSubs]);
       var [adminOpen, setAdminOpen] = useState(false);
       var [toast, setToast] = useState('');
       var [search, setSearch] = useState('');
@@ -8574,6 +8766,7 @@ window.__ModuleLoader__.load({
       var [autoShell, setAutoShell] = useState(null);
       var [sharedItems, setSharedItems] = useState([]);
       var [sharedItemsReady, setSharedItemsReady] = useState(false);
+      var [sharedItemsError, setSharedItemsError] = useState('');
       var [sharedLoop, setSharedLoop] = useState({ actions: [], notifyChat: '', ready: false, error: '' });
       // 顶层单一轮询：/feishu/auto、/items、/loop/state 只在这里各拉一遍，组件经 props 订阅同一份快照。
       // alive 用 ref：定时器 / 手动刷新回调都读它，卸载后回来的结果一律不 setState。
@@ -8593,9 +8786,13 @@ window.__ModuleLoader__.load({
             if (!sharedAlive.current) return;
             setSharedItems(payload && Array.isArray(payload.items) ? payload.items : []);
             setSharedItemsReady(true);
+            setSharedItemsError('');
           })
-          .catch(function () {
-            if (sharedAlive.current) setSharedItemsReady(true);
+          .catch(function (error) {
+            if (!sharedAlive.current) return;
+            // 失败也要结束骨架，但把错误留给事项视图显示「错误 + 重试」
+            setSharedItemsReady(true);
+            setSharedItemsError(String(error && error.message ? error.message : error));
           });
       }, []);
       var loadShellLoop = useCallback(function () {
@@ -8740,7 +8937,6 @@ window.__ModuleLoader__.load({
       var fsum = S.feishu || {};
       // 业务模块注册表：/state 里的 modules 是注册表对象，模块数组在 .modules 里
       var modules = (S.modules && S.modules.modules) || [];
-      var moduleCounts = fsum.moduleCounts || {};
       var enabledModules = modules
         .filter(function (m) {
           return m && m.enabled !== false;
@@ -8805,26 +9001,50 @@ window.__ModuleLoader__.load({
       var lineId = sel.kind === 'line' ? sel.id : '';
       var activeModule = lineId && lineId !== 'all' ? moduleById(lineId) : null;
       var isModuleLine = !!activeModule;
+      // 在模块线里直接点时也记一笔，刷新后能回到同一个子菜单（navigate 只覆盖「切走」这一半）
+      useEffect(function () {
+        if (activeModule && sub) rememberSub(activeModule.id, sub);
+      }, [activeModule && activeModule.id, sub]);
 
-      // 在「全部」/工具里发起跳转、又不知道属于哪个模块时，挑最忙的那个模块兜底
-      var moduleWithMost = function (countOf) {
-        var best = null;
-        var bestN = -1;
-        enabledModules.forEach(function (m) {
-          var n = Number(countOf(m)) || 0;
-          if (n > bestN) {
-            bestN = n;
-            best = m;
-          }
+      // 找消息 / 待办真正归属的模块，跳转按这个来，别再「挑最忙的模块」猜
+      var messageRowById = function (id) {
+        var rows = (fsum && fsum.recent) || [];
+        var found = null;
+        rows.forEach(function (row) {
+          if (row && row.id === id) found = row;
         });
-        return best;
+        return found;
       };
-      var fallbackModuleForFeishu = function () {
-        return moduleWithMost(function (m) { return moduleCounts[m.id] || 0; }) || enabledModules[0] || null;
+      // 消息在完整快照里带 module；/state 的 recent 只有 bizAi，按同一套归属规则（绑定 > 关键词 > AI 业务线）还原
+      var moduleIdOfMessageRow = function (row) {
+        if (!row) return '';
+        if (row.module) return String(row.module);
+        return moduleIdOfItem({ chatId: row.chatId, chatName: row.chatName, biz: row.bizAi || row.biz }, enabledModules);
       };
-      var fallbackModuleForTodo = function () {
-        // 和侧栏角标同口径，别按另一套算法挑目标模块
-        return moduleWithMost(function (m) { return openBadgeOf(m.id); }) || enabledModules[0] || null;
+      // 待办的模块归属：module 字段优先，被整表回存洗掉时回退 rule 里的 module:<id> 镜像
+      var todoModuleIdOf = function (row) {
+        if (!row) return '';
+        var direct = String(row.module || '');
+        if (direct) return direct;
+        var rule = String(row.rule || '');
+        if (rule.indexOf('module:') === 0) return rule.slice('module:'.length);
+        return '';
+      };
+      var moduleOfMessage = function (messageId) {
+        if (!messageId) return '';
+        var moduleId = moduleIdOfMessageRow(messageRowById(messageId));
+        if (!moduleId) {
+          // 消息不在 recent 窗口里时，借它建出来的待办反查归属
+          var todoId = todoByMessage[messageId];
+          var todoRow = todoId ? todoRowById(todoId) : null;
+          moduleId = todoModuleIdOf(todoRow) || String((todoRow && todoRow.biz) || '');
+        }
+        return moduleId || 'general';
+      };
+      // 「通用」或模块已停用/不存在：要么留在当前模块线，要么提示，不强行跳到别的业务线
+      var targetModuleOrNull = function (moduleId) {
+        if (!moduleId || moduleId === 'general') return null;
+        return moduleById(moduleId);
       };
 
       // 统一导航入口：sel = 第一列选中（业务线/工具），sub = 模块子菜单
@@ -8832,9 +9052,18 @@ window.__ModuleLoader__.load({
       var navigate = function (targetSel, targetSub, opts) {
         if (!targetSel) return;
         var changed = !sel || targetSel.kind !== sel.kind || targetSel.id !== sel.id;
+        // 离开某条模块线时，记住它停在哪个子菜单；切回来再恢复
+        if (activeModule) rememberSub(activeModule.id, sub);
+        var nextSub = sub;
+        if (targetSub) {
+          nextSub = SUB_KEYS.indexOf(targetSub) >= 0 ? targetSub : 'feishu';
+        } else if (changed && targetSel.kind === 'line') {
+          var remembered = targetSel.id !== 'all' ? lineSubsRef.current[targetSel.id] : '';
+          nextSub = SUB_KEYS.indexOf(remembered) >= 0 ? remembered : 'feishu';
+        }
         setSel(targetSel);
-        if (targetSub) setSub(SUB_KEYS.indexOf(targetSub) >= 0 ? targetSub : 'feishu');
-        else if (changed && targetSel.kind === 'line') setSub('feishu');
+        if (nextSub !== sub) setSub(nextSub);
+        if (targetSel.kind === 'line' && targetSel.id !== 'all') rememberSub(targetSel.id, nextSub);
         // 换业务线时清掉上一条线的定位参数，避免新模块里跳到别的模块的消息/待办
         if (changed && !(opts && opts.keepInit)) {
           setTodoInit(null);
@@ -8847,34 +9076,45 @@ window.__ModuleLoader__.load({
       };
 
       var goTodo = function (id) {
-        if (id) setTodoInit({ id: id, nonce: Date.now() });
         var target = activeModule;
-        if (id) {
-          var row = todoRowById(id);
-          var byBiz = row && row.biz ? moduleById(String(row.biz)) : null;
-          if (byBiz) target = byBiz;
-        }
-        if (!target) target = fallbackModuleForTodo();
-        if (!target) {
-          notify('先在「模块管理」里建一个业务模块');
+        var row = id ? todoRowById(id) : null;
+        var moduleId = todoModuleIdOf(row) || String((row && row.biz) || '');
+        var resolved = targetModuleOrNull(moduleId);
+        if (resolved) target = resolved;
+        else if (id) {
+          // 通用待办 / 模块不存在：留在当前业务线，别猜一条线跳过去
+          notify('这条待办属于通用，还没归入业务线');
+          if (!target) return;
+        } else if (!target) {
+          notify('先在左侧选一条业务线，再看它的待办');
           return;
         }
+        if (id) setTodoInit({ id: id, nonce: Date.now() });
         navigate({ kind: 'line', id: target.id }, 'todos', { keepInit: true });
       };
 
       var goFeishu = function (patch) {
-        if (patch) setFeishuInit(Object.assign({}, patch, { nonce: Date.now() }));
         var target = activeModule;
-        if (!target && patch && patch.messageId) {
-          var todoId = todoByMessage[patch.messageId];
-          var row = todoId ? todoRowById(todoId) : null;
-          if (row && row.biz) target = moduleById(String(row.biz));
-        }
-        if (!target) target = fallbackModuleForFeishu();
-        if (!target) {
-          notify('先在「模块管理」里建一个业务模块');
+        var messageId = patch && patch.messageId;
+        if (messageId) {
+          var resolved = targetModuleOrNull(moduleOfMessage(messageId));
+          if (resolved) target = resolved;
+          if (!target) {
+            notify('这条消息属于通用，还没归入业务线');
+            return;
+          }
+        } else if (!target && patch && patch.toggleSettings) {
+          // 顶栏「设置」是全局入口，没有定位目标时落到第一个启用模块（顺序确定，不按未读数猜）
+          target = enabledModules[0] || null;
+          if (!target) {
+            notify('先在「模块管理」里建一个业务模块');
+            return;
+          }
+        } else if (!target) {
+          notify('先在左侧选一条业务线，再看它的消息');
           return;
         }
+        if (patch) setFeishuInit(Object.assign({}, patch, { nonce: Date.now() }));
         navigate({ kind: 'line', id: target.id }, 'feishu', { keepInit: true });
       };
 
@@ -8934,7 +9174,7 @@ window.__ModuleLoader__.load({
               padding: '7px 9px',
               borderRadius: 9,
               cursor: 'pointer',
-              border: '1px solid ' + (active ? DC.accent + '44' : 'transparent'),
+              border: '1px solid ' + (active ? colorMix(DC.accent, 27) : 'transparent'),
               background: active ? DC.accentSoft : 'transparent',
               color: active ? DC.accent : DC.dim,
               fontSize: 12.8,
@@ -9052,7 +9292,7 @@ window.__ModuleLoader__.load({
                         lineHeight: 1,
                         color: active ? DC.accent : DC.dimmer,
                         background: active ? DC.accentSoft : DC.soft,
-                        border: '1px solid ' + (active ? DC.accent + '44' : DC.soft),
+                        border: '1px solid ' + (active ? colorMix(DC.accent, 27) : DC.soft),
                       },
                     },
                     initialOf(m.name || m.id),
@@ -9216,12 +9456,14 @@ window.__ModuleLoader__.load({
 
       var body = null;
       if (data.state.status === 'error') {
-        body = h(DarkEmptyState, {
+        body = h(LoadErrorState, {
           title: '工作台的数据读不出来',
-          hint: data.state.error + '。本机接口要重启一次 DSH 才会生效；如果不是这个原因，把这句话发给我看看。',
+          message: data.state.error + '。本机接口要重启一次 DSH 才会生效；如果不是这个原因，把这句话发给我看看。',
+          onRetry: data.reload,
+          retryLabel: '重试',
         });
       } else if (!data.state.data) {
-        body = h('div', { style: { fontSize: 12, color: DC.dimmer, padding: 10 } }, '正在读本地数据…');
+        body = h(LoadingBlock, { label: '正在读本地数据…', rows: 5 });
       } else if (sel.kind === 'util') {
         if (sel.id === 'search') {
           body = h(SearchView, {
@@ -9254,6 +9496,8 @@ window.__ModuleLoader__.load({
           reload: data.reload,
           reloadShared: reloadShared,
           items: sharedItems,
+          itemsError: sharedItemsError,
+          itemsLoading: !sharedItemsReady,
           loop: sharedLoop,
           auto: autoShell,
           goModule: function (id) {
@@ -9300,6 +9544,8 @@ window.__ModuleLoader__.load({
             // 顶层共享 /items 快照按同一套模块归属规则过滤好再传，子视图不再自取
             items: itemsOfModuleSnapshot(mod.id),
             itemsLoading: !sharedItemsReady,
+            itemsError: sharedItemsError,
+            onRetry: reloadShared,
             openMessage: function (patch) {
               setFeishuInit(Object.assign({}, patch, { nonce: Date.now() }));
               setSub('feishu');
@@ -9381,7 +9627,7 @@ window.__ModuleLoader__.load({
                     borderRadius: 999,
                     background: DC.card,
                     border: '1px solid ' + (focusSearch ? DC.accent : DC.border),
-                    boxShadow: focusSearch ? '0 0 0 3px ' + DC.accentSoft : '0 4px 14px rgba(47,125,209,0.08)',
+                    boxShadow: focusSearch ? '0 0 0 3px ' + DC.accentSoft : '0 4px 14px ' + colorMix(DC.accent, 8),
                     transition: 'border-color .15s ease, box-shadow .15s ease',
                   },
                 },
