@@ -411,7 +411,7 @@ moduleName: effMod.name,
 **Files:** Modify `client.js`
 
 - [ ] **Step 1:** `/state` 已带 modules。WorkbenchHome（7086+）里 `var modules = (data.state.data && data.state.data.modules && data.state.data.modules.modules) || [];`（注意双层 modules：注册表对象.modules 数组）。
-- [ ] **Step 2:** 导航改造（7236-7296）：NAV_ORDER 保留全局项；在 makeNavRows 输出后追加「业务模块」分组标题 + 每个 enabled 模块一行（icon 用 IconGrid 或首字母色块，badge=该模块未读消息数，从 `S.feishu.recent`/messages 按 `row.module===m.id` 计数；点击 `setTab('mod:' + m.id)`）。MODULES（959-967）不动，模块项动态拼。
+- [ ] **Step 2:** 导航改造（7236-7296）：NAV_ORDER 保留全局项；在 makeNavRows 输出后追加「业务模块」分组标题 + 每个 enabled 模块一行（icon 用 IconGrid 或首字母色块，badge 取 `data.state.data.feishu.moduleCounts[m.id]`（宿主已按有效模块统计未读），点击 `setTab('mod:' + m.id)`）。MODULES（959-967）不动，模块项动态拼。
 - [ ] **Step 3:** body 分支（7343-7391）加：
 
 ```js

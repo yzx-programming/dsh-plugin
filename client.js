@@ -5262,12 +5262,75 @@ window.__ModuleLoader__.load({
       return { text: due, color: DC.dimmer };
     }
 
+    // ------------------------------------------------------ 飞书处理闭环（UI 侧）
+
+    // 活跃态：有待办卡上要显示胶囊/按钮的状态；sent/dismissed 是终态，只留「再发起」入口
+    var LOOP_ACTIVE_STATES = ['notified', 'running', 'clarifying', 'reviewing', 'failed'];
+    var LOOP_STATE_META = {
+      notified: ['待确认', DC.dim],
+      running: ['处理中', DC.accent],
+      clarifying: ['待澄清', DC.accent],
+      reviewing: ['待审阅', '#d99a2b'],
+      sent: ['已发送', DC.ok],
+      dismissed: ['已忽略', DC.dimmer],
+      failed: ['失败', DC.error],
+    };
+
+    function loopMeta(state) {
+      var row = LOOP_STATE_META[state] || [state || '未知', DC.dimmer];
+      return { label: row[0], color: row[1], active: LOOP_ACTIVE_STATES.indexOf(state) >= 0 };
+    }
+
+    /** 闭环状态：进面板读一次，之后 12 秒静默刷新（宿主处理中是异步推进的）。 */
+    function useLoopState(moduleId) {
+      var [loop, setLoop] = useState({ actions: [], notifyChat: '', ready: false, error: '' });
+      var alive = useRef(true);
+      var load = useCallback(
+        function () {
+          var suffix = moduleId ? '?module=' + encodeURIComponent(moduleId) : '';
+          return api('/loop/state' + suffix)
+            .then(function (payload) {
+              if (!alive.current || !payload || payload.ok === false) return;
+              setLoop({
+                actions: Array.isArray(payload.actions) ? payload.actions : [],
+                notifyChat: payload.notifyChat || '',
+                ready: true,
+                error: '',
+              });
+            })
+            .catch(function (error) {
+              if (!alive.current) return;
+              setLoop(function (prev) {
+                return Object.assign({}, prev, { error: String(error && error.message ? error.message : error) });
+              });
+            });
+        },
+        [moduleId],
+      );
+      useEffect(
+        function () {
+          alive.current = true;
+          load();
+          var timer = setInterval(load, 12000);
+          return function () {
+            alive.current = false;
+            clearInterval(timer);
+          };
+        },
+        [load],
+      );
+      return { loop: loop, reloadLoop: load };
+    }
+
     function TodoLine(props) {
       var item = props.item;
       var due = dueLabel(item.due);
       var done = item.status === 'done' || item.done;
       var priority = item.priority || '';
       var sumLine = String(item.summary || (item.source && item.source.quote) || '').trim();
+      var loopAction = props.loopAction || null;
+      var loopInfo = loopAction ? loopMeta(loopAction.state) : null;
+      var loopBusy = !!props.loopBusy;
       var [hover, setHover] = useState(false);
       var [confirmDel, setConfirmDel] = useState(false);
       var delTimer = useRef(null);
@@ -5386,8 +5449,33 @@ window.__ModuleLoader__.load({
                 )
               : null,
           ),
+          loopInfo && loopInfo.active
+            ? h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: 5, marginTop: 4, flexWrap: 'wrap' } },
+                // 失败时把原因挂在胶囊上，鼠标悬停就能看
+                h(
+                  'span',
+                  { title: loopAction.state === 'failed' ? String(loopAction.error || '处理失败') : '飞书处理闭环：' + loopInfo.label },
+                  h(Pill, { text: loopInfo.label, color: loopInfo.color, size: 10 }),
+                ),
+                loopAction.state === 'reviewing'
+                  ? h(GhostButton, { onClick: function () { if (props.onLoopSend) props.onLoopSend(item, loopAction); }, disabled: loopBusy, title: '把 AI 答复发回原会话' }, '发送')
+                  : null,
+                loopAction.state === 'notified' || loopAction.state === 'running' || loopAction.state === 'clarifying' || loopAction.state === 'reviewing'
+                  ? h(GhostButton, { onClick: function () { if (props.onLoopDismiss) props.onLoopDismiss(item, loopAction); }, disabled: loopBusy, title: '忽略这一轮，不再处理' }, '丢弃')
+                  : null,
+                loopAction.state === 'failed'
+                  ? h(GhostButton, { onClick: function () { if (props.onLoopStart) props.onLoopStart(item, loopAction); }, disabled: loopBusy, title: String(loopAction.error || '重试一次') }, '重试')
+                  : null,
+              )
+            : null,
         ),
         h('span', { style: { fontSize: 10.5, color: due.color, flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' } }, due.text),
+        // 没发起过 / 已结束（已发送、已忽略）的待办给「发起处理」；活跃中的按钮在第二行，不重复
+        !done && item.status !== 'cancelled' && !(loopInfo && loopInfo.active) && props.onLoopStart
+          ? h(GhostButton, { onClick: function () { props.onLoopStart(item, loopAction); }, disabled: loopBusy, title: '跳过飞书确认，直接让 AI 处理这条待办' }, '发起处理')
+          : null,
         h(
           'span',
           {
@@ -5497,6 +5585,50 @@ window.__ModuleLoader__.load({
       };
       var writeError = function (error) {
         props.notify && props.notify(String(error && error.message ? error.message : error));
+      };
+
+      // ---- 飞书处理闭环：action 按 todoId 建索引（活跃最新一条优先，终态兜底给「再发起」）
+      var loopData = useLoopState('');
+      var loopByTodo = {};
+      (loopData.loop.actions || []).forEach(function (action) {
+        var prev = loopByTodo[action.todoId];
+        if (!prev) {
+          loopByTodo[action.todoId] = action;
+          return;
+        }
+        var prevActive = loopMeta(prev.state).active;
+        var nextActive = loopMeta(action.state).active;
+        if (nextActive && !prevActive) loopByTodo[action.todoId] = action;
+        else if (nextActive === prevActive && (action.updatedAt || 0) > (prev.updatedAt || 0)) loopByTodo[action.todoId] = action;
+      });
+      var [loopBusy, setLoopBusy] = useState('');
+
+      var runLoop = function (kind, item, action) {
+        if (loopBusy) return;
+        var busyKey = kind + ':' + (item && item.id);
+        setLoopBusy(busyKey);
+        var request =
+          kind === 'start'
+            ? api('/loop/start', { todoId: item.id })
+            : kind === 'send'
+              ? api('/loop/send', { actionId: action.id })
+              : api('/loop/dismiss', { actionId: action.id });
+        request
+          .then(function (result) {
+            setLoopBusy('');
+            if (!result || result.ok === false) {
+              props.notify && props.notify((result && result.error) || '操作失败');
+              return;
+            }
+            props.notify &&
+              props.notify(kind === 'start' ? '已交给 AI 处理，结果回到待办卡片' : kind === 'send' ? '已发送回原会话' : '已忽略这一轮');
+            loopData.reloadLoop();
+            if (props.reload) props.reload();
+          })
+          .catch(function (error) {
+            setLoopBusy('');
+            writeError(error);
+          });
       };
 
       var setStatus = function (item, status) {
@@ -5711,7 +5843,7 @@ window.__ModuleLoader__.load({
                             h('span', null, group.rows.length + ' 条'),
                           ),
                           group.rows.map(function (item) {
-                            return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id });
+                            return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopSend: function (row, action) { runLoop('send', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); } });
                           }),
                         );
                       });
@@ -5772,7 +5904,7 @@ window.__ModuleLoader__.load({
                   ),
                   items.length
                     ? items.map(function (item) {
-                        return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id });
+                        return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopSend: function (row, action) { runLoop('send', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); } });
                       })
                     : h('div', { style: { fontSize: 10.5, color: DC.dimmer, padding: 4 } }, '空'),
                 );
@@ -7283,6 +7415,63 @@ window.__ModuleLoader__.load({
         ['settings', '设置'],
       ];
 
+      // 模块闭环状态条：只看本模块的 action，counts 里排除终态（已发送/已忽略）
+      var loopData = useLoopState(module.id || '');
+      var loopActions = loopData.loop.actions || [];
+      var loopActiveRows = loopActions.filter(function (action) {
+        return loopMeta(action.state).active;
+      });
+      var loopLatest = loopActiveRows.slice().sort(function (a, b) {
+        return (b.updatedAt || 0) - (a.updatedAt || 0);
+      })[0] || null;
+      var loopLatestInfo = loopLatest ? loopMeta(loopLatest.state) : null;
+      var loopLimit = loopActiveRows.filter(function (action) {
+        return action.state === 'failed' || action.state === 'reviewing';
+      }).length;
+      var loopWarn = module.loop && !loopData.loop.notifyChat;
+      var loopBar = null;
+      if (module.loop || loopActions.length) {
+        loopBar = h(
+          'div',
+          {
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              flexWrap: 'wrap',
+              padding: '5px 10px',
+              border: '1px solid ' + (loopWarn ? DC.error + '55' : DC.soft),
+              borderRadius: 9,
+              background: loopWarn ? 'rgba(214,69,69,0.08)' : DC.card,
+              fontSize: 11.5,
+              color: loopWarn ? DC.error : DC.dim,
+            },
+          },
+          h('span', { style: { fontWeight: 620 } }, '飞书闭环'),
+          h('span', null, '活跃 ' + loopActiveRows.length + ' 条' + (loopLimit ? ' · 待我处理 ' + loopLimit : '')),
+          loopLatestInfo
+            ? h(
+                'span',
+                { title: loopLatest.state === 'failed' ? String(loopLatest.error || '处理失败') : '最近更新 ' + clockOf(loopLatest.updatedAt) },
+                h(Pill, { text: loopLatestInfo.label, color: loopLatestInfo.color, size: 10 }),
+              )
+            : h('span', null, '暂无进行中的处理'),
+          loopWarn
+            ? h(
+                'span',
+                {
+                  onClick: function () {
+                    if (props.openModuleAdmin) props.openModuleAdmin();
+                    else if (props.go) props.go('feishu');
+                  },
+                  style: { color: DC.error, cursor: 'pointer', textDecoration: 'underline' },
+                },
+                '闭环已开但未配通知群，去模块管理配置',
+              )
+            : null,
+        );
+      }
+
       // 模块内跳转不切全局标签：定位消息 / 去待办都留在模块视图里
       var openMessageHere = function (patch) {
         setFeishuInitLocal(Object.assign({}, patch, { nonce: Date.now() }));
@@ -7365,6 +7554,7 @@ window.__ModuleLoader__.load({
             ),
             h(GhostButton, { onClick: function () { setSub('settings'); }, active: sub === 'settings' }, '设置'),
           ),
+          loopBar,
           h(
             'div',
             { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
@@ -8462,6 +8652,9 @@ window.__ModuleLoader__.load({
               openSession: openSession,
               goFeishu: goFeishu,
               goTodo: goTodo,
+              openModuleAdmin: function () {
+                setAdminOpen(true);
+              },
               todoByMessage: todoByMessage,
               feishuInit: feishuInit,
               todoInit: todoInit,
