@@ -1499,310 +1499,639 @@ window.__ModuleLoader__.load({
       );
     }
 
-    // =============================================================== 首页
+    // ========================================================== 概览大屏（全部）
+    //
+    // 「全部」入口的大屏：顶部状态条 → 六个统计磁贴 → 业务模块卡片网格 → 重要事项 / 闭环待处理。
+    // 数据来自 /state（父级传入）+ 三个只读接口，进面板读一次，之后静默刷新。
 
-    function HomeView(props) {
-      var data = props.data || {};
-      var feishu = data.feishu || { enabled: false, unread: 0, todo: 0, total: 0, recent: [] };
-      var feishuRecent = (feishu.recent || []).slice().reverse();
-      var feishuTodo = feishuRecent.filter(function (row) {
-        return row.status !== 'done';
-      });
-      var sessions = props.sessions || [];
+    var DASH_LOOP_STATES = ['notified', 'reviewing', 'clarifying', 'failed'];
 
-      var todayStart = new Date();
-      todayStart.setHours(0, 0, 0, 0);
-      var todayCount = sessions.filter(function (row) {
-        return (row.updatedAt || 0) >= todayStart.getTime();
-      }).length;
-      var recent = sessions.slice(0, 7);
-
-      var countPill = function (text, color) {
-        return h(
-          'span',
-          {
-            style: {
-              fontSize: 10.5,
-              color: color || DC.dimmer,
-              background: DC.card2,
-              border: '1px solid ' + DC.soft,
-              borderRadius: 999,
-              padding: '1px 8px',
-              whiteSpace: 'nowrap',
-            },
-          },
-          text,
-        );
-      };
-
-      var jump = function (id, text) {
-        return h(
-          'button',
-          {
-            onClick: function () {
-              props.go(id);
-            },
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              gap: 3,
-              border: 'none',
-              background: 'transparent',
-              color: DC.dimmer,
-              fontSize: 11,
-              fontFamily: 'inherit',
-              cursor: 'pointer',
-              padding: '0 2px',
-            },
-          },
-          text,
-          h(IconChevron, { size: 10, open: true }),
-        );
-      };
-
-      var hero = h(
+    /** 大屏统计磁贴：一个大数字 + 一句小标签。 */
+    function StatTile(props) {
+      return h(
         'div',
-        { style: { display: 'flex', flexDirection: 'column', gap: 6, padding: '2px 2px 0' } },
+        {
+          style: {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 2,
+            minWidth: 0,
+            padding: '12px 14px 11px',
+            border: '1px solid ' + DC.soft,
+            borderRadius: 12,
+            background: DC.card,
+          },
+        },
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
-          h('span', { style: { fontSize: 19, fontWeight: 650, color: DC.text, letterSpacing: '-0.2px' } }, greetingText()),
-          h('span', { style: { fontSize: 11.5, color: DC.dimmer } }, dateText()),
+          {
+            style: {
+              fontSize: 30,
+              fontWeight: 700,
+              lineHeight: 1.1,
+              color: props.tone || DC.text,
+              fontVariantNumeric: 'tabular-nums',
+              letterSpacing: '-0.5px',
+            },
+          },
+          props.value,
         ),
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
-          countPill('飞书待处理 ' + feishuTodo.length + ' 条', feishuTodo.length ? DC.accent : DC.dimmer),
-          countPill('未读 ' + (feishu.unread || 0) + ' 条'),
-          countPill('今天动过 ' + todayCount + ' 段对话'),
-          h('span', { style: { flex: '1 1 auto' } }),
-          feishu.enabled
-            ? null
-            : h(
-                'button',
-                {
-                  onClick: function () {
-                    props.go('feishu');
-                  },
-                  style: {
-                    border: '1px solid ' + DC.soft,
-                    background: DC.accentSoft,
-                    color: DC.accent,
-                    borderRadius: 8,
-                    fontSize: 11,
-                    fontFamily: 'inherit',
-                    padding: '3px 9px',
-                    cursor: 'pointer',
-                  },
-                },
-                '打开飞书收集',
-              ),
+          {
+            style: {
+              fontSize: 11,
+              color: DC.dimmer,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            },
+          },
+          props.label,
         ),
       );
+    }
 
-      // 待办：逾期与今天固定首屏（设计稿要求）
-      var todoList = data.todos || [];
-      var iso = new Date().toISOString().slice(0, 10);
-      var todoOpen = todoList.filter(function (row) {
-        return !row.done && row.status !== 'done' && row.status !== 'cancelled';
-      });
-      var overdue = todoOpen.filter(function (row) {
-        return row.due && row.due < iso;
-      });
-      var dueToday = todoOpen.filter(function (row) {
-        return row.due === iso;
-      });
-      var todoPill = function (row) {
+    /** 业务模块卡：整卡可点，进该模块的飞书消息。 */
+    function ModuleTile(props) {
+      var module = props.module || {};
+      var [hover, setHover] = useState(false);
+      var preset = module.preset || module.triagePreset || '';
+      var unread = Number(props.unread) || 0;
+      var metric = function (label, value, tone) {
         return h(
-          'div',
-          {
-            key: row.id,
-            onClick: function () {
-              props.go('todos');
-            },
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              fontSize: 12,
-              padding: '4px 0',
-              cursor: 'pointer',
-              borderBottom: '1px solid ' + DC.soft,
-            },
-          },
-          h('span', { style: { width: 6, height: 6, borderRadius: 999, background: URGENCY_COLORS[row.priority] || DC.dimmer } }),
-          h('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.text),
-          h('span', { style: { fontSize: 10.5, color: row.due < iso ? DC.error : '#d99a2b' } }, row.due || ''),
+          'span',
+          { style: { display: 'inline-flex', alignItems: 'baseline', gap: 3, whiteSpace: 'nowrap' } },
+          h('b', { style: { fontSize: 13, fontWeight: 700, color: tone || DC.text, fontVariantNumeric: 'tabular-nums' } }, String(value)),
+          h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, label),
         );
       };
-
-      var blocks = [];
-
-      if (overdue.length || dueToday.length) {
-        blocks.push(
-          h(
-            Card,
-            {
-              key: 'todos-today',
-              title: overdue.length ? '逾期与今天' : '今天到期',
-              icon: h(IconCheck, { size: 13, color: overdue.length ? DC.error : DC.accent }),
-              collapsible: false,
-              open: true,
-              extra: h(
-                'div',
-                { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-                overdue.length ? countPill('逾期 ' + overdue.length, DC.error) : null,
-                dueToday.length ? countPill('今天 ' + dueToday.length, '#d99a2b') : null,
-                jump('todos', '全部'),
-              ),
-            },
-            h('div', { style: { display: 'flex', flexDirection: 'column' } }, overdue.concat(dueToday).slice(0, 5).map(todoPill)),
-          ),
-        );
-      }
-
-      blocks.push(
-        h(
-          Card,
-          {
-            key: 'feishu',
-            title: '飞书待处理',
-            icon: h(IconFeishu, { size: 13 }),
-            collapsible: false,
-            open: true,
-            extra: h(
-              'div',
-              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-              countPill(feishuTodo.length + ' 条'),
-              jump('feishu', '全部'),
-            ),
+      return h(
+        'div',
+        {
+          onClick: props.onClick,
+          onMouseEnter: function () { setHover(true); },
+          onMouseLeave: function () { setHover(false); },
+          title: module.name || module.id,
+          style: {
+            position: 'relative',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            minWidth: 0,
+            padding: '11px 12px',
+            borderRadius: 12,
+            border: '1px solid ' + (hover ? DC.accent + '55' : DC.soft),
+            background: hover ? DC.card2 : DC.card,
+            cursor: 'pointer',
+            transition: 'background .15s ease, border-color .15s ease',
           },
-          feishuRecent.length
-            ? h(
-                'div',
-                { style: { display: 'flex', flexDirection: 'column', gap: 1 } },
-                feishuRecent.slice(0, 6).map(function (row) {
-                  var done = row.status === 'done';
-                  return h(ListRow, {
-                    key: row.id,
-                    title: (row.chatName || '飞书') + ' · ' + String(row.text || '').replace(/\s+/g, ' ').slice(0, 46),
-                    hint: done ? '已处理' : categoryLabel(row.category),
-                    right: clockOf(row.time),
-                    dim: done,
-                    onClick: function () {
-                      props.go('feishu');
-                    },
-                  });
-                }),
-              )
-            : h(
-                'div',
-                { style: { fontSize: 12, color: DC.dimmer, lineHeight: 1.8 } },
-                feishu.enabled
-                  ? '暂时没有 @ 你或私聊你的消息。有新消息会自己出现在这里。'
-                  : '飞书消息收集还没开。去「飞书消息」标签页把开关打开。',
-              ),
+        },
+        unread
+          ? h(
+              'span',
+              {
+                title: '未读 ' + unread + ' 条',
+                style: {
+                  position: 'absolute',
+                  top: 9,
+                  right: 10,
+                  minWidth: 18,
+                  height: 18,
+                  padding: '0 5px',
+                  borderRadius: 999,
+                  background: DC.error,
+                  color: '#fff',
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  boxSizing: 'border-box',
+                },
+              },
+              unread > 99 ? '99+' : String(unread),
+            )
+          : null,
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, paddingRight: unread ? 26 : 0 } },
+          h(
+            'span',
+            { style: { fontSize: 13.5, fontWeight: 650, color: DC.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+            module.name || module.id,
+          ),
+          preset ? h(Pill, { text: preset, color: DC.accent, size: 9.6 }) : null,
         ),
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
+          metric('待办', props.todos, props.todos ? DC.text : DC.dimmer),
+          metric('事项', props.items, props.items ? DC.text : DC.dimmer),
+          metric('闭环', props.loop, props.loop ? DC.accent : DC.dimmer),
+        ),
+      );
+    }
+
+    function DashboardView(props) {
+      var data = props.data || {};
+      var feishu = data.feishu || {};
+      var todos = Array.isArray(data.todos) ? data.todos : [];
+      var moduleCounts = feishu.moduleCounts || {};
+      var modules = ((data.modules && data.modules.modules) || [])
+        .filter(function (m) {
+          return m && m.enabled !== false;
+        })
+        .sort(function (a, b) {
+          return (a.order || 0) - (b.order || 0);
+        });
+
+      var [items, setItems] = useState([]);
+      var [loopActions, setLoopActions] = useState([]);
+      var [auto, setAuto] = useState(null);
+      var [nowMs, setNowMs] = useState(function () {
+        return Date.now();
+      });
+      // alive 管全组件的异步回写：卸载后任何接口再回来都不 setState
+      var alive = useRef(true);
+
+      var loadItems = useCallback(function () {
+        return api('/items?module=')
+          .then(function (payload) {
+            if (!alive.current) return;
+            setItems(payload && Array.isArray(payload.items) ? payload.items : []);
+          })
+          .catch(function () {});
+      }, []);
+      var loadLoop = useCallback(function () {
+        return api('/loop/state')
+          .then(function (payload) {
+            if (!alive.current || !payload || payload.ok === false) return;
+            setLoopActions(Array.isArray(payload.actions) ? payload.actions : []);
+          })
+          .catch(function () {});
+      }, []);
+      var loadAuto = useCallback(function () {
+        return api('/feishu/auto')
+          .then(function (payload) {
+            if (!alive.current || !payload || !payload.ok) return;
+            setAuto(payload.auto || null);
+          })
+          .catch(function () {});
+      }, []);
+
+      useEffect(
+        function () {
+          alive.current = true;
+          loadItems();
+          var timer = setInterval(loadItems, 60000);
+          return function () {
+            alive.current = false;
+            clearInterval(timer);
+          };
+        },
+        [loadItems],
+      );
+      useEffect(
+        function () {
+          loadLoop();
+          loadAuto();
+          var timer = setInterval(function () {
+            loadLoop();
+            loadAuto();
+          }, 12000);
+          return function () {
+            clearInterval(timer);
+          };
+        },
+        [loadLoop, loadAuto],
+      );
+      // 让顶部时钟自己走：12 秒/60 秒的刷新不一定按时到，日期时间不能跟着卡住
+      useEffect(function () {
+        var timer = setInterval(function () {
+          setNowMs(Date.now());
+        }, 30000);
+        return function () {
+          clearInterval(timer);
+        };
+      }, []);
+
+      var iso = new Date().toISOString().slice(0, 10);
+      var openTodos = todos.filter(function (row) {
+        return row && !row.done && row.status !== 'done' && row.status !== 'cancelled';
+      });
+      var dueToday = openTodos.filter(function (row) {
+        return row.due && row.due === iso;
+      });
+      var p0Todos = openTodos.filter(function (row) {
+        return row.priority === 'P0';
+      });
+      var loopActive = loopActions.filter(function (action) {
+        return action && DASH_LOOP_STATES.indexOf(action.state) >= 0;
+      });
+      var loopFailed = loopActive.filter(function (action) {
+        return action.state === 'failed';
+      }).length;
+
+      var moduleById = function (id) {
+        var found = null;
+        modules.forEach(function (m) {
+          if (m.id === id) found = m;
+        });
+        return found;
+      };
+      var moduleLabel = function (id) {
+        var m = id ? moduleById(id) : null;
+        if (m) return m.name || m.id;
+        return id ? id : '通用';
+      };
+      // biz 是 general 或模块已被停用时，落到第一个启用模块，别导航到不存在的模块
+      var resolveModule = function (id) {
+        return (id && moduleById(id)) || modules[0] || null;
+      };
+      var openItemsOf = function (id) {
+        var target = resolveModule(id);
+        if (!target) {
+          if (props.notify) props.notify('先在「模块管理」里建一个业务模块');
+          return;
+        }
+        if (props.goItems) props.goItems(target.id);
+      };
+      var openTodosOf = function (id) {
+        var target = resolveModule(id);
+        if (!target) {
+          if (props.notify) props.notify('先在「模块管理」里建一个业务模块');
+          return;
+        }
+        if (props.goTodos) props.goTodos(target.id);
+      };
+      var openTodosOfModule = function (id) {
+        return openTodos.filter(function (row) {
+          var key = String(row.biz || '');
+          if (id === 'general') return !key || key === 'general';
+          return key === id;
+        }).length;
+      };
+      var itemsOfModule = function (id) {
+        return items.filter(function (row) {
+          return String((row && row.biz) || 'general') === id;
+        }).length;
+      };
+      var loopOfModule = function (id) {
+        return loopActive.filter(function (action) {
+          return action && action.module === id;
+        }).length;
+      };
+
+      var importantAll = items.filter(function (row) {
+        return row && row.important;
+      });
+      var importantRows = importantAll
+        .slice()
+        .sort(function (a, b) {
+          return (b.time || 0) - (a.time || 0);
+        })
+        .slice(0, 8);
+      var todoById = {};
+      todos.forEach(function (row) {
+        if (row && row.id) todoById[row.id] = row;
+      });
+      var loopRows = loopActive
+        .slice()
+        .sort(function (a, b) {
+          return (b.updatedAt || 0) - (a.updatedAt || 0);
+        })
+        .slice(0, 8);
+
+      var refreshAll = function () {
+        if (props.reload) props.reload();
+        loadItems();
+        loadLoop();
+        loadAuto();
+      };
+
+      var header = h(
+        'div',
+        { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '2px 2px 0' } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap', minWidth: 0 } },
+          h('span', { style: { fontSize: 20, fontWeight: 700, color: DC.text, letterSpacing: '-0.2px' } }, 'AI 工作台'),
+          h('span', { style: { fontSize: 11.5, color: DC.dimmer, fontVariantNumeric: 'tabular-nums' } }, dateText() + ' · ' + clockOf(nowMs)),
+        ),
+        h('span', { style: { flex: '1 1 auto' } }),
+        h(FeishuStatusChip, {
+          enabled: !!feishu.enabled,
+          status: feishu.lastError ? { error: { kind: 'other', message: feishu.lastError } } : {},
+          lastPollAt: feishu.lastPollAt,
+          tooltip: '飞书采集状态',
+        }),
+        auto && auto.enabled
+          ? h(
+              'span',
+              {
+                title: 'AI 自动分析：每采集到新消息就自动分析并生成待办',
+                style: {
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 11,
+                  color: auto.running || auto.pending ? DC.accent : DC.dim,
+                  background: auto.running || auto.pending ? DC.accentSoft : DC.soft,
+                  border: '1px solid ' + DC.soft,
+                  borderRadius: 999,
+                  padding: '2px 8px',
+                  whiteSpace: 'nowrap',
+                },
+              },
+              h('span', {
+                style: {
+                  width: 6,
+                  height: 6,
+                  borderRadius: 999,
+                  background: auto.running || auto.pending ? DC.accent : DC.ok,
+                },
+              }),
+              auto.running ? '自动分诊 · 分析中…' : auto.pending ? '自动分诊 · 待分析 ' + auto.pending : '自动分诊 · 已同步 ' + (auto.analyzed || 0),
+            )
+          : null,
+        h(GhostButton, { onClick: refreshAll, title: '立即重读概览数据' }, '刷新'),
+      );
+
+      var stats = h(
+        'div',
+        { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(132px, 100%), 1fr))', gap: 10 } },
+        h(StatTile, { label: '未读消息', value: feishu.unread || 0, tone: feishu.unread ? DC.accent : DC.text }),
+        h(StatTile, { label: '未完成待办', value: openTodos.length }),
+        h(StatTile, { label: '今日到期', value: dueToday.length, tone: dueToday.length ? '#d99a2b' : DC.text }),
+        h(StatTile, { label: 'P0 待办', value: p0Todos.length, tone: p0Todos.length ? DC.error : DC.text }),
+        h(StatTile, { label: '事项总数', value: items.length }),
+        h(StatTile, {
+          label: '闭环待处理',
+          value: loopActive.length,
+          tone: loopFailed ? DC.error : loopActive.length ? '#d99a2b' : DC.text,
+        }),
+      );
+
+      var moduleSection = h(
+        Card,
+        {
+          title: '业务模块',
+          icon: h(IconGrid, { size: 13 }),
+          collapsible: false,
+          open: true,
+          extra: modules.length ? h(Pill, { text: modules.length + ' 个启用', color: DC.dimmer }) : null,
+        },
+        modules.length
+          ? h(
+              'div',
+              { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(220px, 100%), 1fr))', gap: 10 } },
+              modules.map(function (m) {
+                return h(ModuleTile, {
+                  key: m.id,
+                  module: m,
+                  unread: Number(moduleCounts[m.id] || 0),
+                  todos: openTodosOfModule(m.id),
+                  items: itemsOfModule(m.id),
+                  loop: loopOfModule(m.id),
+                  onClick: function () {
+                    if (props.goModule) props.goModule(m.id);
+                  },
+                });
+              }),
+            )
+          : h(DarkEmptyState, {
+              title: '还没有业务模块',
+              hint: '去左侧「模块管理」新建一个业务模块，这里会按模块汇总未读、待办、事项和闭环',
+            }),
+      );
+
+      var rowStyle = {
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        padding: '6px 6px',
+        borderRadius: 8,
+        borderBottom: '1px solid ' + DC.soft,
+        cursor: 'pointer',
+        minWidth: 0,
+        background: 'transparent',
+      };
+      var hoverOn = function (event) {
+        event.currentTarget.style.background = DC.hover;
+      };
+      var hoverOff = function (event) {
+        event.currentTarget.style.background = 'transparent';
+      };
+
+      var importantPanel = h(
+        Card,
+        {
+          title: '重要事项',
+          icon: h(IconGrid, { size: 13, color: DC.accent }),
+          collapsible: false,
+          open: true,
+          extra: importantAll.length ? h(Pill, { text: '近 ' + importantRows.length + ' / ' + importantAll.length, color: DC.dimmer }) : null,
+        },
+        importantRows.length
+          ? h(
+              'div',
+              { style: { display: 'flex', flexDirection: 'column' } },
+              importantRows.map(function (row) {
+                return h(
+                  'div',
+                  {
+                    key: row.messageId || row.chatId + ':' + row.time,
+                    onClick: function () {
+                      openItemsOf(row.biz);
+                    },
+                    onMouseEnter: hoverOn,
+                    onMouseLeave: hoverOff,
+                    style: rowStyle,
+                  },
+                  h('span', {
+                    title: '紧急度 ' + (row.urgency || 'P2'),
+                    style: {
+                      width: 7,
+                      height: 7,
+                      flex: '0 0 auto',
+                      borderRadius: 999,
+                      background: URGENCY_COLORS[row.urgency] || DC.dimmer,
+                    },
+                  }),
+                  h(
+                    'span',
+                    {
+                      title: row.summary || '',
+                      style: {
+                        flex: '1 1 auto',
+                        minWidth: 0,
+                        fontSize: 12.2,
+                        color: DC.text,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      },
+                    },
+                    clip(row.summary || '（没有要点）', 64),
+                  ),
+                  h(
+                    'span',
+                    {
+                      style: {
+                        flex: '0 0 auto',
+                        maxWidth: 110,
+                        fontSize: 10.5,
+                        color: DC.dimmer,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      },
+                    },
+                    row.bizLabel || moduleLabel(row.biz),
+                  ),
+                  h(
+                    'span',
+                    { style: { flex: '0 0 auto', fontSize: 10.5, color: DC.dimmer, fontVariantNumeric: 'tabular-nums' } },
+                    clockOf(row.time),
+                  ),
+                );
+              }),
+            )
+          : h(DarkEmptyState, {
+              title: '暂无重要事项',
+              hint: '分诊判为报错 / 需求 / 提问，或紧急度 P0 / P1 的事项会出现在这里',
+            }),
+      );
+
+      var loopPanel = h(
+        Card,
+        {
+          title: '闭环待处理',
+          icon: h(IconCheck, { size: 13, color: '#d99a2b' }),
+          collapsible: false,
+          open: true,
+          extra: loopActive.length ? h(Pill, { text: '近 ' + loopRows.length + ' / ' + loopActive.length, color: '#d99a2b' }) : null,
+        },
+        loopRows.length
+          ? h(
+              'div',
+              { style: { display: 'flex', flexDirection: 'column' } },
+              loopRows.map(function (action) {
+                var meta = loopMeta(action.state);
+                var todoRow = todoById[action.todoId];
+                var title = (todoRow && (todoRow.text || todoRow.title)) || '（待办已删除）';
+                return h(
+                  'div',
+                  {
+                    key: action.id || action.todoId || String(action.updatedAt),
+                    onClick: function () {
+                      openTodosOf(action.module);
+                    },
+                    onMouseEnter: hoverOn,
+                    onMouseLeave: hoverOff,
+                    style: rowStyle,
+                  },
+                  h(
+                    'span',
+                    {
+                      title: title,
+                      style: {
+                        flex: '1 1 auto',
+                        minWidth: 0,
+                        fontSize: 12.2,
+                        color: DC.text,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      },
+                    },
+                    clip(title, 64),
+                  ),
+                  h(
+                    'span',
+                    {
+                      style: {
+                        flex: '0 0 auto',
+                        maxWidth: 100,
+                        fontSize: 10.5,
+                        color: DC.dimmer,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      },
+                    },
+                    action.module ? moduleLabel(action.module) : '通用',
+                  ),
+                  h(Pill, { text: meta.label, color: meta.color, size: 10 }),
+                );
+              }),
+            )
+          : h(DarkEmptyState, {
+              title: '没有待处理的闭环',
+              hint: '飞书确认卡片发出后，待确认 / 待审阅 / 待澄清 / 失败的动作会汇总到这里',
+            }),
       );
 
       var lower = h(
         'div',
-        {
-          style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 14, alignItems: 'start' },
-        },
-        h(
-          Card,
-          {
-            title: '最近的对话',
-            icon: h(IconChat, { size: 13 }),
-            collapsible: false,
-            open: true,
-            extra: jump('sessions', '全部'),
-          },
-          recent.length
-            ? h(
-                'div',
-                { style: { display: 'flex', flexDirection: 'column', gap: 1 } },
-                recent.map(function (row) {
-                  return h(ListRow, {
-                    key: row.id,
-                    title: row.displayTitle || row.title || '没有标题的对话',
-                    hint: shortPath(row.cwd || ''),
-                    right: clockOf(row.updatedAt),
-                    onClick: function () {
-                      props.openSession(row.id);
-                    },
-                  });
-                }),
-              )
-            : h('div', { style: { fontSize: 12, color: DC.dimmer } }, '还没有对话记录'),
-        ),
-        h(
-          Card,
-          { title: '常用工具', icon: h(IconGrid, { size: 13 }), collapsible: false, open: true },
-          h(
-            'div',
-            { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
-            [
-              { id: 'feishu', name: '飞书消息', icon: IconFeishu },
-              { id: 'sessions', name: '会话记录', icon: IconChat },
-              { id: 'search', name: '全局搜索', icon: IconSearch },
-            ].map(function (item) {
-              return h(
-                'button',
-                {
-                  key: item.id,
-                  onClick: function () {
-                    props.go(item.id);
-                  },
-                  style: {
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 7,
-                    border: '1px solid ' + DC.soft,
-                    background: DC.card2,
-                    color: DC.dim,
-                    borderRadius: 10,
-                    padding: '8px 12px',
-                    fontSize: 12,
-                    fontFamily: 'inherit',
-                    cursor: 'pointer',
-                  },
-                },
-                h(item.icon, { size: 13, color: DC.dim }),
-                item.name,
-              );
-            }),
-          ),
-        ),
+        { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(320px, 100%), 1fr))', gap: 14, alignItems: 'start' } },
+        importantPanel,
+        loopPanel,
       );
+
+      var recentSessions = (props.sessions || []).slice(0, 5);
+      var sessionsBar = recentSessions.length
+        ? h(
+            Card,
+            { title: '最近会话', icon: h(IconChat, { size: 13 }), collapsible: false, open: true },
+            h(
+              'div',
+              { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(220px, 100%), 1fr))', gap: 6 } },
+              recentSessions.map(function (row) {
+                return h(
+                  'button',
+                  {
+                    key: row.id,
+                    onClick: function () {
+                      if (props.openSession) props.openSession(row.id);
+                    },
+                    style: {
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      minWidth: 0,
+                      padding: '6px 8px',
+                      border: '1px solid ' + DC.soft,
+                      borderRadius: 8,
+                      background: DC.card,
+                      color: DC.text,
+                      fontFamily: 'inherit',
+                      fontSize: 11.8,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                    },
+                  },
+                  h(
+                    'span',
+                    { style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                    row.displayTitle || row.title || '没有标题的对话',
+                  ),
+                  h('span', { style: { flex: '0 0 auto', fontSize: 10.5, color: DC.dimmer, fontVariantNumeric: 'tabular-nums' } }, clockOf(row.updatedAt)),
+                );
+              }),
+            ),
+          )
+        : null;
 
       return h(
         'div',
-        { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
-        hero,
-        props.collapsed
-          ? h(
-              'div',
-              { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
-              CATEGORY_LIST.map(function (category) {
-                var rows = feishuRecent.filter(function (row) {
-                  return (row.category || 'other') === category.key && row.status !== 'done';
-                });
-                return h(
-                  GhostButton,
-                  {
-                    key: category.key,
-                    onClick: function () {
-                      props.go('feishu');
-                    },
-                  },
-                  category.label + ' · ' + rows.length,
-                );
-              }),
-            )
-          : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } }, blocks),
+        { style: { display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 } },
+        header,
+        stats,
+        moduleSection,
         lower,
+        sessionsBar,
       );
     }
 
@@ -5225,15 +5554,6 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function greetingText() {
-      var hour = new Date().getHours();
-      if (hour < 6) return '夜深了';
-      if (hour < 11) return '早上好';
-      if (hour < 14) return '中午好';
-      if (hour < 18) return '下午好';
-      return '晚上好';
-    }
-
     function dateText() {
       var now = new Date();
       var week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()];
@@ -8074,7 +8394,6 @@ window.__ModuleLoader__.load({
       var [adminOpen, setAdminOpen] = useState(false);
       var [toast, setToast] = useState('');
       var [search, setSearch] = useState('');
-      var [collapsed, setCollapsed] = useState(false);
       var [feishuInit, setFeishuInit] = useState({ nonce: 0 });
       var [todoInit, setTodoInit] = useState(null);
       var [autoShell, setAutoShell] = useState(null);
@@ -8108,8 +8427,6 @@ window.__ModuleLoader__.load({
       var data = useWorkbenchData();
 
       var list = useSource((RUNTIME.sessions && RUNTIME.sessions.list) || EMPTY_SOURCE);
-      var workspaceSource = useSource((RUNTIME.workspaces && RUNTIME.workspaces.list) || EMPTY_SOURCE);
-
       var sessions = useMemo(
         function () {
           var ids = list && list.ids ? list.ids : [];
@@ -8129,8 +8446,6 @@ window.__ModuleLoader__.load({
         },
         [list],
       );
-
-      var workspaces = (workspaceSource && workspaceSource.items) || [];
 
       var notify = function (message) {
         setToast(message || '');
@@ -8682,16 +8997,21 @@ window.__ModuleLoader__.load({
           body = h(VaultView, { data: data.state.data, reload: data.reload, notify: notify });
         }
       } else if (lineId === 'all') {
-        body = h(HomeView, {
-          collapsed: collapsed,
+        body = h(DashboardView, {
           data: data.state.data,
           sessions: sessions,
-          workspaces: workspaces,
-          go: goById,
+          notify: notify,
+          reload: data.reload,
+          goModule: function (id) {
+            navigate({ kind: 'line', id: id }, 'feishu');
+          },
+          goItems: function (id) {
+            navigate({ kind: 'line', id: id }, 'items');
+          },
+          goTodos: function (id) {
+            navigate({ kind: 'line', id: id }, 'todos');
+          },
           openSession: openSession,
-          openNote: openNote,
-          addTodo: addTodo,
-          toggleTodo: toggleTodo,
         });
       } else if (activeModule) {
         var mod = activeModule;
@@ -8878,7 +9198,6 @@ window.__ModuleLoader__.load({
               }, '同步'),
               h(GhostButton, { onClick: function () { goFeishu({ toggleSettings: true }); }, title: '飞书采集设置' }, '设置'),
               toast ? h('span', { style: { fontSize: 11.5, color: DC.accent, whiteSpace: 'nowrap' } }, toast) : null,
-              h(GhostButton, { onClick: function () { setCollapsed(!collapsed); }, title: '把所有卡片收起或展开' }, collapsed ? '展开全部' : '收起全部'),
               h(GhostButton, { onClick: data.reload }, '刷新'),
             ),
           ),
