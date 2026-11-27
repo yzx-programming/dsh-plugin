@@ -3076,6 +3076,26 @@ window.__ModuleLoader__.load({
       // 模块视图下把上次记住的选中节点重置到根：那个 chat/cat 不一定属于本模块
       var [view, setView] = useState(savedTree.view || 'queue'); // queue | all | unread
       var [msgPage, setMsgPage] = useState(0);
+      // 消息列表服务端分页：本页 rows 与 total / 分类、会话、状态计数都来自 /messages
+      var [msgState, setMsgState] = useState({
+        status: 'loading',
+        rows: [],
+        total: 0,
+        page: 0,
+        pageSize: 30,
+        catCounts: {},
+        chatCounts: {},
+        viewCounts: {},
+        catTotal: 0,
+        archCount: 0,
+        error: '',
+      });
+      var [debouncedQuery, setDebouncedQuery] = useState('');
+      // 定位单条消息（从事项/待办跳过来）时单独按 id 补一把，避免它不在当前页就显示成第一条
+      var [pinRow, setPinRow] = useState(null);
+      var pinIdRef = useRef('');
+      var listRefreshRef = useRef(null);
+
       var [sel, setSel] = useState(function () {
         if (props.moduleFilter) return { t: 'root' };
         return savedTree.sel && savedTree.sel.t ? savedTree.sel : { t: 'root' };
@@ -3136,10 +3156,60 @@ window.__ModuleLoader__.load({
       var refresh = function () {
         return api('/feishu/refresh', {})
           .then(function () {
+            if (listRefreshRef.current) listRefreshRef.current();
             return load(true);
           })
           .catch(function (error) {
             notify(String(error && error.message ? error.message : error));
+          });
+      };
+
+      // 服务端分页的第一页摘要也随 /messages 一起读；relay 时序上 triage 摘要可能在 /feishu/state 之后才落盘，
+      // 45 秒的静默刷新会重拉 /feishu/state 的 summaries，这里保持两路互不依赖。
+      var msgSeqRef = useRef(0);
+      var loadMessages = function (quiet) {
+        var seq = ++msgSeqRef.current;
+        var cat = sel && sel.t === 'cat' ? sel.k : '';
+        var chatId = sel && sel.t === 'chat' ? String(sel.cid || '') : '';
+        var viewKey = sel && sel.t === 'arch' ? 'arch' : view;
+        var params = [];
+        params.push('page=' + encodeURIComponent(String(msgPage)));
+        params.push('pageSize=30');
+        params.push('view=' + encodeURIComponent(viewKey));
+        if (props.moduleFilter) params.push('module=' + encodeURIComponent(props.moduleFilter));
+        if (cat) params.push('cat=' + encodeURIComponent(cat));
+        if (chatId) params.push('chatId=' + encodeURIComponent(chatId));
+        if (debouncedQuery) params.push('q=' + encodeURIComponent(debouncedQuery));
+        if (sort === 'asc') params.push('sort=asc');
+        // 换页/换筛选后旧行已不代表本页：进加载态给骨架；静默刷新才保留当前页内容
+        if (!quiet) {
+          setMsgState(function (prev) {
+            return Object.assign({}, prev, { status: 'loading', error: '' });
+          });
+        }
+        return api('/messages?' + params.join('&'))
+          .then(function (payload) {
+            if (!alive.current || seq !== msgSeqRef.current) return;
+            setMsgState({
+              status: 'ready',
+              rows: payload && Array.isArray(payload.rows) ? payload.rows : [],
+              total: Number((payload && payload.total) || 0),
+              page: Number((payload && payload.page) || 0),
+              pageSize: Number((payload && payload.pageSize) || 30),
+              catCounts: (payload && payload.catCounts) || {},
+              chatCounts: (payload && payload.chatCounts) || {},
+              viewCounts: (payload && payload.viewCounts) || {},
+              catTotal: Number((payload && payload.catTotal) || 0),
+              archCount: Number((payload && payload.archCount) || 0),
+              error: '',
+            });
+          })
+          .catch(function (error) {
+            if (!alive.current || seq !== msgSeqRef.current) return;
+            var message = String(error && error.message ? error.message : error);
+            setMsgState(function (prev) {
+              return Object.assign({}, prev, { status: prev.rows.length ? 'ready' : 'error', error: message });
+            });
           });
       };
 
@@ -3190,6 +3260,8 @@ window.__ModuleLoader__.load({
             setClockTick(function (n) {
               return n + 1;
             });
+            // 列表跟着共享刷新走（新消息/AI 摘要落盘后本页要及时变）
+            if (listRefreshRef.current) listRefreshRef.current();
           }, 45000);
           return function () {
             alive.current = false;
@@ -3254,85 +3326,43 @@ window.__ModuleLoader__.load({
       var config = feishu.config || {};
       var status = feishu.status || {};
       var allChats = feishu.chats || [];
-      var allMessages = (feishu.messages || []).slice().reverse(); // 新的在上
-      // 模块视图：只留归属于该模块的消息（宿主已按 显式绑定 > 关键词 > general 判好）
-      if (props.moduleFilter) {
-        allMessages = allMessages.filter(function (row) {
-          return (row.module || 'general') === props.moduleFilter;
-        });
-      }
       var meId = (feishu.me && feishu.me.openId) || '';
       var botId = (feishu.bot && feishu.bot.openId) || '';
 
-      // ------------------------------------------------------ 过滤（L1/L2 共用）
+      // ------------------------------------------------------ 列表（服务端分页）
+      // 本页 rows / total / 分类、会话、状态计数全部来自 /messages；不再从 /feishu/state 取全量消息。
       var chatMap = {};
       allChats.forEach(function (item) {
         chatMap[item.chatId] = item;
       });
 
-      var enriched = allMessages.map(function (row) {
+      // 当前页行补上会话名/类型（宿主已按同一规则补过，缺 session 元数据时兜底）
+      var pageRows = (msgState.rows || []).map(function (row) {
         var chat = chatMap[row.chatId] || {};
         return Object.assign({}, row, { chatName: row.chatName || chat.name || row.chatId, chatType: row.chatType || chat.type || 'group' });
       });
-
-      var matchesQuery = function (row) {
-        if (!query.trim()) return true;
-        var needle = query.trim().toLowerCase();
-        return (
-          String(row.text || '').toLowerCase().indexOf(needle) >= 0 ||
-          String(row.chatName || '').toLowerCase().indexOf(needle) >= 0 ||
-          String(senderOf(row)).toLowerCase().indexOf(needle) >= 0
-        );
+      // 补读出来的定位行不在本页时，也让它出现在列表顶部（选中高亮跟得上）
+      if (pinRow && !pageRows.some(function (row) { return row.id === pinRow.id; })) {
+        pageRows = [pinRow].concat(pageRows);
+      }
+      // 键盘上下移动按「当前页行」走（折叠后的页内顺序与服务端一致）
+      var listed = pageRows;
+      var collapsed = pageRows;
+      var pagedCollapsed = pageRows;
+      var msgPageSafe = msgState.page || 0;
+      var totalMessages = msgState.total || 0;
+      // 计数：全部来自服务端 facet，和点进去的实际列表同源
+      var counts = {
+        queue: (msgState.viewCounts && msgState.viewCounts.queue) || 0,
+        unread: (msgState.viewCounts && msgState.viewCounts.unread) || 0,
+        all: (msgState.viewCounts && msgState.viewCounts.all) || 0,
       };
-
-      var viewFilter = function (row) {
-        if (view === 'queue') return row.status !== 'done';
-        if (view === 'unread') return !row.read && row.status !== 'done';
-        return true;
-      };
-
-      var isArchived = function (row) {
-        return (row.category || 'other') === 'notice' && !!row.read && Date.now() - (row.time || 0) > 7 * 86400000;
-      };
-
-      var selFilter = function (row) {
-        if (sel && sel.t === 'arch') return isArchived(row);
-        if (!sel || sel.t === 'root') return true;
-        if (sel.t === 'cat') return (row.category || 'other') === sel.k;
-        if (sel.t === 'biz') return (row.biz || 'general') === sel.k;
-        if (sel.t === 'chat') {
-          if (row.chatId !== sel.cid) return false;
-          return !sel.k || sel.k === '*' || (row.category || 'other') === sel.k;
-        }
-        return true;
-      };
-
-      var listed = enriched.filter(function (row) {
-        if (row.hist && !query.trim()) return false; // 历史补拉的消息平时只当 AI 上下文，搜索时才露面
-        if (sel.t !== 'arch' && isArchived(row)) return false; // 通知类已读超 7 天自动归档，默认视图只剩要行动的
-        if (!selFilter(row)) return false;
-        if (!viewFilter(row)) return false;
-        return matchesQuery(row);
-      });
-      if (sort === 'asc') listed = listed.slice().reverse();
-
-      // 同人同会话连续多条且 AI 结论相同（连发碎话 / 事件级分析给每条写同一摘要）折叠成一行，显示 ×N
-      var collapsed = [];
-      listed.forEach(function (row) {
-        var s = sums[row.id];
-        var key = s && s.s ? row.chatId + '|' + row.senderId + '|' + s.s : '';
-        var prev = collapsed[collapsed.length - 1];
-        if (key && prev && prev.dupKey === key) {
-          prev.dupCount += 1;
-          prev.dupIds.push(row.id);
-          return;
-        }
-        collapsed.push(Object.assign({}, row, { dupKey: key, dupCount: 1, dupIds: [row.id] }));
-      });
-
-      var msgPages = Math.max(1, Math.ceil(collapsed.length / 30));
-      var msgPageSafe = Math.min(msgPage, msgPages - 1);
-      var pagedCollapsed = collapsed.slice(msgPageSafe * 30, msgPageSafe * 30 + 30);
+      var archCount = msgState.archCount || 0;
+      var catBaseLen = msgState.catTotal || 0;
+      var catCounts = msgState.catCounts || {};
+      var chatCounts = msgState.chatCounts || {};
+      var listLoading = msgState.status === 'loading';
+      var listError = msgState.error || '';
 
       // 按天分组（今天 / 昨天 / 更早），参考图里的日期分隔
       var groups = [];
@@ -3346,35 +3376,93 @@ window.__ModuleLoader__.load({
         last.rows.push(row);
       });
 
-      // 计数池：和列表同一顺序先过「历史补拉只在搜索时出现 + 搜索词」，
-      // 归档单独成桶；三个下拉的每个数字都等于「点了它之后列表实际条数」
-      var countPool = enriched.filter(function (row) {
-        if (row.hist && !query.trim()) return false;
-        return matchesQuery(row);
-      });
-      var archPool = countPool.filter(function (row) { return isArchived(row); });
-      var mainPool = countPool.filter(function (row) { return !isArchived(row); });
-      // 状态视图计数：当前分类/会话选中时按该范围算；已归档模式下切视图会回到根
-      var viewScope = mainPool.filter(function (row) {
-        if (!sel || sel.t === 'root' || sel.t === 'arch') return true;
-        return selFilter(row);
-      });
-      var counts = {
-        queue: viewScope.filter(function (row) { return row.status !== 'done'; }).length,
-        unread: viewScope.filter(function (row) { return !row.read && row.status !== 'done'; }).length,
-        all: viewScope.length,
-      };
-      // 分类/会话下拉：和列表一样受搜索词 + 当前状态视图约束（选中分类会丢掉会话限定）
-      var catBase = mainPool.filter(function (row) { return viewFilter(row); });
-      // 点「已归档」会把状态视图重置成「全部」，所以这里按全部归档数算，不跟当前视图缩
-      var archCount = archPool.length;
-
-      // 选中项：优先保持用户点的那条，否则落到列表第一条
+      // 选中项：优先保持用户点的那条；不在当前页时用单条补读的结果顶上，避免阅读窗跳到第一条
       var current = collapsed.find(function (row) {
         return row.id === selectedId;
       });
-      if (!current) current = enriched.find(function (row) { return row.id === selectedId; }) || collapsed[0] || null;
+      if (!current && pinRow && pinRow.id === selectedId) current = pinRow;
+      if (!current) current = collapsed[0] || null;
       var currentSum = current ? sums[current.id] || null : null;
+      // 阅读窗同会话上下文 / 图片灯箱的数据源：以当前页里这个会话的消息为准（服务端已按会话分页）
+      var enriched = collapsed;
+
+      // 搜索防抖：敲字时不要每个字符都打一次服务端
+      useEffect(
+        function () {
+          var timer = setTimeout(function () {
+            setDebouncedQuery(query.trim());
+          }, 250);
+          return function () {
+            clearTimeout(timer);
+          };
+        },
+        [query],
+      );
+
+      // 列表查询：筛选/页码/排序变化都重查对应页；筛选变化由上面的 setMsgPage(0) 归零
+      useEffect(
+        function () {
+          if (!alive.current) return;
+          loadMessages(false);
+        },
+        [msgPage, sel, view, debouncedQuery, sort, props.moduleFilter],
+      );
+      // 页码越界（筛选后 total 变小）：服务端已夹到最后一页，这里把本地页码同步回去，避免重复请求错页
+      useEffect(
+        function () {
+          if (msgState.status === 'ready' && msgState.page !== msgPage) setMsgPage(msgState.page);
+        },
+        [msgState.page, msgState.status],
+      );
+      // 写操作后（标记已处理/分诊/建待办）本页数据要跟着变：重查同一页，页码不跳
+      listRefreshRef.current = function () {
+        if (alive.current) loadMessages(true);
+      };
+
+      // 定位单条（从事项/待办跳过来）时，如果它不在当前页，单条补读一把放进阅读窗
+      useEffect(
+        function () {
+          if (!selectedId) {
+            setPinRow(null);
+            pinIdRef.current = '';
+            return;
+          }
+          var inPage = (msgState.rows || []).some(function (row) {
+            return row.id === selectedId || (row.dupIds || []).indexOf(selectedId) >= 0;
+          });
+          if (inPage || pinIdRef.current === selectedId) return;
+          pinIdRef.current = selectedId;
+          api('/messages?id=' + encodeURIComponent(selectedId))
+            .then(function (payload) {
+              if (!alive.current) return;
+              var hit = payload && payload.rows && payload.rows[0];
+              setPinRow(hit || null);
+            })
+            .catch(function () {
+              /* 补读失败就用当前页第一条，不阻塞阅读窗 */
+            });
+        },
+        [selectedId, msgState.rows],
+      );
+
+      // 同会话上下文（阅读窗底部「只读预览」+ 图片灯箱）：按会话单独拉一页，不依赖全量消息
+      var [chatCtx, setChatCtx] = useState({ chatId: '', rows: [] });
+      useEffect(
+        function () {
+          var cid = current && current.chatId;
+          if (!cid) return;
+          if (chatCtx.chatId === cid && chatCtx.rows.length) return;
+          var params = ['chatId=' + encodeURIComponent(cid), 'view=all', 'pageSize=100'];
+          if (props.moduleFilter) params.push('module=' + encodeURIComponent(props.moduleFilter));
+          api('/messages?' + params.join('&'))
+            .then(function (payload) {
+              if (!alive.current) return;
+              setChatCtx({ chatId: cid, rows: payload && Array.isArray(payload.rows) ? payload.rows : [] });
+            })
+            .catch(function () {});
+        },
+        [current && current.chatId],
+      );
 
       // 老消息没登记附件时，宿主侧补登一次（按时间窗重拉飞书原文），完成后重载数据
       var mediaRepairRef = useRef({});
@@ -3422,7 +3510,8 @@ window.__ModuleLoader__.load({
 
       var sessionImages = function (row) {
         var out = [];
-        enriched.forEach(function (r) {
+        var pool = chatCtx.chatId && row && chatCtx.chatId === row.chatId ? chatCtx.rows : enriched;
+        pool.forEach(function (r) {
           if (r.chatId !== row.chatId) return;
           (r.media || []).forEach(function (m) {
             if (m.kind === 'image') out.push({ row: r, m: m });
@@ -3474,6 +3563,12 @@ window.__ModuleLoader__.load({
         }, ms || 5200);
       };
 
+      // 读/写状态变化后：共享 /feishu/state（摘要、角标）+ 当前页列表都要刷
+      var reloadAll = function () {
+        load(true);
+        if (listRefreshRef.current) listRefreshRef.current();
+      };
+
       var mark = function (ids, patch, undoPatch, label) {
         var list = Array.isArray(ids) ? ids : [ids];
         if (!list.length) return;
@@ -3481,10 +3576,10 @@ window.__ModuleLoader__.load({
           .then(function () {
             showToast(label, function () {
               api('/feishu/seen', { ids: list, read: undoPatch.read, status: undoPatch.status }).then(function () {
-                load(true);
+                reloadAll();
               });
             });
-            load(true);
+            reloadAll();
           })
           .catch(function (error) {
             notify(String(error && error.message ? error.message : error));
@@ -3522,7 +3617,7 @@ window.__ModuleLoader__.load({
               return;
             }
             setAi({ status: 'ready', triage: result.triage, error: '', messageId: row.id });
-            load(true);
+            reloadAll();
           })
           .catch(function (error) {
             if (!alive.current) return;
@@ -3541,7 +3636,7 @@ window.__ModuleLoader__.load({
         setSelectedId(row.id);
         if (!row.read) {
           api('/feishu/seen', { ids: row.dupIds || [row.id], read: true }).then(function () {
-            load(true);
+            reloadAll();
           });
         }
       };
@@ -3552,7 +3647,7 @@ window.__ModuleLoader__.load({
           .then(function (result) {
             if (result && result.ok) {
               showToast(result.merged ? '已合并到同类待办' : '已加入待办');
-              load(true);
+              reloadAll();
               props.reload && props.reload();
             } else {
               notify((result && result.error) || '加待办失败');
@@ -3591,7 +3686,7 @@ window.__ModuleLoader__.load({
               return;
             }
             setBatch({ status: 'ready', items: result.items || [], error: '' });
-            load(true);
+            reloadAll();
           })
           .catch(function (error) {
             if (!alive.current) return;
@@ -3611,7 +3706,7 @@ window.__ModuleLoader__.load({
                 }),
               };
             });
-            load(true);
+            reloadAll();
             props.reload && props.reload();
           })
           .catch(function (error) {
@@ -3947,24 +4042,21 @@ window.__ModuleLoader__.load({
           )
         : null;
 
-      // 会话下拉的数据源：和分类下拉同口径（搜索词 + 当前状态视图 + 排除归档），
-      // 点某个会话后列表条数就等于这里显示的数字
+      // 会话下拉的数据源：服务端 chatCounts（基准 = 模块 + 搜索词 + 当前状态视图），
+      // 和分类下拉同口径；点某个会话后列表条数就等于这里显示的数字
       var chatNodes = (function () {
-        var map = {};
-        catBase.forEach(function (row) {
-          var c = map[row.chatId] || (map[row.chatId] = { chatId: row.chatId, name: row.chatName || row.chatId, type: row.chatType || 'p2p', n: 0 });
-          c.n += 1;
-        });
-        return Object.keys(map)
-          .map(function (k) { return map[k]; })
+        return Object.keys(chatCounts)
+          .map(function (chatId) {
+            var chat = chatMap[chatId] || {};
+            return { chatId: chatId, name: chat.name || chatId, type: chat.type || 'p2p', n: chatCounts[chatId] || 0 };
+          })
           .sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'zh-CN'); });
       })();
 
       // 顶部紧凑工具栏：分类 / 会话 / 状态 三个下拉 + 搜索框，替代原来的 300px 筛选树
       var toolSelectStyle = TOOL_SELECT_STYLE;
       var catOptions = CAT_ORDER.map(function (key) {
-        var n = catBase.filter(function (row) { return (row.category || 'other') === key; }).length;
-        return { key: key, label: categoryLabel(key), n: n };
+        return { key: key, label: categoryLabel(key), n: catCounts[key] || 0 };
       });
       var catSelectValue = sel && sel.t === 'cat' ? sel.k : 'root';
       var chatSelectValue = sel && sel.t === 'chat' ? String(sel.cid || '') : '';
@@ -3986,7 +4078,7 @@ window.__ModuleLoader__.load({
             },
             style: toolSelectStyle,
           },
-          h('option', { key: 'root', value: 'root' }, '总消息 ' + catBase.length),
+          h('option', { key: 'root', value: 'root' }, '总消息 ' + catBaseLen),
           catOptions.map(function (c) {
             return h('option', { key: c.key, value: c.key }, c.label + ' ' + c.n);
           }),
@@ -4161,7 +4253,16 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { ref: listRef, style: { flex: 1, overflowY: 'auto', minHeight: 0, paddingBottom: 8 } },
-          listMode === 'chat' ? chatCardsNode : groups.map(function (group) {
+          listError
+            ? h(LoadErrorState, {
+                title: '消息列表读不出来',
+                message: listError,
+                onRetry: function () { loadMessages(false); },
+                retryHint: '重查当前页 /messages',
+              })
+            : listLoading && !pageRows.length
+              ? h(LoadingBlock, { label: '正在读这一页消息…', rows: 5 })
+              : listMode === 'chat' ? chatCardsNode : groups.map(function (group) {
             return h(
               'div',
               { key: group.label },
@@ -4207,14 +4308,18 @@ window.__ModuleLoader__.load({
               }),
             );
           }),
-                    listed.length ? null : h(DarkEmptyState, { title: '这里空了', hint: view === 'queue' ? '待处理队列清空了，休息一下' : '换个筛选条件看看' }),
+                    listed.length || listError || listLoading ? null : h(DarkEmptyState, { title: '这里空了', hint: view === 'queue' ? '待处理队列清空了，休息一下' : '换个筛选条件看看' }),
         ),
-        h('div', { style: { flex: '0 0 auto' } }, h(Pager, { page: msgPageSafe, total: collapsed.length, size: 30, onPage: setMsgPage })),
+        h('div', { style: { flex: '0 0 auto' } }, h(Pager, { page: msgPageSafe, total: totalMessages, size: 30, onPage: setMsgPage })),
       );
 
       // ------------------------------------------------------- L3 阅读窗
+      // 同会话其他消息优先用按会话单独拉的一页（chatCtx），当前页里没有这个会话时也能看到上下文
+      var chatCtxRows = (chatCtx.chatId && current && chatCtx.chatId === current.chatId ? chatCtx.rows : []).length
+        ? chatCtx.rows
+        : enriched;
       var neighbors = current
-        ? enriched
+        ? chatCtxRows
             .filter(function (row) {
               return row.chatId === current.chatId && row.id !== current.id;
             })
@@ -5930,7 +6035,24 @@ window.__ModuleLoader__.load({
     }
 
     function TodosView(props) {
-      var todos = (props.data && props.data.todos) || [];
+      // 待办列表走服务端分页（/todos/list?page&view&cat&biz&q&module），不再从 /state 取全量
+      var [todoState, setTodoState] = useState({
+        status: 'loading',
+        rows: [],
+        total: 0,
+        page: 0,
+        viewCounts: {},
+        catCounts: {},
+        bizCounts: {},
+        catTotal: 0,
+        doneTotal: 0,
+        error: '',
+      });
+      var [debouncedTodoQuery, setDebouncedTodoQuery] = useState('');
+      var [boardPage, setBoardPage] = useState(0);
+      var [detailTodo, setDetailTodo] = useState(null);
+      var todoRefreshRef = useRef(null);
+      var detailReqRef = useRef('');
       var [view, setView] = useState('todo');
       var [mode, setMode] = useState('list');
       var [syncDone, setSyncDone] = useState(function () {
@@ -5947,9 +6069,129 @@ window.__ModuleLoader__.load({
       var [todoPage, setTodoPage] = useState(0);
       useEffect(function () { setTodoPage(0); }, [view, catF, bizF, query, mode]);
       var [selTodo, setSelTodo] = useState('');
-      var [fsCache, setFsCache] = useState(null);
       var alive = useRef(true);
-      var fsCacheAt = useRef(0);
+
+      // 搜索防抖：敲字时不要每个字符都打一次服务端
+      useEffect(
+        function () {
+          var timer = setTimeout(function () {
+            setDebouncedTodoQuery(query.trim());
+          }, 250);
+          return function () {
+            clearTimeout(timer);
+          };
+        },
+        [query],
+      );
+
+      var todoSeqRef = useRef(0);
+      var loadTodos = function (quiet) {
+        var seq = ++todoSeqRef.current;
+        var params = [];
+        if (mode === 'board') {
+          // 看板要「全部待办」而不是当前视图的一页
+          params.push('view=all', 'pageSize=100', 'page=' + encodeURIComponent(String(boardPage)));
+        } else {
+          params.push('page=' + encodeURIComponent(String(todoPage)), 'pageSize=30', 'view=' + encodeURIComponent(view));
+          if (catF) params.push('cat=' + encodeURIComponent(catF));
+          if (bizF) params.push('biz=' + encodeURIComponent(bizF));
+          if (debouncedTodoQuery) params.push('q=' + encodeURIComponent(debouncedTodoQuery));
+        }
+        if (props.moduleFilter) params.push('module=' + encodeURIComponent(props.moduleFilter));
+        // 换页/换筛选后旧行已不代表本页：进加载态给骨架；静默刷新才保留当前页内容
+        if (!quiet) {
+          setTodoState(function (prev) {
+            return Object.assign({}, prev, { status: 'loading', error: '' });
+          });
+        }
+        return api('/todos/list?' + params.join('&'))
+          .then(function (payload) {
+            if (!alive.current || seq !== todoSeqRef.current) return;
+            var counts = (payload && payload.viewCounts) || {};
+            setTodoState(function (prev) {
+              return {
+                status: 'ready',
+                rows: payload && Array.isArray(payload.rows) ? payload.rows : [],
+                total: Number((payload && payload.total) || 0),
+                page: Number((payload && payload.page) || 0),
+                // 看板只取了全部视图，视图标签计数沿用上一次（切回列表会立刻重查）
+                viewCounts: mode === 'board' ? prev.viewCounts : counts,
+                catCounts: (payload && payload.catCounts) || prev.catCounts,
+                bizCounts: (payload && payload.bizCounts) || prev.bizCounts,
+                catTotal: Number((payload && payload.catTotal) || 0),
+                doneTotal: Number((payload && payload.doneTotal) || 0),
+                error: '',
+              };
+            });
+          })
+          .catch(function (error) {
+            if (!alive.current || seq !== todoSeqRef.current) return;
+            var message = String(error && error.message ? error.message : error);
+            setTodoState(function (prev) {
+              return Object.assign({}, prev, { status: prev.rows.length ? 'ready' : 'error', error: message });
+            });
+          });
+      };
+      useEffect(
+        function () {
+          if (!alive.current) return;
+          loadTodos(false);
+        },
+        [todoPage, view, catF, bizF, debouncedTodoQuery, props.moduleFilter, mode],
+      );
+      // 看板翻页单独重查（列表模式下不看 boardPage）
+      useEffect(
+        function () {
+          if (mode !== 'board' || !alive.current) return;
+          loadTodos(true);
+        },
+        [boardPage],
+      );
+      // 写操作后（完成/删除/加急）本页数据要跟着变：重查同一页，页码不跳
+      todoRefreshRef.current = function () {
+        if (alive.current) loadTodos(true);
+      };
+      // 页码越界（删除/筛选后 total 变小）：服务端已夹到最后一页，把本地页码同步回来
+      useEffect(
+        function () {
+          if (todoState.status !== 'ready') return;
+          if (mode === 'board') {
+            if (todoState.page !== boardPage) setBoardPage(todoState.page);
+          } else if (todoState.page !== todoPage) {
+            setTodoPage(todoState.page);
+          }
+        },
+        [todoState.page, todoState.status, mode],
+      );
+
+      // 详情面板：当前页没有这条待办时按 id 单条补读
+      useEffect(
+        function () {
+          if (!selTodo) {
+            setDetailTodo(null);
+            detailReqRef.current = '';
+            return;
+          }
+          var inPage = (todoState.rows || []).some(function (row) {
+            return row.id === selTodo;
+          });
+          if (inPage) {
+            setDetailTodo(null);
+            detailReqRef.current = '';
+            return;
+          }
+          if (detailReqRef.current === selTodo) return;
+          detailReqRef.current = selTodo;
+          api('/todos/list?id=' + encodeURIComponent(selTodo))
+            .then(function (payload) {
+              if (!alive.current) return;
+              var hit = payload && payload.todos && payload.todos[0];
+              setDetailTodo(hit || null);
+            })
+            .catch(function () {});
+        },
+        [selTodo, todoState.rows],
+      );
 
       useEffect(function () {
         alive.current = true;
@@ -5969,21 +6211,25 @@ window.__ModuleLoader__.load({
         [props.init],
       );
 
+      // 详情面板的同会话上下文：按会话单独查一页消息（/feishu/state 已不再返回 400 条 messages）
+      var [todoChatCtx, setTodoChatCtx] = useState({ chatId: '', rows: [] });
       useEffect(
         function () {
           if (!selTodo) return;
-          // 上下文缓存 60 秒过期：切换待办时若已过期则重新拉取，避免永不刷新
-          if (fsCache && Date.now() - fsCacheAt.current < 60000) return;
-          api('/feishu/state')
-            .then(function (json) {
-              if (alive.current) {
-                fsCacheAt.current = Date.now();
-                setFsCache(json);
-              }
+          var srcChat = '';
+          (todoState.rows || []).forEach(function (row) {
+            if (!srcChat && row.id === selTodo && row.source) srcChat = String(row.source.chatId || '');
+          });
+          if (!srcChat && detailTodo && detailTodo.id === selTodo && detailTodo.source) srcChat = String(detailTodo.source.chatId || '');
+          if (!srcChat || todoChatCtx.chatId === srcChat) return;
+          api('/messages?chatId=' + encodeURIComponent(srcChat) + '&view=all&pageSize=100')
+            .then(function (payload) {
+              if (!alive.current) return;
+              setTodoChatCtx({ chatId: srcChat, rows: payload && Array.isArray(payload.rows) ? payload.rows : [] });
             })
             .catch(function () {});
         },
-        [selTodo],
+        [selTodo, todoState.rows, detailTodo],
       );
 
       // 单条接口写回：不再整表 PUT，避免与宿主自动分诊流水线并发时互相覆盖丢数据
@@ -5992,9 +6238,10 @@ window.__ModuleLoader__.load({
           props.notify && props.notify(result.error || '操作失败');
           return false;
         }
-        // 写待办会改变事项上的 todoId / 闭环归属：同步刷一遍共享快照
+        // 写待办会改变事项上的 todoId / 闭环归属：同步刷一遍共享快照 + 当前页列表
         if (props.reloadShared) props.reloadShared();
         if (props.reload) props.reload();
+        if (todoRefreshRef.current) todoRefreshRef.current();
         return true;
       };
       var writeError = function (error) {
@@ -6074,79 +6321,29 @@ window.__ModuleLoader__.load({
 
       var today = new Date().toISOString().slice(0, 10);
       var weekEnd = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
-      // 模块视图：按模块 id 过滤（待办只落了 biz 键；general 模块对应空 biz）
       var moduleFilter = props.moduleFilter || '';
-      var moduleRows = moduleFilter
-        ? todos.filter(function (row) {
-            var key = String(row.biz || '');
-            if (moduleFilter === 'general') return !key || key === 'general';
-            return key === moduleFilter;
-          })
-        : todos;
-      var open = moduleRows.filter(function (row) {
-        return row.status !== 'done' && row.status !== 'cancelled' && !row.done;
-      });
-      // 已完成的待办不消失，只是换个状态待在列表末尾（用户明确要求）
-      // 和 open/cancelled 互斥：先完成又取消的记录只算「已取消」，不在已完成里重复出现
-      var done = moduleRows
-        .filter(function (row) {
-          return (row.status === 'done' || row.done) && row.status !== 'cancelled';
-        })
-        .sort(function (a, b) {
-          return String(b.completedAt || b.updatedAt || '').localeCompare(String(a.completedAt || a.updatedAt || ''));
-        });
-      var cancelled = moduleRows.filter(function (row) {
-        return row.status === 'cancelled';
-      });
-
-      // 视图 → 基准行集合：标签计数、分类下拉计数、实际列表都从这里取，
-      // 保证「标签上的数字 = 这个视图实际显示的条数」（catF/bizF/query 过滤前）
-      var rowsForView = function (key) {
-        if (key === 'done') return done.concat(cancelled);
-        if (key === 'all') return open.concat(done);
-        if (key === 'today') {
-          return open.filter(function (row) { return row.due && row.due === today; });
-        }
-        if (key === 'overdue') {
-          return open.filter(function (row) { return row.due && row.due < today; });
-        }
-        if (key === 'week') {
-          // 严格晚于今天：今天已经在「今天」里，两者不重叠
-          return open.filter(function (row) { return row.due && row.due > today && row.due <= weekEnd; });
-        }
-        return open;
+      var pagedFiltered = todoState.rows || [];
+      var todoPageSafe = todoState.page || 0;
+      var filteredTotal = todoState.total || 0;
+      // 视图标签计数：服务端 viewCounts（和 rowsForView 同口径）
+      var countOf = function (key) {
+        var counts = todoState.viewCounts || {};
+        return Number(counts[key] || 0);
       };
-      var viewRows = rowsForView(view);
-      var filtered = viewRows;
-      if (catF) filtered = filtered.filter(function (row) { return (row.cat || 'other') === catF; });
-      if (bizF) filtered = filtered.filter(function (row) { return (row.bizLabel || '通用') === bizF; });
-      if (query.trim()) {
-        var needle = query.trim().toLowerCase();
-        filtered = filtered.filter(function (row) {
-          return (
-            String(row.text || '').toLowerCase().indexOf(needle) >= 0 ||
-            String(row.summary || '').toLowerCase().indexOf(needle) >= 0
-          );
-        });
-      }
-      var todoPages = Math.max(1, Math.ceil(filtered.length / 30));
-      var todoPageSafe = Math.min(todoPage, todoPages - 1);
-      var pagedFiltered = filtered.slice(todoPageSafe * 30, todoPageSafe * 30 + 30);
-
-      // 分类/业务线下拉计数按「当前视图基准行」统计，不再混入其他状态的待办；
-      // 「全部分类 N」也用同一个数，下拉永远和当前列表对得上
-      var todoCatCounts = {};
-      viewRows.forEach(function (row) {
-        var k = row.cat || 'other';
-        todoCatCounts[k] = (todoCatCounts[k] || 0) + 1;
+      // 待办列表数据；详情面板/看板兜底用
+      var todos = pagedFiltered;
+      // 看板列取「全部视图」的一页（已含 open+done，cancelled 单列）
+      var boardRows = pagedFiltered.filter(function (row) {
+        return row.status !== 'cancelled';
       });
-      // 全局待办视图才需要业务线下拉；模块视图已被 moduleFilter 限定
-      var todoBizCounts = {};
-      viewRows.forEach(function (row) {
-        var k = row.bizLabel || '通用';
-        todoBizCounts[k] = (todoBizCounts[k] || 0) + 1;
-      });
+      // 分类/业务线下拉计数：服务端 facet（基准 = 当前视图，与旧版 viewRows 一致）
+      var todoCatCounts = todoState.catCounts || {};
+      var todoBizCounts = todoState.bizCounts || {};
+      var viewRowsLen = todoState.catTotal || 0;
+      var doneTotalCount = todoState.doneTotal || 0;
       var bizLabels = Object.keys(todoBizCounts).sort(function (a, b) { return String(a).localeCompare(String(b), 'zh-CN'); });
+      var todoListLoading = todoState.status === 'loading';
+      var todoListError = todoState.error || '';
       // 工具栏下拉统一样式（与消息视图共用一份）
       var toolSelectStyle = TOOL_SELECT_STYLE;
 
@@ -6170,14 +6367,9 @@ window.__ModuleLoader__.load({
           });
       };
 
-      // 和 filtered 的第一段完全同源：同一个 rowsForView，数字不会和列表打架
-      var countOf = function (key) {
-        return rowsForView(key).length;
-      };
-
       // 处理完的待办不消失：其他视图底部给一条「已完成 N 条，点这里看」的入口
       var doneFooter =
-        mode === 'list' && view !== 'all' && view !== 'done' && done.length
+        mode === 'list' && view !== 'all' && view !== 'done' && doneTotalCount
           ? h(
               'div',
               {
@@ -6199,7 +6391,7 @@ window.__ModuleLoader__.load({
                 },
               },
               h('span', { style: { color: DC.ok } }, '✓'),
-              h('span', null, '已完成 ' + done.length + ' 条'),
+              h('span', null, '已完成 ' + doneTotalCount + ' 条'),
               h('span', { style: { color: DC.dimmer } }, '· 只是状态变了，记录都在这，点这里查看'),
             )
           : null;
@@ -6209,13 +6401,23 @@ window.__ModuleLoader__.load({
         ['done', '已完成'],
       ];
 
+      // 列表体：先给加载/错误态，再给本页内容；总数与页码来自服务端
       var listBody =
         mode === 'list'
           ? h(
               'div',
               // 列表自己滚动：flex 撑满剩余高度 + minHeight:0，overflowY 才真的生效（原来 overflow:hidden 会把后面的待办裁掉）
               { style: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', border: '1px solid ' + DC.soft, borderRadius: 10, boxSizing: 'border-box' } },
-              pagedFiltered.length
+              todoListError
+                ? h(LoadErrorState, {
+                    title: '待办列表读不出来',
+                    message: todoListError,
+                    onRetry: function () { loadTodos(false); },
+                    retryHint: '重查当前页 /todos/list',
+                  })
+                : todoListLoading && !pagedFiltered.length
+                  ? h(LoadingBlock, { label: '正在读这一页待办…', rows: 4 })
+                  : pagedFiltered.length
                 ? (function () {
                     // 和消息同一套分类：外层消息分类（色点+名称），内层再按日期分组。
                     var dateGroups = function (rows) {
@@ -6300,8 +6502,8 @@ window.__ModuleLoader__.load({
               // 看板同样自己滚：撑满剩余高度再 overflowY，列多了才能往下翻
               { style: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', display: 'flex', gap: 10, alignItems: 'flex-start' } },
               boardColumns.map(function (column) {
-                // 看板也是同一口径：先按模块过滤，再用和列表一致的 done 判定
-                var items = moduleRows.filter(function (row) {
+                // 看板取「全部视图」的一页（服务端已按模块过滤），再用和列表一致的 done 判定
+                var items = boardRows.filter(function (row) {
                   var isDone = (row.status === 'done' || row.done) && row.status !== 'cancelled';
                   var s = isDone ? 'done' : row.status === 'cancelled' ? 'cancelled' : row.status || 'todo';
                   return s === column[0];
@@ -6332,15 +6534,16 @@ window.__ModuleLoader__.load({
         todos.forEach(function (r) {
           if (r.id === selTodo) item = r;
         });
+        // 当前页没有这条（从消息/事项跳过来、或翻页后）：用按 id 补读的结果
+        if (!item && detailTodo && detailTodo.id === selTodo) item = detailTodo;
         if (!item) return null;
         var ctx = [];
-        if (fsCache && item.source && item.source.messageId) {
-          var msgs = (fsCache.messages || []).filter(function (m) { return m.chatId === item.source.chatId; });
+        if (item.source && item.source.messageId && todoChatCtx.chatId === String(item.source.chatId || '')) {
           var idx = -1;
-          msgs.forEach(function (m, i) {
+          todoChatCtx.rows.forEach(function (m, i) {
             if (m.id === item.source.messageId) idx = i;
           });
-          if (idx >= 0) ctx = msgs.slice(Math.max(0, idx - 3), idx + 4);
+          if (idx >= 0) ctx = todoChatCtx.rows.slice(Math.max(0, idx - 3), idx + 4);
         }
         var due2 = dueLabel(item.due);
         return h(
@@ -6484,7 +6687,7 @@ window.__ModuleLoader__.load({
               title: '按分类筛选待办',
               style: toolSelectStyle,
             },
-            h('option', { key: 'all', value: '' }, '全部分类 ' + viewRows.length),
+            h('option', { key: 'all', value: '' }, '全部分类 ' + viewRowsLen),
             CAT_ORDER.map(function (ck) {
               var n = todoCatCounts[ck] || 0;
               return h('option', { key: ck, value: ck }, categoryLabel(ck) + ' ' + n);
@@ -6499,7 +6702,7 @@ window.__ModuleLoader__.load({
                   title: '按业务线筛选待办',
                   style: toolSelectStyle,
                 },
-                h('option', { key: 'allbiz', value: '' }, '全部业务线 ' + viewRows.length),
+                h('option', { key: 'allbiz', value: '' }, '全部业务线 ' + viewRowsLen),
                 bizLabels.map(function (bk) {
                   return h('option', { key: bk, value: bk }, bk + ' ' + (todoBizCounts[bk] || 0));
                 }),
@@ -6550,13 +6753,13 @@ window.__ModuleLoader__.load({
             '完成时同步飞书消息',
           ),
         ),
-        !open.length
-          ? moduleRows.length
+        !countOf('todo') && !todoState.total
+          ? countOf('done') || doneTotalCount
             ? h(
                 'div',
                 { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 10, border: '1px dashed ' + DC.soft, fontSize: 11.5, color: DC.dim, flex: '0 0 auto', minWidth: 0 } },
                 h('span', { style: { color: DC.accent } }, '✓'),
-                '没有未完成的待办 · 下面 ' + done.length + ' 条已完成记录',
+                '没有未完成的待办 · 下面 ' + doneTotalCount + ' 条已完成记录',
                 view !== 'done' ? h(GhostButton, { onClick: function () { setView('done'); } }, '只看已完成') : null,
               )
             : h(DarkEmptyState, { title: props.moduleFilter ? '这个模块还没有待办' : '待办清空了', hint: '飞书消息里 AI 提取的待办会出现在这里' })
@@ -6567,7 +6770,9 @@ window.__ModuleLoader__.load({
           { style: { display: 'flex', gap: 14, minHeight: 0, flex: 1, alignItems: 'stretch', overflow: 'hidden' } },
           h('div', { style: { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 10, overflow: 'hidden' } },
         listBody,
-        h('div', { style: { flex: '0 0 auto' } }, h(Pager, { page: todoPageSafe, total: filtered.length, size: 30, onPage: setTodoPage })),
+        mode === 'list'
+          ? h('div', { style: { flex: '0 0 auto' } }, h(Pager, { page: todoPageSafe, total: filteredTotal, size: 30, onPage: setTodoPage }))
+          : h('div', { style: { flex: '0 0 auto' } }, h(Pager, { page: todoPageSafe, total: filteredTotal, size: 100, onPage: setBoardPage })),
         h(
           'div',
           { style: { display: 'flex', gap: 6, alignItems: 'center', flex: '0 0 auto' } },
@@ -7556,70 +7761,110 @@ window.__ModuleLoader__.load({
      *  没有才回落自取，保证本视图单独渲染也能用。 */
     function ItemsView(props) {
       var moduleId = props.moduleId || '';
-      var [state, setState] = useState({ status: 'loading', items: [], error: '' });
+      // 事项列表走服务端分页（/items?module&filter&page&pageSize），total 与过滤标签计数都用服务端 facet；
+      // 顶层共享 /items 快照仍供给概览大屏的磁贴，这里不再依赖它。
+      var [state, setState] = useState({
+        status: 'loading',
+        items: [],
+        total: 0,
+        page: 0,
+        counts: { important: 0, all: 0, todo: 0 },
+        error: '',
+      });
       var [filter, setFilter] = useState('important');
+      var [page, setPage] = useState(0);
       var alive = useRef(true);
+      var listRefreshRef = useRef(null);
+      var itemSeqRef = useRef(0);
       var load = useCallback(
         function (quiet) {
-          return api('/items?module=' + encodeURIComponent(moduleId))
+          var seq = ++itemSeqRef.current;
+          var params = ['module=' + encodeURIComponent(moduleId), 'page=' + encodeURIComponent(String(page)), 'pageSize=30'];
+          if (filter === 'important') params.push('filter=important');
+          else if (filter === 'todo') params.push('filter=todo');
+          // 换页/换过滤后旧行已不代表本页：进加载态给骨架；静默刷新才保留当前页内容
+          if (!quiet) {
+            setState(function (prev) {
+              return Object.assign({}, prev, { status: 'loading', error: '' });
+            });
+          }
+          return api('/items?' + params.join('&'))
             .then(function (payload) {
-              if (!alive.current) return;
-              var rows = payload && Array.isArray(payload.items) ? payload.items : [];
-              setState({ status: 'ready', items: rows, error: '' });
+              if (!alive.current || seq !== itemSeqRef.current) return;
+              setState({
+                status: 'ready',
+                items: payload && Array.isArray(payload.items) ? payload.items : [],
+                total: Number((payload && payload.total) || 0),
+                page: Number((payload && payload.page) || 0),
+                counts: (payload && payload.counts) || { important: 0, all: 0, todo: 0 },
+                error: '',
+              });
             })
             .catch(function (error) {
-              if (!alive.current) return;
+              if (!alive.current || seq !== itemSeqRef.current) return;
               var message = String(error && error.message ? error.message : error);
               setState(function (prev) {
                 if (quiet && prev.items.length) return Object.assign({}, prev, { error: message });
-                return { status: 'error', items: [], error: message };
+                return { status: 'error', items: [], total: 0, page: prev.page, counts: prev.counts, error: message };
               });
             });
         },
-        [moduleId],
+        [moduleId, filter, page],
       );
-      // 共享快照：父层按模块归属（moduleIdOfItem）过滤好再传进来，这里直接当本模块事项用
-      var hasSharedItems = Array.isArray(props.items);
-      var sharedItems = hasSharedItems ? props.items : null;
       useEffect(
         function () {
-          if (hasSharedItems) {
-            return function () {
-              alive.current = false;
-            };
-          }
           alive.current = true;
-          setState({ status: 'loading', items: [], error: '' });
-          load(false);
-          var timer = setInterval(function () {
-            load(true);
-          }, 60000);
+          setPage(0);
           return function () {
             alive.current = false;
+          };
+        },
+        [moduleId],
+      );
+      useEffect(
+        function () {
+          if (!alive.current) return;
+          load(false);
+        },
+        [load],
+      );
+      // 60 秒静默刷新：只看当前页，别把整份事项搬回浏览器
+      useEffect(
+        function () {
+          var timer = setInterval(function () {
+            if (document.visibilityState === 'hidden') return;
+            if (listRefreshRef.current) listRefreshRef.current();
+          }, 60000);
+          return function () {
             clearInterval(timer);
           };
         },
-        [hasSharedItems, load],
+        [],
       );
-
-      var items = sharedItems || state.items || [];
-      var status = hasSharedItems ? (props.itemsLoading ? 'loading' : 'ready') : state.status;
-      var loadError = hasSharedItems ? props.itemsError || '' : state.error;
-      var counts = { important: 0, all: items.length, todo: 0 };
-      items.forEach(function (row) {
-        if (row.important) counts.important += 1;
-        if (row.todoId) counts.todo += 1;
-      });
+      listRefreshRef.current = function () {
+        if (alive.current) load(true);
+      };
+      // 页码越界（过滤/数据变化）：服务端已夹到最后一页，把本地页码同步回来
+      useEffect(
+        function () {
+          if (state.status === 'ready' && state.page !== page) setPage(state.page);
+        },
+        [state.page, state.status],
+      );
+      // 父级共享 /items 快照刷新（事项挂了待办 / 转待办后）也让本页重查一次
+      var sharedItemsStamp = props.items ? props.items.length : -1;
+      useEffect(
+        function () {
+          if (sharedItemsStamp < 0) return;
+          if (listRefreshRef.current) listRefreshRef.current();
+        },
+        [sharedItemsStamp],
+      );
+      var items = state.items || [];
+      var status = state.status;
+      var loadError = state.error;
+      var counts = state.counts || { important: 0, all: 0, todo: 0 };
       var shown = items;
-      if (filter === 'important') {
-        shown = items.filter(function (row) {
-          return !!row.important;
-        });
-      } else if (filter === 'todo') {
-        shown = items.filter(function (row) {
-          return !!row.todoId;
-        });
-      }
       var filters = [
         ['important', '重要'],
         ['all', '全部'],
@@ -7627,28 +7872,22 @@ window.__ModuleLoader__.load({
       ];
 
       var list = null;
-      if (status === 'loading') {
+      if (status === 'loading' && !items.length) {
         list = h(LoadingBlock, { label: '正在读这个模块的事项…', rows: 4 });
-      } else if (status === 'error' && !items.length) {
+      } else if (status === 'error') {
         list = h(LoadErrorState, {
           title: '事项读不出来',
           message: loadError,
-          // 共享快照失败由顶层重拉；本视图自取就自己再读一次
-          onRetry: hasSharedItems ? props.onRetry : function () { load(false); },
+          onRetry: function () { load(false); },
+          retryHint: '重查当前页 /items',
         });
-      } else if (!items.length && hasSharedItems && loadError) {
-        // 共享快照拉失败且过滤后没内容：也给错误 + 重试，别显示成「这个模块还没有事项」
-        list = h(LoadErrorState, {
-          title: '事项读不出来',
-          message: loadError,
-          onRetry: props.onRetry,
-        });
-      } else if (!items.length) {
+      } else if (!counts.all && !loadError) {
+        // 这个模块一条事项都没有（不是当前过滤/当前页空）
         list = h(DarkEmptyState, {
           title: '这个模块还没有事项',
           hint: '这个模块里的群消息被分诊出要点后，会逐一收进这里',
         });
-      } else if (!shown.length) {
+      } else if (!items.length) {
         list = h(DarkEmptyState, {
           title: filter === 'todo' ? '还没有建过待办' : '这个过滤下没有事项',
           hint: filter === 'important' ? '当前没有重要事项，点「全部」看看' : '换个过滤试试',
@@ -7773,7 +8012,9 @@ window.__ModuleLoader__.load({
               {
                 key: item[0],
                 onClick: function () {
+                  if (filter === item[0]) return;
                   setFilter(item[0]);
+                  setPage(0); // 换过滤回到第一页，避免停在上一过滤的页码
                 },
                 style: {
                   fontSize: 11.5,
@@ -7799,6 +8040,7 @@ window.__ModuleLoader__.load({
           { style: { flex: 1, minHeight: 0, minWidth: 0, overflowY: 'auto', overflowX: 'hidden', paddingRight: 2 } },
           list,
         ),
+        h('div', { style: { flex: '0 0 auto' } }, h(Pager, { page: state.page || 0, total: state.total || 0, size: 30, onPage: setPage })),
       );
     }
 
@@ -9541,11 +9783,8 @@ window.__ModuleLoader__.load({
           content = h(ItemsView, {
             key: 'items:' + mod.id,
             moduleId: mod.id,
-            // 顶层共享 /items 快照按同一套模块归属规则过滤好再传，子视图不再自取
+            // 共享 /items 快照只用来触发子视图重查（大屏磁贴仍用它）；列表本页自取分页数据
             items: itemsOfModuleSnapshot(mod.id),
-            itemsLoading: !sharedItemsReady,
-            itemsError: sharedItemsError,
-            onRetry: reloadShared,
             openMessage: function (patch) {
               setFeishuInit(Object.assign({}, patch, { nonce: Date.now() }));
               setSub('feishu');
@@ -9862,7 +10101,7 @@ window.__ModuleLoader__.load({
 
     exports.apply = apply;
     exports.inject = ['slots', 'sessions', 'uiConversation', 'workspaces', 'uiWorkspace', 'layout'];
-    exports.__internal = { buildTurns: buildTurns, describeAction: describeAction, summarize: summarize };
+    exports.__internal = { buildTurns: buildTurns, describeAction: describeAction, summarize: summarize, FeishuView: FeishuView, TodosView: TodosView, ItemsView: ItemsView, Pager: Pager };
     return module.exports;
   },
 });
