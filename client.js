@@ -1635,6 +1635,34 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /** 事项归属模块：和宿主 listItems(module) 同一套规则（显式绑定 > 会话名关键词 > general，
+     *  落到 general 时再按 AI 判的业务线提升），共享 /items 快照按它分发给各模块视图。 */
+    function moduleIdOfItem(row, modules) {
+      var chatId = String((row && row.chatId) || '');
+      var chatName = String((row && row.chatName) || '').toLowerCase();
+      var found = null;
+      (modules || []).forEach(function (m) {
+        if (found || !m) return;
+        if ((m.chats || []).map(String).indexOf(chatId) >= 0) found = m;
+      });
+      if (!found && chatName) {
+        (modules || []).forEach(function (m) {
+          if (found || !m) return;
+          if ((m.match || []).some(function (token) { return chatName.indexOf(String(token).toLowerCase()) >= 0; })) found = m;
+        });
+      }
+      var id = found ? found.id : 'general';
+      var biz = String((row && row.biz) || '');
+      if (id === 'general' && biz) {
+        var promoted = null;
+        (modules || []).forEach(function (m) {
+          if (!promoted && m && m.id === biz) promoted = m;
+        });
+        if (promoted) id = promoted.id;
+      }
+      return id;
+    }
+
     function DashboardView(props) {
       var data = props.data || {};
       var feishu = data.feishu || {};
@@ -1648,9 +1676,18 @@ window.__ModuleLoader__.load({
           return (a.order || 0) - (b.order || 0);
         });
 
-      var [items, setItems] = useState([]);
-      var [loopActions, setLoopActions] = useState([]);
-      var [auto, setAuto] = useState(null);
+      // 共享数据（WorkbenchHome 顶层单一轮询后传下来）：有就订阅，没有再自取，保证本视图可独立渲染。
+      // items/loop 用数组/对象判空；auto 可能是 null（还没读到），用「props 里有没有这个键」判断是否已由顶层接管
+      var sharedItems = Array.isArray(props.items) ? props.items : null;
+      var sharedLoop = props.loop && Array.isArray(props.loop.actions) ? props.loop.actions : null;
+      var hasSharedAuto = Object.prototype.hasOwnProperty.call(props, 'auto');
+      var sharedAuto = hasSharedAuto ? props.auto : null;
+      var [ownItems, setItems] = useState([]);
+      var [ownLoop, setLoopActions] = useState([]);
+      var [ownAuto, setAuto] = useState(null);
+      var items = sharedItems || ownItems;
+      var loopActions = sharedLoop || ownLoop;
+      var auto = hasSharedAuto ? sharedAuto : ownAuto;
       var [nowMs, setNowMs] = useState(function () {
         return Date.now();
       });
@@ -1682,31 +1719,41 @@ window.__ModuleLoader__.load({
           .catch(function () {});
       }, []);
 
+      // 缺什么自取什么：顶层已集中轮询的接口不再重复轮询（无 props 时才回落自轮询）
+      var needItems = !sharedItems;
+      var needLoop = !sharedLoop;
+      var needAuto = !hasSharedAuto;
       useEffect(
         function () {
           alive.current = true;
-          loadItems();
-          var timer = setInterval(loadItems, 60000);
+          if (needItems) {
+            loadItems();
+            var itemsTimer = setInterval(loadItems, 60000);
+            return function () {
+              alive.current = false;
+              clearInterval(itemsTimer);
+            };
+          }
           return function () {
             alive.current = false;
-            clearInterval(timer);
           };
         },
-        [loadItems],
+        [needItems, loadItems],
       );
       useEffect(
         function () {
-          loadLoop();
-          loadAuto();
+          if (!needLoop && !needAuto) return undefined;
+          if (needLoop) loadLoop();
+          if (needAuto) loadAuto();
           var timer = setInterval(function () {
-            loadLoop();
-            loadAuto();
+            if (needLoop) loadLoop();
+            if (needAuto) loadAuto();
           }, 12000);
           return function () {
             clearInterval(timer);
           };
         },
-        [loadLoop, loadAuto],
+        [needLoop, needAuto, loadLoop, loadAuto],
       );
       // 让顶部时钟自己走：12 秒/60 秒的刷新不一定按时到，日期时间不能跟着卡住
       useEffect(function () {
@@ -1778,26 +1825,7 @@ window.__ModuleLoader__.load({
       // 事项归属：和宿主 listItems(module) 同一套规则（显式绑定 > 会话名关键词 > general，
       // 落到 general 时再按 AI 判的业务线提升），模块卡上的「事项」才等于点进去的条数
       var moduleOfItem = function (row) {
-        var chatId = String((row && row.chatId) || '');
-        var chatName = String((row && row.chatName) || '').toLowerCase();
-        var found = null;
-        modules.forEach(function (m) {
-          if (found || !m) return;
-          if ((m.chats || []).map(String).indexOf(chatId) >= 0) found = m;
-        });
-        if (!found && chatName) {
-          modules.forEach(function (m) {
-            if (found || !m) return;
-            if ((m.match || []).some(function (token) { return chatName.indexOf(String(token).toLowerCase()) >= 0; })) found = m;
-          });
-        }
-        var id = found ? found.id : 'general';
-        var biz = String((row && row.biz) || '');
-        if (id === 'general' && biz) {
-          var promoted = moduleById(biz);
-          if (promoted) id = promoted.id;
-        }
-        return id;
+        return moduleIdOfItem(row, modules);
       };
       var itemsOfModule = function (id) {
         return items.filter(function (row) {
@@ -1861,9 +1889,11 @@ window.__ModuleLoader__.load({
 
       var refreshAll = function () {
         if (props.reload) props.reload();
-        loadItems();
-        loadLoop();
-        loadAuto();
+        // 顶层接管的数据走共享刷新（一次请求喂全部订阅方），自己兜底的才单独拉
+        if (props.reloadShared) props.reloadShared();
+        if (needItems) loadItems();
+        if (needLoop) loadLoop();
+        if (needAuto) loadAuto();
       };
 
       var header = h(
@@ -2962,6 +2992,10 @@ window.__ModuleLoader__.load({
       var [presets, setPresets] = useState([]);
       var [preset, setPreset] = useState('workbench-analyst');
       var [autoInfo, setAutoInfo] = useState(null);
+      // 顶层已接管 /feishu/auto 时（传了 props.auto），直接用它，本组件不再自取
+      var hasShellAuto = Object.prototype.hasOwnProperty.call(props, 'auto');
+      var shellAuto = hasShellAuto ? props.auto : null;
+      var autoShown = hasShellAuto ? shellAuto : autoInfo;
       var [clockTick, setClockTick] = useState(0);
       var [lightbox, setLightbox] = useState(null);
       var [members, setMembers] = useState({});
@@ -3027,6 +3061,8 @@ window.__ModuleLoader__.load({
               );
             })
             .catch(function () {});
+          // /feishu/auto 已由顶层 WorkbenchHome 统一轮询：传了 props.auto 就用它，没传才自取
+          var ownAuto = !hasShellAuto;
           var loadAuto = function () {
             api('/feishu/auto')
               .then(function (payload) {
@@ -3035,8 +3071,10 @@ window.__ModuleLoader__.load({
               })
               .catch(function () {});
           };
-          loadAuto();
-          var autoTimer = setInterval(loadAuto, 12000);
+          if (ownAuto) {
+            loadAuto();
+            var autoTimer = setInterval(loadAuto, 12000);
+          }
           var timer = setInterval(function () {
             if (document.visibilityState === 'hidden') return;
             load(true);
@@ -3047,7 +3085,7 @@ window.__ModuleLoader__.load({
           return function () {
             alive.current = false;
             clearInterval(timer);
-            clearInterval(autoTimer);
+            if (ownAuto) clearInterval(autoTimer);
           };
         },
         [],
@@ -3523,7 +3561,7 @@ window.__ModuleLoader__.load({
         { style: { display: 'flex', alignItems: 'center', gap: 8, paddingBottom: 8, borderBottom: '1px solid ' + DC.soft } },
         h('span', { style: { fontSize: 12.5, fontWeight: 600 } }, '飞书消息'),
         h(FeishuStatusChip, { enabled: config.enabled, status: status, lastPollAt: status.lastPollAt, nextPollAt: status.nextPollAt }),
-        autoInfo && autoInfo.enabled
+        autoShown && autoShown.enabled
           ? h(
               'span',
               {
@@ -3533,8 +3571,8 @@ window.__ModuleLoader__.load({
                   alignItems: 'center',
                   gap: 5,
                   fontSize: 10.5,
-                  color: autoInfo.pending ? DC.accent : DC.dimmer,
-                  background: autoInfo.pending ? DC.accentSoft : DC.soft,
+                  color: autoShown.pending ? DC.accent : DC.dimmer,
+                  background: autoShown.pending ? DC.accentSoft : DC.soft,
                   borderRadius: 999,
                   padding: '2px 8px',
                 },
@@ -3544,14 +3582,14 @@ window.__ModuleLoader__.load({
                   width: 6,
                   height: 6,
                   borderRadius: 999,
-                  background: autoInfo.running ? DC.accent : autoInfo.pending ? DC.accent : DC.ok,
+                  background: autoShown.running ? DC.accent : autoShown.pending ? DC.accent : DC.ok,
                 },
               }),
-              autoInfo.running
+              autoShown.running
                 ? 'AI 分析中…'
-                : autoInfo.pending
-                  ? 'AI 待分析 ' + autoInfo.pending
-                  : 'AI 已同步 · ' + (autoInfo.analyzed || 0),
+                : autoShown.pending
+                  ? 'AI 待分析 ' + autoShown.pending
+                  : 'AI 已同步 · ' + (autoShown.analyzed || 0),
             )
           : null,
         h('div', { style: { flex: 1 } }),
@@ -4623,7 +4661,7 @@ window.__ModuleLoader__.load({
             h('span', { style: { fontSize: 12, fontWeight: 650 } }, 'AI 助手'),
             h(Pill, { text: 'AI 生成', color: DC.dimmer }),
             h('div', { style: { flex: 1 } }),
-            autoInfo && autoInfo.running ? h('span', { style: { fontSize: 10, color: DC.accent } }, '分析中') : null,
+            autoShown && autoShown.running ? h('span', { style: { fontSize: 10, color: DC.accent } }, '分析中') : null,
             h(GhostButton, { onClick: function () { setDraftsOpen(true); }, title: 'AI 回复草稿箱' }, '草稿' + (draftCount ? ' ' + draftCount : '')),
             h(GhostButton, { onClick: startBatch }, '批量'),
             h(GhostButton, { onClick: function () { setAiOpen(false); }, title: '收起 AI 面板' }, '收起'),
@@ -4656,7 +4694,7 @@ window.__ModuleLoader__.load({
         batch.items && batch.items.length
           ? h('span', { style: { fontSize: 10, color: DC.accent } }, String(batch.items.length))
           : null,
-        autoInfo && autoInfo.running
+        autoShown && autoShown.running
           ? h('span', { style: { width: 6, height: 6, borderRadius: 999, background: DC.accent } })
           : null,
       );
@@ -5490,8 +5528,10 @@ window.__ModuleLoader__.load({
       return { label: row[0], color: row[1], active: LOOP_ACTIVE_STATES.indexOf(state) >= 0 };
     }
 
-    /** 闭环状态：进面板读一次，之后 12 秒静默刷新（宿主处理中是异步推进的）。 */
-    function useLoopState(moduleId) {
+    /** 闭环状态：进面板读一次，之后 12 秒静默刷新（宿主处理中是异步推进的）。
+     *  传了 sharedLoop（顶层共享 /loop/state 快照）就直接订阅它、不再自轮询，按模块 id 过滤；
+     *  没传才回落自取，保证单独渲染也能用。 */
+    function useLoopState(moduleId, sharedLoop) {
       var [loop, setLoop] = useState({ actions: [], notifyChat: '', ready: false, error: '' });
       var alive = useRef(true);
       var load = useCallback(
@@ -5518,6 +5558,10 @@ window.__ModuleLoader__.load({
       );
       useEffect(
         function () {
+          if (sharedLoop) {
+            alive.current = false;
+            return function () {};
+          }
           alive.current = true;
           load();
           var timer = setInterval(load, 12000);
@@ -5526,8 +5570,27 @@ window.__ModuleLoader__.load({
             clearInterval(timer);
           };
         },
-        [load],
+        [sharedLoop, load],
       );
+      if (sharedLoop) {
+        var sharedActions = Array.isArray(sharedLoop.actions) ? sharedLoop.actions : [];
+        // 和宿主 loopStore.list(moduleId) 同口径：按 action.module 精确过滤
+        if (moduleId) {
+          sharedActions = sharedActions.filter(function (action) {
+            return String((action && action.module) || '') === moduleId;
+          });
+        }
+        return {
+          loop: {
+            actions: sharedActions,
+            notifyChat: sharedLoop.notifyChat || '',
+            ready: !!sharedLoop.ready,
+            error: sharedLoop.error || '',
+          },
+          // 共享数据由顶层 reloadShared 刷新，这里只留个空实现兜住旧调用
+          reloadLoop: function () {},
+        };
+      }
       return { loop: loop, reloadLoop: load };
     }
 
@@ -5783,6 +5846,8 @@ window.__ModuleLoader__.load({
           props.notify && props.notify(result.error || '操作失败');
           return false;
         }
+        // 写待办会改变事项上的 todoId / 闭环归属：同步刷一遍共享快照
+        if (props.reloadShared) props.reloadShared();
         if (props.reload) props.reload();
         return true;
       };
@@ -5791,7 +5856,8 @@ window.__ModuleLoader__.load({
       };
 
       // ---- 飞书处理闭环：action 按 todoId 建索引（活跃最新一条优先，终态兜底给「再发起」）
-      var loopData = useLoopState('');
+      // 顶层传了 loop（共享 /loop/state 快照）就订阅它，否则回落自轮询
+      var loopData = useLoopState('', props.loop);
       var loopByTodo = {};
       (loopData.loop.actions || []).forEach(function (action) {
         var prev = loopByTodo[action.todoId];
@@ -5826,6 +5892,7 @@ window.__ModuleLoader__.load({
             props.notify &&
               props.notify(kind === 'start' ? '已交给 AI 处理，结果回到待办卡片' : kind === 'send' ? '已发送回原会话' : '已忽略这一轮');
             loopData.reloadLoop();
+            if (props.reloadShared) props.reloadShared();
             if (props.reload) props.reload();
           })
           .catch(function (error) {
@@ -5958,6 +6025,8 @@ window.__ModuleLoader__.load({
             dedupeBusy.current = false;
             if (json && json.ok) props.notify && props.notify(json.merged ? '已合并 ' + json.merged + ' 组同事项待办，优先级已提升' : '没发现同事项待办');
             else props.notify && props.notify('合并失败：' + String((json && json.error) || '未知错误'));
+            // 合并会重写待办、可能带走事项归属：共享 items/loop 也刷一遍，别等下一次轮询
+            if (props.reloadShared) props.reloadShared();
             if (props.reload) props.reload();
           })
           .catch(function (error) {
@@ -7340,7 +7409,9 @@ window.__ModuleLoader__.load({
     }
     // -------------------------------------------------------------- 业务模块
 
-    /** 模块事项专区：模块内被分诊出的消息要点，重要优先；60 秒静默刷新一次。 */
+    /** 模块事项专区：模块内被分诊出的消息要点，重要优先；60 秒静默刷新一次。
+     *  传了 props.items（顶层共享 /items 快照）就按模块过滤后直接用，不再自轮询；
+     *  没有才回落自取，保证本视图单独渲染也能用。 */
     function ItemsView(props) {
       var moduleId = props.moduleId || '';
       var [state, setState] = useState({ status: 'loading', items: [], error: '' });
@@ -7365,8 +7436,16 @@ window.__ModuleLoader__.load({
         },
         [moduleId],
       );
+      // 共享快照：父层按模块归属（moduleIdOfItem）过滤好再传进来，这里直接当本模块事项用
+      var hasSharedItems = Array.isArray(props.items);
+      var sharedItems = hasSharedItems ? props.items : null;
       useEffect(
         function () {
+          if (hasSharedItems) {
+            return function () {
+              alive.current = false;
+            };
+          }
           alive.current = true;
           setState({ status: 'loading', items: [], error: '' });
           load(false);
@@ -7378,10 +7457,12 @@ window.__ModuleLoader__.load({
             clearInterval(timer);
           };
         },
-        [load],
+        [hasSharedItems, load],
       );
 
-      var items = state.items || [];
+      var items = sharedItems || state.items || [];
+      var status = hasSharedItems ? (props.itemsLoading ? 'loading' : 'ready') : state.status;
+      var loadError = hasSharedItems ? '' : state.error;
       var counts = { important: 0, all: items.length, todo: 0 };
       items.forEach(function (row) {
         if (row.important) counts.important += 1;
@@ -7404,10 +7485,10 @@ window.__ModuleLoader__.load({
       ];
 
       var list = null;
-      if (state.status === 'loading') {
+      if (status === 'loading') {
         list = h('div', { style: { fontSize: 12, color: DC.dimmer, padding: 10 } }, '正在读这个模块的事项…');
-      } else if (state.status === 'error' && !items.length) {
-        list = h(DarkEmptyState, { title: '事项读不出来', hint: state.error + '。60 秒后会自动重试一次，切走再回来也行。' });
+      } else if (status === 'error' && !items.length) {
+        list = h(DarkEmptyState, { title: '事项读不出来', hint: loadError + '。60 秒后会自动重试一次，切走再回来也行。' });
       } else if (!items.length) {
         list = h(DarkEmptyState, {
           title: '这个模块还没有事项',
@@ -7554,8 +7635,8 @@ window.__ModuleLoader__.load({
             );
           }),
           h('span', { style: { flex: 1 } }),
-          state.status === 'ready' && state.error
-            ? h('span', { style: { fontSize: 10.5, color: DC.error } }, state.error)
+          status === 'ready' && loadError
+            ? h('span', { style: { fontSize: 10.5, color: DC.error } }, loadError)
             : null,
         ),
         list,
@@ -7569,7 +7650,8 @@ window.__ModuleLoader__.load({
       var preset = module.preset || module.triagePreset || '';
 
       // 模块闭环状态条：只看本模块的 action，counts 里排除终态（已发送/已忽略）
-      var loopData = useLoopState(module.id || '');
+      // 顶层传了 loop 就订阅共享快照（不再各模块自轮询 /loop/state）
+      var loopData = useLoopState(module.id || '', props.loop);
       var loopActions = loopData.loop.actions || [];
       var loopActiveRows = loopActions.filter(function (action) {
         return loopMeta(action.state).active;
@@ -8490,17 +8572,73 @@ window.__ModuleLoader__.load({
       var [feishuInit, setFeishuInit] = useState({ nonce: 0 });
       var [todoInit, setTodoInit] = useState(null);
       var [autoShell, setAutoShell] = useState(null);
-      useEffect(function () {
-        var alive = true;
-        var loadAutoShell = function () {
-          api('/feishu/auto').then(function (payload) {
-            if (alive && payload && payload.ok) setAutoShell(payload.auto || null);
-          }).catch(function () {});
-        };
-        loadAutoShell();
-        var autoShellTimer = setInterval(loadAutoShell, 12000);
-        return function () { alive = false; clearInterval(autoShellTimer); };
+      var [sharedItems, setSharedItems] = useState([]);
+      var [sharedItemsReady, setSharedItemsReady] = useState(false);
+      var [sharedLoop, setSharedLoop] = useState({ actions: [], notifyChat: '', ready: false, error: '' });
+      // 顶层单一轮询：/feishu/auto、/items、/loop/state 只在这里各拉一遍，组件经 props 订阅同一份快照。
+      // alive 用 ref：定时器 / 手动刷新回调都读它，卸载后回来的结果一律不 setState。
+      var sharedAlive = useRef(true);
+      var sharedTimers = useRef([]);
+      var loadShellAuto = useCallback(function () {
+        return api('/feishu/auto')
+          .then(function (payload) {
+            if (!sharedAlive.current || !payload || !payload.ok) return;
+            setAutoShell(payload.auto || null);
+          })
+          .catch(function () {});
       }, []);
+      var loadShellItems = useCallback(function () {
+        return api('/items?module=')
+          .then(function (payload) {
+            if (!sharedAlive.current) return;
+            setSharedItems(payload && Array.isArray(payload.items) ? payload.items : []);
+            setSharedItemsReady(true);
+          })
+          .catch(function () {
+            if (sharedAlive.current) setSharedItemsReady(true);
+          });
+      }, []);
+      var loadShellLoop = useCallback(function () {
+        return api('/loop/state')
+          .then(function (payload) {
+            if (!sharedAlive.current || !payload || payload.ok === false) return;
+            setSharedLoop({
+              actions: Array.isArray(payload.actions) ? payload.actions : [],
+              notifyChat: payload.notifyChat || '',
+              ready: true,
+              error: '',
+            });
+          })
+          .catch(function (error) {
+            if (!sharedAlive.current) return;
+            var message = String(error && error.message ? error.message : error);
+            setSharedLoop(function (prev) {
+              return Object.assign({}, prev, { error: message });
+            });
+          });
+      }, []);
+      // 操作后（合并重复待办 / 闭环发起 / 发送 / 忽略 / 写待办等）统一刷共享快照，各视图同帧对齐
+      var reloadShared = useCallback(function () {
+        loadShellItems();
+        loadShellLoop();
+        loadShellAuto();
+      }, [loadShellItems, loadShellLoop, loadShellAuto]);
+      useEffect(function () {
+        sharedAlive.current = true;
+        loadShellAuto();
+        loadShellItems();
+        loadShellLoop();
+        sharedTimers.current = [
+          setInterval(loadShellAuto, 12000),
+          setInterval(loadShellLoop, 12000),
+          setInterval(loadShellItems, 60000),
+        ];
+        return function () {
+          sharedAlive.current = false;
+          sharedTimers.current.forEach(function (timer) { clearInterval(timer); });
+          sharedTimers.current = [];
+        };
+      }, [loadShellAuto, loadShellItems, loadShellLoop]);
       var [focusOpenState, setFocusOpenState] = useState(function () {
         try {
           return localStorage.getItem('aiw.focus.open') !== '0';
@@ -9114,6 +9252,10 @@ window.__ModuleLoader__.load({
           sessions: sessions,
           notify: notify,
           reload: data.reload,
+          reloadShared: reloadShared,
+          items: sharedItems,
+          loop: sharedLoop,
+          auto: autoShell,
           goModule: function (id) {
             navigate({ kind: 'line', id: id }, 'feishu');
           },
@@ -9127,12 +9269,20 @@ window.__ModuleLoader__.load({
         });
       } else if (activeModule) {
         var mod = activeModule;
+        // 模块事项视图的数据：共享 /items 全量快照按本模块归属过滤（和 DashboardView 磁贴同口径）
+        var itemsOfModuleSnapshot = function (moduleId) {
+          return (sharedItems || []).filter(function (row) {
+            return moduleIdOfItem(row, enabledModules) === moduleId;
+          });
+        };
         var content = null;
         if (sub === 'feishu') {
           content = h(FeishuView, {
             key: 'feishu:' + mod.id,
             notify: notify,
             reload: data.reload,
+            // 自动分诊状态用顶层共享快照，避免这里再开一条 12 秒轮询
+            auto: autoShell,
             init: feishuInit,
             go: goById,
             todoByMessage: todoByMessage,
@@ -9147,6 +9297,9 @@ window.__ModuleLoader__.load({
           content = h(ItemsView, {
             key: 'items:' + mod.id,
             moduleId: mod.id,
+            // 顶层共享 /items 快照按同一套模块归属规则过滤好再传，子视图不再自取
+            items: itemsOfModuleSnapshot(mod.id),
+            itemsLoading: !sharedItemsReady,
             openMessage: function (patch) {
               setFeishuInit(Object.assign({}, patch, { nonce: Date.now() }));
               setSub('feishu');
@@ -9164,6 +9317,8 @@ window.__ModuleLoader__.load({
             toggleTodo: toggleTodo,
             deleteTodo: deleteTodo,
             reload: data.reload,
+            reloadShared: reloadShared,
+            loop: sharedLoop,
             notify: notify,
             onOpenMessage: function (id) {
               setFeishuInit({ messageId: id, nonce: Date.now() });
@@ -9184,7 +9339,16 @@ window.__ModuleLoader__.load({
         }
         body = h(
           ModuleView,
-          { key: 'mod:' + mod.id, module: mod, sub: sub, openModuleAdmin: openModuleAdmin, onSettings: function () { setSub('settings'); } },
+          {
+            key: 'mod:' + mod.id,
+            module: mod,
+            sub: sub,
+            openModuleAdmin: openModuleAdmin,
+            onSettings: function () { setSub('settings'); },
+            // 闭环状态条订阅顶层共享 /loop/state，不再每开一个模块就自轮询一遍
+            loop: sharedLoop,
+            reloadShared: reloadShared,
+          },
           content,
         );
       } else {
