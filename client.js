@@ -2394,16 +2394,6 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /** 消息行：收件箱式——头像 + 姓名/主题两行 + 右侧时间与标签，hover 才浮出快捷操作。 */
-    function loadTodoSecState() {
-      try {
-        var parsed = JSON.parse(localStorage.getItem('aiw.todo.sec.v1') || '');
-        return { cat: parsed.cat !== false, biz: !!parsed.biz };
-      } catch (error) {
-        return { cat: true, biz: false };
-      }
-    }
-
     function loadTreeState() {
       try {
         var raw = localStorage.getItem('aiw.feishu.tree.v1');
@@ -2863,7 +2853,6 @@ window.__ModuleLoader__.load({
         if (props.moduleFilter) return { t: 'root' };
         return savedTree.sel && savedTree.sel.t ? savedTree.sel : { t: 'root' };
       });
-      var [treeExp, setTreeExp] = useState(savedTree.exp || { root: true });
       var [sort, setSort] = useState(savedTree.sort || 'desc');
       var [listMode, setListMode] = useState(savedTree.mode === 'chat' ? 'chat' : 'msg');
       var [openCards, setOpenCards] = useState({});
@@ -2889,7 +2878,7 @@ window.__ModuleLoader__.load({
       var [lightbox, setLightbox] = useState(null);
       var [members, setMembers] = useState({});
       var [membersOpen, setMembersOpen] = useState('');
-      var treeSearchRef = useRef(null);
+      var searchWrapRef = useRef(null);
       var alive = useRef(true);
       var undoRef = useRef(null);
       var listRef = useRef(null);
@@ -2982,7 +2971,15 @@ window.__ModuleLoader__.load({
           if (!init || !init.nonce) return;
           if (init.cat) setSel({ t: 'cat', k: init.cat });
           if (init.chatId) setSel({ t: 'chat', k: '*', cid: init.chatId });
-          if (init.openPicker) setTreeExp(function (prev) { return Object.assign({}, prev, { root: true }); });
+          if (init.openPicker) {
+            // 原来的「展开筛选树」入口改成聚焦工具栏搜索框
+            setTimeout(function () {
+              try {
+                var input = searchWrapRef.current && searchWrapRef.current.querySelector('input');
+                if (input) input.focus();
+              } catch (error) {}
+            }, 0);
+          }
           if (init.openSettings) setSettingsOpen(true);
           if (init.messageId) {
             setSel({ t: 'root' });
@@ -3005,21 +3002,20 @@ window.__ModuleLoader__.load({
       }, [settingsOpen]);
       useEffect(function () { setMsgPage(0); }, [sel, view, query, sort, listMode]);
 
-      // 树展开/选中/视图/排序 刷新后保持（模块视图独立，不覆盖全局记忆）
+      // 选中/视图/排序 刷新后保持（模块视图独立，不覆盖全局记忆）
       useEffect(
         function () {
           if (props.moduleFilter) return;
           try {
-            localStorage.setItem('aiw.feishu.tree.v1', JSON.stringify({ sel: sel, exp: treeExp, view: view, sort: sort, mode: listMode }));
+            localStorage.setItem('aiw.feishu.tree.v1', JSON.stringify({ sel: sel, view: view, sort: sort, mode: listMode }));
           } catch (error) {}
         },
-        [sel, treeExp, view, sort, listMode],
+        [sel, view, sort, listMode],
       );
 
       var data = (state.data && state.data) || {};
       var feishu = data || {};
       var sums = feishu.summaries || {};
-      var bizRulesList = feishu.bizRules || [];
       var config = feishu.config || {};
       var status = feishu.status || {};
       var allChats = feishu.chats || [];
@@ -3042,11 +3038,6 @@ window.__ModuleLoader__.load({
       var enriched = allMessages.map(function (row) {
         var chat = chatMap[row.chatId] || {};
         return Object.assign({}, row, { chatName: row.chatName || chat.name || row.chatId, chatType: row.chatType || chat.type || 'group' });
-      });
-
-      var kindCounts = { p2p: 0, group: 0 };
-      enriched.forEach(function (row) {
-        kindCounts[row.chatType === 'p2p' ? 'p2p' : 'group'] += 1;
       });
 
       var matchesQuery = function (row) {
@@ -3136,58 +3127,6 @@ window.__ModuleLoader__.load({
       var archCount = enriched.filter(function (row) {
         return isArchived(row) && matchesQuery(row) && viewFilter(row);
       }).length;
-
-      var catCounts = {};
-      CAT_ORDER.forEach(function (key) {
-        catCounts[key] = treeBase.filter(function (row) {
-          return (row.category || 'other') === key;
-        }).length;
-      });
-
-      var bizCounts = {};
-      treeBase.forEach(function (row) {
-        var key = row.biz || 'general';
-        bizCounts[key] = (bizCounts[key] || 0) + 1;
-      });
-
-      var treeCats = CAT_ORDER.map(function (key) {
-        var rows = treeBase.filter(function (row) {
-          return (row.category || 'other') === key;
-        });
-        var chats = {};
-        rows.forEach(function (row) {
-          var cid = row.chatId;
-          if (!chats[cid]) chats[cid] = { chatId: cid, name: row.chatName || cid, type: row.chatType === 'p2p' ? 'p2p' : 'group', n: 0 };
-          chats[cid].n += 1;
-        });
-        var chatList = Object.keys(chats)
-          .map(function (cid) {
-            return chats[cid];
-          })
-          .sort(function (a, b) {
-            return String(a.name).localeCompare(String(b.name), 'zh-CN');
-          });
-        return {
-          key: key,
-          n: rows.length,
-          groups: {
-            group: chatList.filter(function (c) {
-              return c.type === 'group';
-            }),
-            p2p: chatList.filter(function (c) {
-              return c.type === 'p2p';
-            }),
-          },
-        };
-      });
-
-      var treeBiz = bizRulesList
-        .map(function (rule) {
-          return { key: rule.key, label: rule.label, n: bizCounts[rule.key] || 0 };
-        })
-        .filter(function (item) {
-          return item.n > 0;
-        });
 
       // 选中项：优先保持用户点的那条，否则落到列表第一条
       var current = collapsed.find(function (row) {
@@ -3476,7 +3415,7 @@ window.__ModuleLoader__.load({
             });
         } else if (key === '/') {
           event.preventDefault();
-          var input = treeSearchRef.current && treeSearchRef.current.querySelector('input');
+          var input = searchWrapRef.current && searchWrapRef.current.querySelector('input');
           if (input) input.focus();
         } else if (key === 'Escape') {
           setChecked({});
@@ -3745,258 +3684,114 @@ window.__ModuleLoader__.load({
           )
         : null;
 
-      var viewPills = h(
-        'div',
-        { style: { display: 'flex', gap: 4, flex: '0 0 auto' } },
-        [
-          ['queue', '待处理 ' + counts.queue],
-          ['all', '全部 ' + counts.all],
-          ['unread', '未读 ' + counts.unread],
-        ].map(function (item) {
-          var active = view === item[0];
-          return h(
-            'button',
-            {
-              key: item[0],
-              onClick: function () { setView(item[0]); },
-              style: {
-                flex: '0 0 auto',
-                fontSize: 11,
-                padding: '3px 9px',
-                whiteSpace: 'nowrap',
-                borderRadius: 6,
-                cursor: 'pointer',
-                border: '1px solid ' + (active ? DC.accent + '55' : DC.soft),
-                background: active ? DC.accentSoft : 'transparent',
-                color: active ? DC.accent : DC.dimmer,
-              },
-            },
-            item[1],
-          );
-        }),
-      );
-
-      var toggleExp = function (key) {
-        setTreeExp(function (prev) {
-          var next = Object.assign({}, prev);
-          next[key] = !prev[key];
-          return next;
-        });
-      };
-
-      var selKey = !sel || sel.t === 'root' ? 'root' : sel.t === 'cat' ? 'cat:' + sel.k : sel.t === 'biz' ? 'biz:' + sel.k : 'chat:' + sel.k + ':' + sel.cid;
-
-      var treeRow = function (opts) {
-        var active = opts.key === selKey;
-        return h(
-          'div',
-          {
-            key: opts.key,
-            onClick: opts.onSelect || null,
-            title: opts.title || undefined,
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              height: opts.height,
-              padding: '0 8px',
-              marginLeft: opts.indent || 0,
-              marginRight: 4,
-              borderRadius: 8,
-              cursor: 'pointer',
-              background: active ? DC.accentSoft : 'transparent',
-              color: active ? DC.accent : DC.dim,
-              fontWeight: active ? 600 : 400,
-              fontSize: opts.fontSize || 12.4,
-            },
-          },
-          opts.chevron
-            ? h(
-                'button',
-                {
-                  onClick: function (ev) {
-                    ev.stopPropagation();
-                    opts.onToggle();
-                  },
-                  style: { width: 14, height: 14, flex: '0 0 auto', border: 'none', background: 'transparent', color: DC.dimmer, cursor: 'pointer', fontSize: 9, padding: 0 },
-                },
-                opts.open ? '▾' : '▸',
-              )
-            : h('span', { style: { width: 14, flex: '0 0 auto' } }),
-          opts.icon || null,
-          h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, opts.label),
-          opts.count !== undefined ? h('span', { style: { fontSize: 10, color: active ? DC.accent : DC.dimmer, opacity: 0.85, flex: '0 0 auto' } }, String(opts.count)) : null,
-        );
-      };
-
+      // 会话下拉的数据源：按会话聚合条数（历史补拉的只在搜索时算）
       var chatNodes = (function () {
         var map = {};
         enriched.forEach(function (row) {
           if (row.hist) return;
-          var c = map[row.chatId] || (map[row.chatId] = { chatId: row.chatId, name: row.chatName || row.chatId, type: row.chatType || 'p2p', n: 0, unread: 0, last: 0 });
+          var c = map[row.chatId] || (map[row.chatId] = { chatId: row.chatId, name: row.chatName || row.chatId, type: row.chatType || 'p2p', n: 0 });
           c.n += 1;
-          if (!row.read && row.status !== 'done' && !isMeRow(row, meId)) c.unread += 1;
-          if (row.time > c.last) c.last = row.time;
         });
         return Object.keys(map)
           .map(function (k) { return map[k]; })
           .sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'zh-CN'); });
       })();
 
-      var tree = h(
+      // 顶部紧凑工具栏：分类 / 会话 / 状态 三个下拉 + 搜索框，替代原来的 300px 筛选树
+      var toolSelectStyle = {
+        fontSize: 11.5,
+        background: DC.card2,
+        color: DC.dim,
+        border: '1px solid ' + DC.border,
+        borderRadius: 8,
+        padding: '4px 7px',
+        fontFamily: 'inherit',
+        cursor: 'pointer',
+        maxWidth: 190,
+        flex: '0 0 auto',
+      };
+      var catOptions = CAT_ORDER.map(function (key) {
+        var n = treeBase.filter(function (row) { return (row.category || 'other') === key; }).length;
+        return { key: key, label: categoryLabel(key), n: n };
+      });
+      var catSelectValue = sel && sel.t === 'cat' ? sel.k : 'root';
+      var chatSelectValue = sel && sel.t === 'chat' ? String(sel.cid || '') : '';
+      var viewSelectValue = sel && sel.t === 'arch' ? 'arch' : view;
+      var toolbar = h(
         'div',
-        { style: { width: 300, flex: '0 0 auto', display: 'flex', flexDirection: 'column', borderRight: '1px solid ' + DC.soft, background: DC.card, minHeight: 0 } },
-        props.navNode || null,
+        {
+          ref: searchWrapRef,
+          style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', rowGap: 6, padding: '8px 2px 2px' },
+        },
         h(
-          'div',
-          { ref: treeSearchRef, style: { display: 'flex', alignItems: 'center', gap: 6, padding: '12px 12px 8px' } },
-          h(IconSearch, { size: 12, color: DC.dimmer }),
-          h(TextInput, {
-            value: query,
-            placeholder: '搜消息、会话…（/ 聚焦）',
-            onChange: function (value) { setQuery(value); },
-            style: { flex: 1, fontSize: 11.5 },
+          'select',
+          {
+            value: catSelectValue,
+            title: '按问题分类筛选',
+            onChange: function (ev) {
+              var v = ev.target.value;
+              setSel(v === 'root' ? { t: 'root' } : { t: 'cat', k: v });
+            },
+            style: toolSelectStyle,
+          },
+          h('option', { key: 'root', value: 'root' }, '总消息 ' + treeBase.length),
+          catOptions.map(function (c) {
+            return h('option', { key: c.key, value: c.key }, c.label + ' ' + c.n);
           }),
         ),
         h(
-          'div',
-          { style: { flex: 1, overflowY: 'auto', padding: '0 8px 16px' } },
-          treeRow({
-            key: 'root',
-            height: 36,
-            indent: 0,
-            chevron: true,
-            open: !!treeExp.root,
-            onToggle: function () { toggleExp('root'); },
-            onSelect: function () { setSel({ t: 'root' }); },
-            label: '总消息',
-            count: treeBase.length,
-            fontSize: 12.2,
+          'select',
+          {
+            value: chatSelectValue,
+            title: '按会话筛选',
+            onChange: function (ev) {
+              var cid = ev.target.value;
+              setSel(cid ? { t: 'chat', k: '*', cid: cid } : { t: 'root' });
+            },
+            style: toolSelectStyle,
+          },
+          h('option', { key: 'all', value: '' }, '全部会话'),
+          chatNodes.map(function (c) {
+            return h('option', { key: c.chatId, value: c.chatId }, c.name + ' ' + c.n);
           }),
-          treeExp.root
-            ? h(
-                'div',
-                { style: { marginLeft: 10, borderLeft: '1px solid ' + DC.soft, paddingLeft: 4, display: 'flex', flexDirection: 'column' } },
-                treeCats.map(function (cn) {
-                  var ekey = 'cat:' + cn.key;
-                  return h(
-                    'div',
-                    { key: cn.key, style: { display: 'flex', flexDirection: 'column' } },
-                    treeRow({
-                      key: 'cat:' + cn.key,
-                      height: 36,
-                      indent: 6,
-                      chevron: true,
-                      open: !!treeExp[ekey],
-                      onToggle: function () { toggleExp(ekey); },
-                      onSelect: function () { setSel({ t: 'cat', k: cn.key }); },
-                      icon: h('span', { style: { width: 7, height: 7, borderRadius: 999, background: catColor(cn.key), flex: '0 0 auto' } }),
-                      label: categoryLabel(cn.key),
-                      count: cn.n,
-                    }),
-                    treeExp[ekey]
-                      ? h(
-                          'div',
-                          { style: { marginLeft: 16, borderLeft: '1px solid ' + DC.soft, paddingLeft: 4, display: 'flex', flexDirection: 'column' } },
-                          ['group', 'p2p'].map(function (gk) {
-                            var chats = cn.groups[gk];
-                            if (!chats.length) return null;
-                            var gkey = ekey + ':' + gk;
-                            return h(
-                              'div',
-                              { key: gk, style: { display: 'flex', flexDirection: 'column' } },
-                              treeRow({
-                                key: gkey,
-                                height: 28,
-                                indent: 6,
-                                chevron: true,
-                                open: !!treeExp[gkey],
-                                onToggle: function () { toggleExp(gkey); },
-                                label: gk === 'group' ? '群聊' : '私聊',
-                                count: chats.reduce(function (s, c) { return s + c.n; }, 0),
-                                fontSize: 10.4,
-                              }),
-                              treeExp[gkey]
-                                ? h(
-                                    'div',
-                                    { style: { display: 'flex', flexDirection: 'column' } },
-                                    chats.map(function (c) {
-                                      return treeRow({
-                                        key: 'chat:' + cn.key + ':' + c.chatId,
-                                        height: 32,
-                                        indent: 18,
-                                        icon: h('span', { style: { fontSize: 10, color: DC.dimmer, flex: '0 0 auto' } }, c.type === 'p2p' ? '私' : '#'),
-                                        label: c.name,
-                                        count: c.n,
-                                        title: c.name,
-                                        onSelect: function () { setSel({ t: 'chat', k: cn.key, cid: c.chatId }); },
-                                      });
-                                    }),
-                                  )
-                                : null,
-                            );
-                          }),
-                        )
-                      : null,
-                  );
-                }),
-              )
-            : null,
-          !props.moduleFilter && treeBiz.length
-            ? h(
-                'div',
-                { style: { marginTop: 12, display: 'flex', flexDirection: 'column' } },
-                h('div', { style: { height: 30, display: 'flex', alignItems: 'center', padding: '0 8px', fontSize: 11.5, letterSpacing: 0.6, color: DC.dimmer } }, '按业务线'),
-                treeBiz.map(function (b) {
-                  return treeRow({
-                    key: 'biz:' + b.key,
-                    height: 32,
-                    indent: 6,
-                    icon: h('span', { style: { width: 7, height: 7, borderRadius: 2, background: DC.accent, flex: '0 0 auto', opacity: 0.7 } }),
-                    label: b.label,
-                    count: b.n,
-                    onSelect: function () { setSel({ t: 'biz', k: b.key }); },
-                  });
-                }),
-              )
-            : null,
-          h(
-            'div',
-            { style: { marginTop: 12, display: 'flex', flexDirection: 'column' } },
-            h('div', { style: { height: 30, display: 'flex', alignItems: 'center', padding: '0 8px', fontSize: 11.5, letterSpacing: 0.6, color: DC.dimmer } }, '按会话'),
-            chatNodes.map(function (c) {
-              return treeRow({
-                key: 'chatall:' + c.chatId,
-                height: 32,
-                indent: 6,
-                icon: h('span', { style: { fontSize: 10, color: DC.dimmer, flex: '0 0 auto' } }, c.type === 'p2p' ? '私' : '#'),
-                label: c.name,
-                count: c.n,
-                title: c.name + (c.unread ? '（未读 ' + c.unread + '）' : ''),
-                onSelect: function () { setSel({ t: 'chat', k: '*', cid: c.chatId }); },
-              });
-            }),
-          ),
-          archCount
-            ? treeRow({
-                key: 'arch',
-                height: 32,
-                indent: 0,
-                icon: h('span', { style: { fontSize: 10, color: DC.dimmer, flex: '0 0 auto' } }, '🗄'),
-                label: '已归档',
-                count: archCount,
-                title: '通知同步类、已读超 7 天的消息自动收在这里',
-                onSelect: function () { setSel({ t: 'arch' }); },
-              })
-            : null,
         ),
+        h(
+          'select',
+          {
+            value: viewSelectValue,
+            title: '按处理状态筛选',
+            onChange: function (ev) {
+              var v = ev.target.value;
+              if (v === 'arch') {
+                setSel({ t: 'arch' });
+                setView('all');
+              } else {
+                if (sel && sel.t === 'arch') setSel({ t: 'root' });
+                setView(v);
+              }
+            },
+            style: toolSelectStyle,
+          },
+          [
+            ['queue', '待处理 ' + counts.queue],
+            ['all', '全部 ' + counts.all],
+            ['unread', '未读 ' + counts.unread],
+          ].map(function (item) {
+            return h('option', { key: item[0], value: item[0] }, item[1]);
+          }),
+          archCount ? h('option', { key: 'arch', value: 'arch' }, '已归档 ' + archCount) : null,
+        ),
+        h(TextInput, {
+          value: query,
+          placeholder: '搜消息、会话…（/ 聚焦）',
+          onChange: function (value) { setQuery(value); },
+          style: { flex: '1 1 150px', minWidth: 0, fontSize: 11.5 },
+        }),
       );
 
       var listHead = h(
         'div',
         { style: { display: 'flex', alignItems: 'center', gap: 8, rowGap: 6, flexWrap: 'wrap', padding: '10px 10px 6px' } },
-        viewPills,
-        h('div', { style: { flex: 1 } }),
         h(
           GhostButton,
           { onClick: function () { setListMode(listMode === 'msg' ? 'chat' : 'msg'); }, title: '逐条消息 / 按会话聚合两种列表' },
@@ -4109,8 +3904,8 @@ window.__ModuleLoader__.load({
 
       var list = h(
         'div',
-        { style: { width: 402, flex: '0 0 auto', display: 'flex', flexDirection: 'column', borderRight: '1px solid ' + DC.soft, minHeight: 0, background: DC.card } },
-        h('div', { style: { padding: '0 8px' } }, listHead, batchBar),
+        { style: { flex: '1 1 360px', minWidth: 280, display: 'flex', flexDirection: 'column', borderRight: '1px solid ' + DC.soft, minHeight: 0, background: DC.card } },
+        h('div', { style: { padding: '0 8px' } }, toolbar, listHead, batchBar),
         h(
           'div',
           { ref: listRef, style: { flex: 1, overflowY: 'auto', minHeight: 0, paddingBottom: 8 } },
@@ -4795,7 +4590,6 @@ window.__ModuleLoader__.load({
               boxShadow: '0 12px 34px rgba(0,0,0,0.06)',
             },
           },
-          tree,
           h(
             'div',
             { style: { flex: '1 1 auto', display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 } },
@@ -5844,11 +5638,11 @@ window.__ModuleLoader__.load({
       var [draft, setDraft] = useState('');
       var [catF, setCatF] = useState('');
       var [bizF, setBizF] = useState('');
+      var [query, setQuery] = useState('');
       var [todoPage, setTodoPage] = useState(0);
-      useEffect(function () { setTodoPage(0); }, [view, catF, bizF, mode]);
+      useEffect(function () { setTodoPage(0); }, [view, catF, bizF, query, mode]);
       var [selTodo, setSelTodo] = useState('');
       var [fsCache, setFsCache] = useState(null);
-      var [secOpen, setSecOpen] = useState(loadTodoSecState());
       var alive = useRef(true);
       var fsCacheAt = useRef(0);
 
@@ -5856,12 +5650,6 @@ window.__ModuleLoader__.load({
         alive.current = true;
         return function () { alive.current = false; };
       }, []);
-
-      useEffect(function () {
-        try {
-          localStorage.setItem('aiw.todo.sec.v1', JSON.stringify(secOpen));
-        } catch (error) {}
-      }, [secOpen]);
 
       useEffect(function () {
         try {
@@ -6012,6 +5800,15 @@ window.__ModuleLoader__.load({
       if (view === 'done') filtered = done.concat(cancelled);
       if (catF) filtered = filtered.filter(function (row) { return (row.cat || 'other') === catF; });
       if (bizF) filtered = filtered.filter(function (row) { return (row.bizLabel || '通用') === bizF; });
+      if (query.trim()) {
+        var needle = query.trim().toLowerCase();
+        filtered = filtered.filter(function (row) {
+          return (
+            String(row.text || '').toLowerCase().indexOf(needle) >= 0 ||
+            String(row.summary || '').toLowerCase().indexOf(needle) >= 0
+          );
+        });
+      }
       var todoPages = Math.max(1, Math.ceil(filtered.length / 30));
       var todoPageSafe = Math.min(todoPage, todoPages - 1);
       var pagedFiltered = filtered.slice(todoPageSafe * 30, todoPageSafe * 30 + 30);
@@ -6021,11 +5818,26 @@ window.__ModuleLoader__.load({
         var k = row.cat || 'other';
         todoCatCounts[k] = (todoCatCounts[k] || 0) + 1;
       });
+      // 全局待办视图才需要业务线下拉；模块视图已被 moduleFilter 限定
       var todoBizCounts = {};
       moduleRows.forEach(function (row) {
         var k = row.bizLabel || '通用';
         todoBizCounts[k] = (todoBizCounts[k] || 0) + 1;
       });
+      var bizLabels = Object.keys(todoBizCounts).sort(function (a, b) { return String(a).localeCompare(String(b), 'zh-CN'); });
+      // 工具栏下拉统一样式（与消息视图一致）
+      var toolSelectStyle = {
+        fontSize: 11.5,
+        background: DC.card2,
+        color: DC.dim,
+        border: '1px solid ' + DC.border,
+        borderRadius: 8,
+        padding: '4px 7px',
+        fontFamily: 'inherit',
+        cursor: 'pointer',
+        maxWidth: 190,
+        flex: '0 0 auto',
+      };
 
       var dedupeBusy = useRef(false);
       var dedupeRun = function () {
@@ -6051,38 +5863,6 @@ window.__ModuleLoader__.load({
         if (key === 'week') return open.filter(function (row) { return row.due && row.due <= weekEnd; }).length;
         if (key === 'done') return done.length;
         return open.length;
-      };
-
-      var secHead = function (key, label, extra) {
-        var isOpen = !!secOpen[key];
-        return h(
-          'button',
-          {
-            onClick: function () {
-              var nx = Object.assign({}, secOpen);
-              nx[key] = !isOpen;
-              setSecOpen(nx);
-            },
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              width: '100%',
-              height: 32,
-              padding: '0 8px',
-              marginTop: 12,
-              background: 'transparent',
-              border: 'none',
-              cursor: 'pointer',
-              color: DC.dimmer,
-              fontSize: 11.5,
-              letterSpacing: 0.6,
-            },
-          },
-          h(IconChevron, { open: isOpen, size: 11, color: DC.dimmer }),
-          h('span', { style: { flex: 1, textAlign: 'left' } }, label),
-          extra ? h('span', { style: { fontSize: 10, opacity: 0.85 } }, String(extra)) : null,
-        );
       };
 
       // 处理完的待办不消失：其他视图底部给一条「已完成 N 条，点这里看」的入口
@@ -6378,89 +6158,45 @@ window.__ModuleLoader__.load({
         { style: { display: 'flex', minHeight: 0, flex: 1 } },
         h(
           'div',
-          { style: { width: 300, flex: '0 0 auto', borderRight: '1px solid ' + DC.soft, background: DC.card, display: 'flex', flexDirection: 'column', minHeight: 0 } },
-          props.navNode || null,
-          h(
-            'div',
-            { style: { flex: 1, overflowY: 'auto', padding: '4px 8px 16px', borderTop: '1px solid ' + DC.soft } },
-            secHead('cat', '分类', open.length),
-            secOpen.cat
-              ? CAT_ORDER.map(function (ck) {
-                  var n = todoCatCounts[ck] || 0;
-                  var active = catF === ck;
-                  var idle = !n && !active;
-                  return h(
-                    'button',
-                    {
-                      key: ck,
-                      onClick: function () { setCatF(active ? '' : ck); },
-                      style: {
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        width: '100%',
-                        height: 32,
-                        padding: '0 10px 0 22px',
-                        borderRadius: 8,
-                        cursor: 'pointer',
-                        border: '1px solid ' + (active ? catColor(ck) + '66' : 'transparent'),
-                        background: active ? catColor(ck) + '18' : 'transparent',
-                        color: active ? catColor(ck) : idle ? DC.dimmer : DC.dim,
-                        opacity: idle ? 0.62 : 1,
-                        fontSize: 12.5,
-                        textAlign: 'left',
-                      },
-                    },
-                    h('span', { style: { width: 7, height: 7, borderRadius: 999, background: catColor(ck), flex: '0 0 auto' } }),
-                    h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, categoryLabel(ck)),
-                    h('span', { style: { fontSize: 11, color: DC.dimmer } }, String(n)),
-                  );
-                })
-              : null,
-            !props.moduleFilter ? secHead('biz', '业务线', Object.keys(todoBizCounts).length) : null,
-            !props.moduleFilter && secOpen.biz
-              ? Object.keys(todoBizCounts)
-                  .sort(function (a, b) { return String(a).localeCompare(String(b), 'zh-CN'); })
-                  .map(function (bk) {
-                    var active = bizF === bk;
-                    var bn = todoBizCounts[bk] || 0;
-                    var idle2 = !bn && !active;
-                    return h(
-                      'button',
-                      {
-                        key: bk,
-                        onClick: function () { setBizF(active ? '' : bk); },
-                        style: {
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 8,
-                          width: '100%',
-                          height: 30,
-                          padding: '0 10px 0 22px',
-                          borderRadius: 8,
-                          cursor: 'pointer',
-                          border: '1px solid ' + (active ? DC.accent + '66' : 'transparent'),
-                          background: active ? DC.accentSoft : 'transparent',
-                          color: active ? DC.accent : idle2 ? DC.dimmer : DC.dim,
-                          opacity: idle2 ? 0.62 : 1,
-                          fontSize: 12.2,
-                          textAlign: 'left',
-                        },
-                      },
-                      h('span', { style: { width: 7, height: 7, borderRadius: 2, background: DC.accent, opacity: 0.7, flex: '0 0 auto' } }),
-                      h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, bk),
-                      h('span', { style: { fontSize: 11, color: DC.dimmer } }, String(bn)),
-                    );
-                  })
-              : null,
-          ),
-        ),
-        h(
-          'div',
           { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0, padding: '4px 0 0 14px' } },
         h(
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', rowGap: 6 } },
+          h(
+            'select',
+            {
+              value: catF,
+              onChange: function (ev) { setCatF(ev.target.value); },
+              title: '按分类筛选待办',
+              style: toolSelectStyle,
+            },
+            h('option', { key: 'all', value: '' }, '全部分类 ' + open.length),
+            CAT_ORDER.map(function (ck) {
+              var n = todoCatCounts[ck] || 0;
+              return h('option', { key: ck, value: ck }, categoryLabel(ck) + ' ' + n);
+            }),
+          ),
+          !props.moduleFilter && bizLabels.length
+            ? h(
+                'select',
+                {
+                  value: bizF,
+                  onChange: function (ev) { setBizF(ev.target.value); },
+                  title: '按业务线筛选待办',
+                  style: toolSelectStyle,
+                },
+                h('option', { key: 'allbiz', value: '' }, '全部业务线'),
+                bizLabels.map(function (bk) {
+                  return h('option', { key: bk, value: bk }, bk);
+                }),
+              )
+            : null,
+          h(TextInput, {
+            value: query,
+            placeholder: '搜待办标题、AI 摘要…',
+            onChange: function (value) { setQuery(value); },
+            style: { flex: '1 1 150px', minWidth: 0, fontSize: 11.5 },
+          }),
           TODO_VIEWS.map(function (item) {
             var active2 = view === item[0];
             var n2 = countOf(item[0]);
@@ -8759,6 +8495,10 @@ window.__ModuleLoader__.load({
           return todoBizMatches(row, moduleId);
         }).length;
       };
+      // 第一列角标口径：未完成待办数（与第二列「待办」子菜单一致），不再是未读消息数
+      var totalOpenTodos = todoRows.filter(function (row) {
+        return row && !row.done && row.status !== 'done' && row.status !== 'cancelled';
+      }).length;
       var todoRowById = function (id) {
         var row = null;
         todoRows.forEach(function (r) {
@@ -8986,7 +8726,7 @@ window.__ModuleLoader__.load({
                 active: sel.kind === 'line' && sel.id === 'all',
                 label: '全部',
                 leading: h(IconGrid, { size: 14, color: sel.kind === 'line' && sel.id === 'all' ? DC.accent : DC.dimmer }),
-                badge: badgeNode(fsum.unread || 0, DC.error),
+                badge: badgeNode(totalOpenTodos, DC.accent),
                 onClick: function () {
                   navigate({ kind: 'line', id: 'all' });
                 },
@@ -9021,7 +8761,7 @@ window.__ModuleLoader__.load({
                     },
                     initialOf(m.name || m.id),
                   ),
-                  badge: badgeNode(moduleCounts[m.id] || 0, DC.error),
+                  badge: badgeNode(openTodosOfModule(m.id), DC.accent),
                   onClick: function () {
                     navigate({ kind: 'line', id: m.id });
                   },
@@ -9237,7 +8977,6 @@ window.__ModuleLoader__.load({
             reload: data.reload,
             init: feishuInit,
             go: goById,
-            navNode: null,
             todoByMessage: todoByMessage,
             goTodo: goTodo,
             // 今日焦点是全局视角，模块里不展示，免得点开的是别的模块的消息
@@ -9272,11 +9011,7 @@ window.__ModuleLoader__.load({
               setFeishuInit({ messageId: id, nonce: Date.now() });
               setSub('feishu');
             },
-            navNode: null,
             init: todoInit,
-            focusRows: [],
-            focusOpen: focusOpenState,
-            onFocusToggle: toggleFocusOpen,
             moduleFilter: mod.id,
           });
         } else if (sub === 'sessions') {
