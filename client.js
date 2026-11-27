@@ -2528,9 +2528,13 @@ window.__ModuleLoader__.load({
     function FeishuView(props) {
       var [state, setState] = useState({ status: 'loading', data: null, error: '' });
       var savedTree = loadTreeState();
+      // 模块视图下把上次记住的选中节点重置到根：那个 chat/cat 不一定属于本模块
       var [view, setView] = useState(savedTree.view || 'queue'); // queue | all | unread
       var [msgPage, setMsgPage] = useState(0);
-      var [sel, setSel] = useState(savedTree.sel && savedTree.sel.t ? savedTree.sel : { t: 'root' });
+      var [sel, setSel] = useState(function () {
+        if (props.moduleFilter) return { t: 'root' };
+        return savedTree.sel && savedTree.sel.t ? savedTree.sel : { t: 'root' };
+      });
       var [treeExp, setTreeExp] = useState(savedTree.exp || { root: true });
       var [sort, setSort] = useState(savedTree.sort || 'desc');
       var [listMode, setListMode] = useState(savedTree.mode === 'chat' ? 'chat' : 'msg');
@@ -2673,9 +2677,10 @@ window.__ModuleLoader__.load({
       }, [settingsOpen]);
       useEffect(function () { setMsgPage(0); }, [sel, view, query, sort, listMode]);
 
-      // 树展开/选中/视图/排序 刷新后保持
+      // 树展开/选中/视图/排序 刷新后保持（模块视图独立，不覆盖全局记忆）
       useEffect(
         function () {
+          if (props.moduleFilter) return;
           try {
             localStorage.setItem('aiw.feishu.tree.v1', JSON.stringify({ sel: sel, exp: treeExp, view: view, sort: sort, mode: listMode }));
           } catch (error) {}
@@ -2691,6 +2696,12 @@ window.__ModuleLoader__.load({
       var status = feishu.status || {};
       var allChats = feishu.chats || [];
       var allMessages = (feishu.messages || []).slice().reverse(); // 新的在上
+      // 模块视图：只留归属于该模块的消息（宿主已按 显式绑定 > 关键词 > general 判好）
+      if (props.moduleFilter) {
+        allMessages = allMessages.filter(function (row) {
+          return (row.module || 'general') === props.moduleFilter;
+        });
+      }
       var meId = (feishu.me && feishu.me.openId) || '';
       var botId = (feishu.bot && feishu.bot.openId) || '';
 
@@ -3603,7 +3614,7 @@ window.__ModuleLoader__.load({
                 }),
               )
             : null,
-          treeBiz.length
+          !props.moduleFilter && treeBiz.length
             ? h(
                 'div',
                 { style: { marginTop: 12, display: 'flex', flexDirection: 'column' } },
@@ -5515,18 +5526,27 @@ window.__ModuleLoader__.load({
 
       var today = new Date().toISOString().slice(0, 10);
       var weekEnd = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
-      var open = todos.filter(function (row) {
+      // 模块视图：按模块 id 过滤（待办只落了 biz 键；general 模块对应空 biz）
+      var moduleFilter = props.moduleFilter || '';
+      var moduleRows = moduleFilter
+        ? todos.filter(function (row) {
+            var key = String(row.biz || '');
+            if (moduleFilter === 'general') return !key || key === 'general';
+            return key === moduleFilter;
+          })
+        : todos;
+      var open = moduleRows.filter(function (row) {
         return row.status !== 'done' && row.status !== 'cancelled' && !row.done;
       });
       // 已完成的待办不消失，只是换个状态待在列表末尾（用户明确要求）
-      var done = todos
+      var done = moduleRows
         .filter(function (row) {
           return row.status === 'done' || row.done;
         })
         .sort(function (a, b) {
           return String(b.completedAt || b.updatedAt || '').localeCompare(String(a.completedAt || a.updatedAt || ''));
         });
-      var cancelled = todos.filter(function (row) {
+      var cancelled = moduleRows.filter(function (row) {
         return row.status === 'cancelled';
       });
 
@@ -5546,12 +5566,12 @@ window.__ModuleLoader__.load({
       var pagedFiltered = filtered.slice(todoPageSafe * 30, todoPageSafe * 30 + 30);
 
       var todoCatCounts = {};
-      todos.forEach(function (row) {
+      moduleRows.forEach(function (row) {
         var k = row.cat || 'other';
         todoCatCounts[k] = (todoCatCounts[k] || 0) + 1;
       });
       var todoBizCounts = {};
-      todos.forEach(function (row) {
+      moduleRows.forEach(function (row) {
         var k = row.bizLabel || '通用';
         todoBizCounts[k] = (todoBizCounts[k] || 0) + 1;
       });
@@ -5946,8 +5966,8 @@ window.__ModuleLoader__.load({
                   );
                 })
               : null,
-            secHead('biz', '业务线', Object.keys(todoBizCounts).length),
-            secOpen.biz
+            !props.moduleFilter ? secHead('biz', '业务线', Object.keys(todoBizCounts).length) : null,
+            !props.moduleFilter && secOpen.biz
               ? Object.keys(todoBizCounts)
                   .sort(function (a, b) { return String(a).localeCompare(String(b), 'zh-CN'); })
                   .map(function (bk) {
@@ -6030,7 +6050,7 @@ window.__ModuleLoader__.load({
           ),
         ),
         !open.length
-          ? todos.length
+          ? moduleRows.length
             ? h(
                 'div',
                 { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 10, border: '1px dashed ' + DC.soft, fontSize: 11.5, color: DC.dim } },
@@ -6038,7 +6058,7 @@ window.__ModuleLoader__.load({
                 '没有未完成的待办 · 下面 ' + done.length + ' 条已完成记录',
                 view !== 'done' ? h(GhostButton, { onClick: function () { setView('done'); } }, '只看已完成') : null,
               )
-            : h(DarkEmptyState, { title: '待办清空了', hint: '飞书消息里 AI 提取的待办会出现在这里' })
+            : h(DarkEmptyState, { title: props.moduleFilter ? '这个模块还没有待办' : '待办清空了', hint: '飞书消息里 AI 提取的待办会出现在这里' })
           : null,
         h(
           'div',
@@ -7022,6 +7042,613 @@ window.__ModuleLoader__.load({
           : h(DarkEmptyState, { title: '想找什么？', hint: '上面那条搜索框输入关键字，回车就出结果' }),
       );
     }
+    // -------------------------------------------------------------- 业务模块
+
+    /** 一个业务模块的视图：消息 / 事项 / 待办 / AI 对话 / 设置。 */
+    function ModuleView(props) {
+      var module = props.module || {};
+      var [sub, setSub] = useState('messages');
+      var [feishuInitLocal, setFeishuInitLocal] = useState(props.feishuInit || { nonce: 0 });
+      var [todoInitLocal, setTodoInitLocal] = useState(props.todoInit || null);
+      var navNode = props.navNode || null;
+      var preset = module.preset || module.triagePreset || '';
+      var tabs = [
+        ['messages', '消息'],
+        ['items', '事项'],
+        ['todos', '待办'],
+        ['sessions', 'AI 对话'],
+        ['settings', '设置'],
+      ];
+
+      // 模块内跳转不切全局标签：定位消息 / 去待办都留在模块视图里
+      var openMessageHere = function (patch) {
+        setFeishuInitLocal(Object.assign({}, patch, { nonce: Date.now() }));
+        setSub('messages');
+      };
+      var goTodoHere = function (id) {
+        setTodoInitLocal({ id: id, nonce: Date.now() });
+        setSub('todos');
+      };
+
+      var content = null;
+      if (sub === 'messages') {
+        content = h(FeishuView, {
+          notify: props.notify,
+          reload: props.reload,
+          init: feishuInitLocal,
+          go: props.go,
+          navNode: navNode,
+          todoByMessage: props.todoByMessage,
+          goTodo: goTodoHere,
+          // 今日焦点是全局视角，模块里不展示，免得点开的是别的模块的消息
+          focusRows: [],
+          focusOpen: props.focusOpen,
+          onFocusToggle: props.onFocusToggle,
+          moduleFilter: module.id,
+        });
+      } else if (sub === 'todos') {
+        content = h(TodosView, {
+          data: props.data,
+          reload: props.reload,
+          notify: props.notify,
+          onOpenMessage: function (id) {
+            openMessageHere({ messageId: id });
+          },
+          navNode: navNode,
+          init: todoInitLocal,
+          focusRows: [],
+          focusOpen: props.focusOpen,
+          onFocusToggle: props.onFocusToggle,
+          moduleFilter: module.id,
+        });
+      } else if (sub === 'items') {
+        // 事项专区 Phase 2 接入
+        content = h(DarkEmptyState, { title: '事项专区建设中', hint: '这个模块里值得关注的消息要点会集中收在这里' });
+      } else if (sub === 'sessions') {
+        // 模块会话分区 Phase 3 接入
+        content = h(DarkEmptyState, { title: '模块 AI 对话建设中', hint: '按模块分区的 AI 会话稍后接进来' });
+      } else if (sub === 'settings') {
+        content = h(ModuleSettings, { key: 'settings:' + (module.id || ''), module: module, reload: props.reload, notify: props.notify });
+      }
+
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } },
+        h(
+          'div',
+          { style: { flex: '0 0 auto', display: 'flex', flexDirection: 'column', gap: 8, padding: '4px 2px 8px' } },
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 15, fontWeight: 700, color: DC.text } }, module.name || module.id),
+            preset ? h(Pill, { text: preset, color: DC.accent, size: 10 }) : null,
+            h('span', { style: { flex: 1 } }),
+            h(
+              GhostButton,
+              {
+                onClick: function () {
+                  if (props.go) props.go('feishu');
+                },
+                title: '回到全部飞书消息',
+              },
+              '全部视图',
+            ),
+            h(GhostButton, { onClick: function () { setSub('settings'); }, active: sub === 'settings' }, '设置'),
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+            tabs.map(function (item) {
+              var active = sub === item[0];
+              return h(
+                'button',
+                {
+                  key: item[0],
+                  onClick: function () {
+                    setSub(item[0]);
+                  },
+                  style: {
+                    fontSize: 12,
+                    padding: '5px 12px',
+                    borderRadius: 999,
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                    border: '1px solid ' + (active ? DC.accent + '66' : DC.soft),
+                    background: active ? DC.accentSoft : 'transparent',
+                    color: active ? DC.accent : DC.dim,
+                  },
+                },
+                item[1],
+              );
+            }),
+          ),
+        ),
+        h(
+          'div',
+          {
+            style: {
+              flex: 1,
+              minHeight: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              overflowY: sub === 'messages' || sub === 'todos' ? 'hidden' : 'auto',
+              paddingBottom: sub === 'messages' || sub === 'todos' ? 0 : 12,
+            },
+          },
+          content,
+        ),
+      );
+    }
+
+    /** 模块设置表单：保存即写 /modules/save，采集端下次路由就按新配置走。 */
+    function ModuleSettings(props) {
+      var module = props.module || {};
+      var [form, setForm] = useState(function () {
+        return {
+          id: module.id || '',
+          name: module.name || '',
+          enabled: module.enabled !== false,
+          matchText: (module.match || []).join(', '),
+          chats: (module.chats || []).slice(),
+          watchAll: !!module.watchAll,
+          preset: module.preset || '',
+          triagePreset: module.triagePreset || '',
+          autoTodo: module.autoTodo !== false,
+          items: module.items !== false,
+          loop: !!module.loop,
+          cwd: module.cwd || '',
+          provider: module.provider || '',
+          model: module.model || '',
+        };
+      });
+      var [meta, setMeta] = useState({ chats: [], presets: [] });
+      var [chatQuery, setChatQuery] = useState('');
+      var [manualChat, setManualChat] = useState('');
+      var [advanced, setAdvanced] = useState(false);
+      var [saving, setSaving] = useState(false);
+      var [armDelete, setArmDelete] = useState(false);
+      var alive = useRef(true);
+
+      useEffect(function () {
+        alive.current = true;
+        api('/modules')
+          .then(function (payload) {
+            if (!alive.current || !payload || payload.ok === false) return;
+            setMeta({ chats: payload.chats || [], presets: payload.presets || [] });
+          })
+          .catch(function () {});
+        return function () { alive.current = false; };
+      }, []);
+
+      var setField = function (key, value) {
+        setForm(function (prev) {
+          var next = Object.assign({}, prev);
+          next[key] = value;
+          return next;
+        });
+      };
+      var notify = function (message) {
+        if (props.notify) props.notify(message);
+      };
+
+      var toggleChat = function (chatId) {
+        setForm(function (prev) {
+          var list = prev.chats.slice();
+          var at = list.indexOf(chatId);
+          if (at >= 0) list.splice(at, 1);
+          else list.push(chatId);
+          return Object.assign({}, prev, { chats: list });
+        });
+      };
+      var addManualChat = function () {
+        var value = manualChat.trim();
+        if (!value) return;
+        setForm(function (prev) {
+          if (prev.chats.indexOf(value) >= 0) return prev;
+          return Object.assign({}, prev, { chats: prev.chats.concat([value]) });
+        });
+        setManualChat('');
+      };
+
+      var save = function () {
+        if (saving) return;
+        var name = String(form.name || '').trim();
+        if (!name) {
+          notify('给模块起个名字');
+          return;
+        }
+        setSaving(true);
+        var payload = {
+          id: form.id,
+          name: name,
+          enabled: !!form.enabled,
+          match: String(form.matchText || '')
+            .split(/[,，、\s]+/)
+            .map(function (s) { return s.trim().toLowerCase(); })
+            .filter(Boolean),
+          chats: form.chats.slice(),
+          watchAll: !!form.watchAll,
+          preset: form.preset || '',
+          triagePreset: form.triagePreset || '',
+          autoTodo: !!form.autoTodo,
+          items: !!form.items,
+          loop: !!form.loop,
+          cwd: String(form.cwd || '').trim(),
+          provider: String(form.provider || '').trim(),
+          model: String(form.model || '').trim(),
+        };
+        api('/modules/save', { module: payload })
+          .then(function (result) {
+            setSaving(false);
+            if (!result || result.ok === false) {
+              notify((result && result.error) || '保存失败');
+              return;
+            }
+            notify('已保存，即时生效');
+            if (props.reload) props.reload();
+          })
+          .catch(function (error) {
+            setSaving(false);
+            notify(String(error && error.message ? error.message : error));
+          });
+      };
+
+      var remove = function () {
+        if (!armDelete) {
+          setArmDelete(true);
+          return;
+        }
+        api('/modules/delete', { id: form.id })
+          .then(function (result) {
+            if (!result || result.ok === false) {
+              notify((result && result.error) || '删除失败');
+              return;
+            }
+            notify('模块已删除');
+            if (props.reload) props.reload();
+          })
+          .catch(function (error) {
+            notify(String(error && error.message ? error.message : error));
+          });
+      };
+
+      var labelStyle = { fontSize: 11.5, color: DC.dimmer, flex: '0 0 88px', paddingTop: 6 };
+      var fieldRow = function (label, control) {
+        return h(
+          'div',
+          { style: { display: 'flex', alignItems: 'flex-start', gap: 8 } },
+          h('span', { style: labelStyle }, label),
+          h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 } }, control),
+        );
+      };
+      var selectStyle = { fontSize: 12, background: DC.card2, color: DC.text, border: '1px solid ' + DC.border, borderRadius: 8, padding: '5px 7px', fontFamily: 'inherit', maxWidth: 320 };
+
+      var chatIndex = {};
+      meta.chats.forEach(function (row) {
+        chatIndex[row.chatId] = row;
+      });
+      var keyword = chatQuery.trim().toLowerCase();
+      var chatOptions = meta.chats.filter(function (row) {
+        if (!keyword) return true;
+        return String(row.name || '').toLowerCase().indexOf(keyword) >= 0 || String(row.chatId).toLowerCase().indexOf(keyword) >= 0;
+      });
+      // 已绑定但不在会话列表里的 chat_id 也列出来，免得看不见删不掉
+      var extraChats = form.chats.filter(function (id) {
+        return !chatIndex[id];
+      });
+
+      var chatRow = function (row, selected, missing) {
+        var cid = missing ? String(row) : row.chatId;
+        return h(
+          'button',
+          {
+            key: 'chat:' + cid,
+            onClick: function () {
+              toggleChat(cid);
+            },
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 7,
+              width: '100%',
+              padding: '4px 8px',
+              borderRadius: 7,
+              cursor: 'pointer',
+              fontFamily: 'inherit',
+              textAlign: 'left',
+              border: '1px solid ' + (selected ? DC.accent + '55' : 'transparent'),
+              background: selected ? DC.accentSoft : 'transparent',
+              color: selected ? DC.accent : DC.dim,
+              fontSize: 11.8,
+            },
+          },
+          h('span', { style: { width: 12, flex: '0 0 auto', fontSize: 10, color: selected ? DC.accent : DC.dimmer } }, selected ? '✓' : ''),
+          h('span', { style: { width: 22, flex: '0 0 auto', fontSize: 10, color: DC.dimmer } }, missing ? '?' : row.type === 'p2p' ? '私' : '#'),
+          h(
+            'span',
+            { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+            missing ? cid : row.name || cid,
+          ),
+          !missing && row.unread ? h('span', { style: { fontSize: 10, color: DC.error } }, String(row.unread)) : null,
+        );
+      };
+
+      return h(
+        Card,
+        {
+          title: '模块设置',
+          icon: h(IconGrid, { size: 13 }),
+          extra: h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+            h(Pill, { text: form.id, color: DC.dimmer, size: 10 }),
+            h(GhostButton, { onClick: save, active: true, disabled: saving, title: '保存后立即生效，不用重启' }, saving ? '保存中…' : '保存'),
+          ),
+        },
+        fieldRow('名称', h(TextInput, { value: form.name, placeholder: '模块名，显示在导航里', onChange: function (v) { setField('name', v); } })),
+        fieldRow(
+          '匹配关键词',
+          h(TextInput, { value: form.matchText, placeholder: '逗号分隔，如 qhr, 缺陷系统；会话名包含即归入', onChange: function (v) { setField('matchText', v); } }),
+        ),
+        fieldRow(
+          '开关',
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+            h(FeishuToggle, { on: !!form.enabled, label: '启用', title: '关掉后这个模块不再出现在导航里，消息回落到通用', onChange: function (v) { setField('enabled', v); } }),
+            h(FeishuToggle, { on: !!form.watchAll, label: 'watchAll 全量监听', title: '绑定群里的消息不再等 @ 我，全部采集（注意 token 消耗）', onChange: function (v) { setField('watchAll', v); } }),
+            h(FeishuToggle, { on: !!form.autoTodo, label: '自动建待办', title: 'AI 分析后自动把需要行动的消息转成待办', onChange: function (v) { setField('autoTodo', v); } }),
+            h(FeishuToggle, { on: !!form.items, label: '事项专区', title: '在模块里展示消息要点卡片', onChange: function (v) { setField('items', v); } }),
+            h(FeishuToggle, { on: !!form.loop, label: '飞书闭环', title: '处理完由飞书卡片确认发送', onChange: function (v) { setField('loop', v); } }),
+          ),
+        ),
+        fieldRow(
+          '绑定会话',
+          h(
+            'div',
+            { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+            h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } }, h(TextInput, { value: chatQuery, placeholder: '搜会话名 / chat_id', onChange: setChatQuery, style: { flex: 1 } })),
+            h(
+              'div',
+              { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 2, maxHeight: 220, overflowY: 'auto', border: '1px solid ' + DC.soft, borderRadius: 8, padding: 4 } },
+              extraChats.map(function (id) {
+                return chatRow(id, true, true);
+              }),
+              chatOptions.map(function (row) {
+                return chatRow(row, form.chats.indexOf(row.chatId) >= 0, false);
+              }),
+              !chatOptions.length && !extraChats.length ? h('div', { style: { fontSize: 11.5, color: DC.dimmer, padding: 6 } }, '还没有已知会话，采一轮飞书消息后再来') : null,
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+              h(TextInput, {
+                value: manualChat,
+                placeholder: '手动贴 chat_id（oc_/on_ 开头）',
+                onChange: setManualChat,
+                onKeyDown: function (event) {
+                  if (event.key === 'Enter') addManualChat();
+                },
+                style: { flex: 1 },
+              }),
+              h(GhostButton, { onClick: addManualChat }, '加上'),
+              h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '已绑 ' + form.chats.length + ' 个'),
+            ),
+          ),
+        ),
+        fieldRow(
+          '处理预设',
+          h(
+            'select',
+            { value: form.preset, onChange: function (event) { setField('preset', event.target.value); }, style: selectStyle },
+            h('option', { value: '' }, '跟随全局'),
+            meta.presets.map(function (item) {
+              return h('option', { key: item.id, value: item.id }, item.name || item.id);
+            }),
+          ),
+        ),
+        fieldRow(
+          '分析预设',
+          h(
+            'select',
+            { value: form.triagePreset, onChange: function (event) { setField('triagePreset', event.target.value); }, style: selectStyle },
+            h('option', { value: '' }, '跟随全局'),
+            meta.presets.map(function (item) {
+              return h('option', { key: item.id, value: item.id }, item.name || item.id);
+            }),
+          ),
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+          h(GhostButton, { onClick: function () { setAdvanced(!advanced); } }, advanced ? '收起高级' : '高级设置'),
+          h('span', { style: { flex: 1 } }),
+          h(
+            GhostButton,
+            { tone: 'danger', active: armDelete, onClick: remove, title: armDelete ? '再点一次确认删除' : '删除这个模块' },
+            armDelete ? '再点一次确认删除' : '删除模块',
+          ),
+        ),
+        advanced
+          ? h(
+              'div',
+              { style: { display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 4, borderTop: '1px solid ' + DC.soft } },
+              fieldRow('cwd', h(TextInput, { value: form.cwd, placeholder: 'AI 处理这个模块时的工作目录（空=全局）', onChange: function (v) { setField('cwd', v); } })),
+              fieldRow('provider', h(TextInput, { value: form.provider, placeholder: '空=全局', onChange: function (v) { setField('provider', v); } })),
+              fieldRow('model', h(TextInput, { value: form.model, placeholder: '空=全局', onChange: function (v) { setField('model', v); } })),
+            )
+          : null,
+      );
+    }
+
+    /** 模块管理：注册表总览 + 新增模块 + 全局通知配置。 */
+    function ModuleAdmin(props) {
+      var [reg, setReg] = useState(null);
+      var [newId, setNewId] = useState('');
+      var [newName, setNewName] = useState('');
+      var [busy, setBusy] = useState(false);
+      var alive = useRef(true);
+      var notify = function (message) {
+        if (props.notify) props.notify(message);
+      };
+
+      var load = function () {
+        return api('/modules')
+          .then(function (payload) {
+            if (!alive.current || !payload || payload.ok === false) return;
+            setReg(payload);
+          })
+          .catch(function () {});
+      };
+
+      useEffect(function () {
+        alive.current = true;
+        load();
+        return function () { alive.current = false; };
+      }, []);
+
+      var modules = (reg && reg.modules) || (props.data && props.data.modules && props.data.modules.modules) || [];
+      var chats = (reg && reg.chats) || [];
+      var groups = chats.filter(function (row) {
+        return row && row.type === 'group';
+      });
+      var notifyChat = reg ? reg.notifyChat || '' : '';
+      var p2pRouting = reg ? reg.p2pRouting || 'ai' : 'ai';
+      var selectStyle = { fontSize: 11.5, background: DC.card2, color: DC.text, border: '1px solid ' + DC.border, borderRadius: 8, padding: '5px 7px', fontFamily: 'inherit', maxWidth: 320 };
+
+      var saveModule = function (module) {
+        return api('/modules/save', { module: module }).then(function (result) {
+          if (!result || result.ok === false) {
+            notify((result && result.error) || '保存失败');
+            return false;
+          }
+          load();
+          if (props.reload) props.reload();
+          return true;
+        });
+      };
+
+      var createModule = function () {
+        if (busy) return;
+        var id = newId.trim().toLowerCase();
+        var name = newName.trim();
+        if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(id)) {
+          notify('模块 id 只能用小写字母、数字、下划线、连字符');
+          return;
+        }
+        if (!name) {
+          notify('给模块起个名字');
+          return;
+        }
+        setBusy(true);
+        saveModule({ id: id, name: name }).then(function (ok) {
+          setBusy(false);
+          if (!ok) return;
+          notify('模块已创建');
+          setNewId('');
+          setNewName('');
+          if (props.close) props.close();
+          if (props.go) props.go('mod:' + id);
+        });
+      };
+
+      var saveConfig = function (patch) {
+        api('/modules/config', patch)
+          .then(function (result) {
+            if (!result || result.ok === false) {
+              notify((result && result.error) || '保存失败');
+              return;
+            }
+            load();
+            if (props.reload) props.reload();
+            notify('已保存');
+          })
+          .catch(function (error) {
+            notify(String(error && error.message ? error.message : error));
+          });
+      };
+
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h(
+          Card,
+          { title: '业务模块', icon: h(IconGrid, { size: 13 }), extra: h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, String(modules.length) + ' 个') },
+          modules.length
+            ? modules.map(function (m) {
+                return h(
+                  'div',
+                  { key: m.id, style: { display: 'flex', alignItems: 'center', gap: 8, padding: '5px 4px', borderBottom: '1px solid ' + DC.soft } },
+                  h('span', { style: { fontSize: 12.5, fontWeight: 600, color: DC.text, minWidth: 80 } }, m.name || m.id),
+                  h('span', { style: { fontSize: 10.5, color: DC.dimmer, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, m.id + (m.match && m.match.length ? ' · ' + m.match.join('、') : '')),
+                  h(FeishuToggle, {
+                    on: m.enabled !== false,
+                    label: m.enabled !== false ? '启用' : '停用',
+                    onChange: function (next) {
+                      saveModule({ id: m.id, enabled: next });
+                    },
+                  }),
+                  h(
+                    GhostButton,
+                    {
+                      onClick: function () {
+                        if (props.close) props.close();
+                        if (props.go) props.go('mod:' + m.id);
+                      },
+                    },
+                    '设置',
+                  ),
+                );
+              })
+            : h(DarkEmptyState, { title: '还没有业务模块', hint: '下面填个 id 和名称就能建一个' }),
+        ),
+        h(
+          Card,
+          { title: '新增模块', icon: h(IconPlus, { size: 13 }) },
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+            h(TextInput, { value: newId, placeholder: 'id（小写，如 qhr）', onChange: setNewId, style: { width: 170 } }),
+            h(TextInput, { value: newName, placeholder: '显示名称', onChange: setNewName, style: { width: 170 } }),
+            h(GhostButton, { onClick: createModule, active: true, disabled: busy }, busy ? '创建中…' : '创建并配置'),
+          ),
+        ),
+        h(
+          Card,
+          { title: '通知与私聊路由', icon: h(IconFeishu, { size: 13 }) },
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 11.5, color: DC.dimmer } }, '通知群'),
+            h(
+              'select',
+              { value: notifyChat, onChange: function (event) { saveConfig({ notifyChat: event.target.value }); }, style: selectStyle },
+              h('option', { value: '' }, '不设置'),
+              groups.map(function (row) {
+                return h('option', { key: row.chatId, value: row.chatId }, row.name || row.chatId);
+              }),
+            ),
+            h('span', { style: { fontSize: 11.5, color: DC.dimmer, marginLeft: 8 } }, '私聊路由'),
+            h(
+              'select',
+              {
+                value: p2pRouting,
+                onChange: function (event) { saveConfig({ p2pRouting: event.target.value }); },
+                style: selectStyle,
+              },
+              h('option', { value: 'ai' }, 'AI 判定（默认）'),
+              h('option', { value: 'keyword' }, '只看关键词'),
+            ),
+          ),
+          h(
+            'div',
+            { style: { fontSize: 11, color: DC.dimmer, lineHeight: 1.7 } },
+            '通知群只拉自己和机器人，回复不要 @ 机器人。设成通知群后，它的消息会全量采集，处理结果也发回这里等你确认。',
+          ),
+        ),
+      );
+    }
+
     // -------------------------------------------------------------- 页面外壳
 
     // 渲染出错时把现场送到宿主日志（~/.dsh/ai-workbench/client-errors.log）
@@ -7101,6 +7728,7 @@ window.__ModuleLoader__.load({
         };
       }, []);
       var [tab, setTab] = useState('feishu');
+      var [adminOpen, setAdminOpen] = useState(false);
       var [toast, setToast] = useState('');
       var [search, setSearch] = useState('');
       var [collapsed, setCollapsed] = useState(false);
@@ -7221,6 +7849,16 @@ window.__ModuleLoader__.load({
 
       var S = data.state.data || {};
       var fsum = S.feishu || {};
+      // 业务模块注册表：/state 里的 modules 是注册表对象，模块数组在 .modules 里
+      var modules = (S.modules && S.modules.modules) || [];
+      var moduleCounts = fsum.moduleCounts || {};
+      var enabledModules = modules
+        .filter(function (m) {
+          return m && m.enabled !== false;
+        })
+        .sort(function (a, b) {
+          return (a.order || 0) - (b.order || 0);
+        });
       var todoRows = S.todos || [];
       var openTodoCount = todoRows.filter(function (row) {
         return !row.done && row.status !== 'done' && row.status !== 'cancelled';
@@ -7232,6 +7870,17 @@ window.__ModuleLoader__.load({
           if (s && s.messageId && !todoByMessage[s.messageId]) todoByMessage[s.messageId] = row.id;
         });
       });
+
+      // 先声明再拼 body：各视图（含模块视图）都要拿到这两个跳转函数
+      var goTodo = function (id) {
+        setTodoInit({ id: id, nonce: Date.now() });
+        setTab('todos');
+      };
+
+      var goFeishu = function (patch) {
+        setFeishuInit(Object.assign({}, patch, { nonce: Date.now() }));
+        setTab('feishu');
+      };
 
       var NAV_ICONS = { home: IconGrid, feishu: IconFeishu, sessions: IconChat, todos: IconCheck, notes: IconNote, vault: IconLock, search: IconSearch };
       var NAV_ORDER = ['feishu', 'todos', 'home', 'sessions', 'notes', 'vault', 'search'];
@@ -7293,7 +7942,124 @@ window.__ModuleLoader__.load({
         );
         });
       };
-      var navRows = makeNavRows(false);
+
+      // 业务模块分组：注册表里启用的模块各占一行，角标用宿主按模块统计的未读数
+      var makeModuleNavRows = function (compact) {
+        if (!enabledModules.length) return [];
+        var head = h(
+          'div',
+          {
+            key: 'nav:modules-head',
+            style: { display: 'flex', alignItems: 'center', gap: 6, padding: compact ? '8px 10px 2px' : '12px 12px 4px', fontSize: 10.5, letterSpacing: 0.6, color: DC.dimmer },
+          },
+          h('span', { style: { flex: 1, textAlign: 'left' } }, '业务模块'),
+        );
+        var rows = enabledModules.map(function (m) {
+          var id = 'mod:' + m.id;
+          var active = tab === id;
+          var badge = moduleCounts[m.id] || 0;
+          return h(
+            'button',
+            {
+              key: id,
+              title: m.name + (m.match && m.match.length ? ' · 关键词 ' + m.match.join('、') : ''),
+              onClick: function () {
+                setTab(id);
+              },
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                gap: compact ? 9 : 11,
+                width: '100%',
+                padding: compact ? '7px 10px' : '10px 12px',
+                borderRadius: 10,
+                cursor: 'pointer',
+                border: '1px solid ' + (active ? DC.accent + '44' : 'transparent'),
+                background: active ? DC.accentSoft : 'transparent',
+                color: active ? DC.accent : DC.dim,
+                fontSize: compact ? 13 : 13.2,
+                fontWeight: active ? 640 : 500,
+                textAlign: 'left',
+              },
+            },
+            h(
+              'span',
+              {
+                style: {
+                  width: compact ? 15 : 16,
+                  height: compact ? 15 : 16,
+                  flex: '0 0 auto',
+                  borderRadius: 5,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: compact ? 9 : 9.5,
+                  fontWeight: 700,
+                  lineHeight: 1,
+                  color: active ? DC.accent : DC.dimmer,
+                  background: active ? DC.accentSoft : DC.soft,
+                  border: '1px solid ' + (active ? DC.accent + '44' : DC.soft),
+                },
+              },
+              initialOf(m.name || m.id),
+            ),
+            h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, m.name || m.id),
+            badge
+              ? h(
+                  'span',
+                  {
+                    style: {
+                      fontSize: 10.5,
+                      lineHeight: '16px',
+                      minWidth: 16,
+                      padding: '0 5px',
+                      borderRadius: 999,
+                      background: DC.error,
+                      color: '#fff',
+                      textAlign: 'center',
+                      boxSizing: 'border-box',
+                    },
+                  },
+                  badge > 99 ? '99+' : String(badge),
+                )
+              : null,
+          );
+        });
+        return [head].concat(rows);
+      };
+
+      // 导航底部：模块管理入口（全局模块注册表：新增/编辑/通知群）
+      var moduleAdminRow = function (compact) {
+        return h(
+          'button',
+          {
+            key: 'nav:admin',
+            onClick: function () {
+              setAdminOpen(true);
+            },
+            title: '模块管理：新增模块、改通知群',
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: compact ? 9 : 11,
+              width: '100%',
+              marginTop: 6,
+              padding: compact ? '7px 10px' : '10px 12px',
+              borderRadius: 10,
+              cursor: 'pointer',
+              border: '1px solid transparent',
+              background: 'transparent',
+              color: DC.dimmer,
+              fontSize: compact ? 12.5 : 13,
+              fontWeight: 500,
+              textAlign: 'left',
+            },
+          },
+          h('span', { style: { width: compact ? 15 : 16, flex: '0 0 auto', textAlign: 'center', fontSize: 13 } }, '⚙'),
+          h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, '模块管理'),
+        );
+      };
+      var navRows = makeNavRows(false).concat(makeModuleNavRows(false)).concat([moduleAdminRow(false)]);
 
       var mergedNav = h(
         'div',
@@ -7313,7 +8079,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { fontSize: 10.5, color: DC.dimmer } }, fsum.enabled ? '飞书采集中' : '飞书采集未开启'),
           ),
         ),
-        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } }, makeNavRows(true)),
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } }, makeNavRows(true).concat(makeModuleNavRows(true)).concat([moduleAdminRow(true)])),
       );
 
       var focusRows = (function () {
@@ -7340,6 +8106,66 @@ window.__ModuleLoader__.load({
           })
           .slice(0, 3);
       })();
+      // 模块管理面板：全局注册表（新增模块、通知群、私聊路由）
+      var adminPanel = adminOpen
+        ? h(
+            'div',
+            {
+              style: {
+                position: 'fixed',
+                inset: 0,
+                zIndex: 70,
+                background: 'rgba(0,0,0,0.32)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: 20,
+              },
+              onClick: function () {
+                setAdminOpen(false);
+              },
+            },
+            h(
+              'div',
+              {
+                onClick: function (event) {
+                  event.stopPropagation();
+                },
+                style: {
+                  width: 'min(760px, 100%)',
+                  maxHeight: '86vh',
+                  overflowY: 'auto',
+                  background: 'var(--dsw-alias-bg-layer-1, #202226)',
+                  border: '1px solid ' + DC.border,
+                  borderRadius: 16,
+                  padding: '14px 16px 18px',
+                  boxShadow: '0 24px 60px rgba(0,0,0,0.28)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                  color: DC.text,
+                },
+              },
+              h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                h(IconGrid, { size: 15, color: DC.accent }),
+                h('span', { style: { fontSize: 14, fontWeight: 700, flex: 1 } }, '模块管理'),
+                h(GhostButton, { onClick: function () { setAdminOpen(false); } }, '关闭'),
+              ),
+              h(ModuleAdmin, {
+                data: S,
+                notify: notify,
+                reload: data.reload,
+                go: setTab,
+                close: function () {
+                  setAdminOpen(false);
+                },
+              }),
+            ),
+          )
+        : null;
+
       var body = null;
       if (data.state.status === 'error') {
         body = h(DarkEmptyState, {
@@ -7388,18 +8214,35 @@ window.__ModuleLoader__.load({
           openSession: openSession,
           openNote: openNote,
         });
+      } else if (String(tab).indexOf('mod:') === 0) {
+        var modId = String(tab).slice(4);
+        var mod = null;
+        enabledModules.forEach(function (m) {
+          if (m.id === modId) mod = m;
+        });
+        body = mod
+          ? h(ModuleView, {
+              key: 'mod:' + mod.id,
+              module: mod,
+              data: data.state.data,
+              sessions: sessions,
+              notify: notify,
+              reload: data.reload,
+              go: setTab,
+              openSession: openSession,
+              goFeishu: goFeishu,
+              goTodo: goTodo,
+              todoByMessage: todoByMessage,
+              feishuInit: feishuInit,
+              todoInit: todoInit,
+              focusRows: focusRows,
+              focusOpen: focusOpenState,
+              onFocusToggle: toggleFocusOpen,
+              navNode: mergedNav,
+            })
+          : h(DarkEmptyState, { title: '模块不存在', hint: '可能已被删除，刷新一下' });
       }
 
-
-      var goTodo = function (id) {
-        setTodoInit({ id: id, nonce: Date.now() });
-        setTab('todos');
-      };
-
-      var goFeishu = function (patch) {
-        setFeishuInit(Object.assign({}, patch, { nonce: Date.now() }));
-        setTab('feishu');
-      };
 
 
       var leftRail = h(
@@ -7568,20 +8411,46 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: { flex: 1, minHeight: 0, display: 'flex', marginTop: 10 } },
-            tab === 'feishu' || tab === 'todos'
-              ? null
-              : h(
-                  'div',
-                  { style: { width: 300, flex: '0 0 auto', borderRight: '1px solid ' + DC.soft, background: DC.card, display: 'flex', flexDirection: 'column', minHeight: 0 } },
-                  mergedNav,
-                ),
+            (function () {
+              // 飞书 / 待办 / 模块视图自带三栏，外层不再套左侧 300px 导航栏
+              var fullBleed = tab === 'feishu' || tab === 'todos' || String(tab).indexOf('mod:') === 0;
+              return fullBleed
+                ? null
+                : h(
+                    'div',
+                    { style: { width: 300, flex: '0 0 auto', borderRight: '1px solid ' + DC.soft, background: DC.card, display: 'flex', flexDirection: 'column', minHeight: 0 } },
+                    mergedNav,
+                  );
+            })(),
             h(
               'div',
               { style: { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', padding: '0 16px 16px 0', overflow: 'hidden' } },
-              h(TabBoundary, { tab: tab }, h('div', { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', paddingLeft: tab === 'feishu' || tab === 'todos' ? 0 : 16, paddingTop: tab === 'feishu' || tab === 'todos' ? 0 : 12, overflowY: tab === 'feishu' || tab === 'todos' ? 'hidden' : 'auto' } }, body)),
+              h(
+                TabBoundary,
+                { tab: tab },
+                (function () {
+                  var fullBleed = tab === 'feishu' || tab === 'todos' || String(tab).indexOf('mod:') === 0;
+                  return h(
+                    'div',
+                    {
+                      style: {
+                        flex: 1,
+                        minHeight: 0,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        paddingLeft: fullBleed ? 0 : 16,
+                        paddingTop: fullBleed ? 0 : 12,
+                        overflowY: fullBleed ? 'hidden' : 'auto',
+                      },
+                    },
+                    body,
+                  );
+                })(),
+              ),
             ),
           ),
         ),
+        adminPanel,
       );
 
     }
