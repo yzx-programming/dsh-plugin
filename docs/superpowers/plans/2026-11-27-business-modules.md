@@ -152,7 +152,7 @@ node_modules/
 _triage.json
 ```
 
-- [ ] **Step 2:** `package.json` 加 `"scripts": {"test": "node --test tests/"}`，version 改 `0.9.0`。
+- [ ] **Step 2:** `package.json` 加 `"scripts": {"test": "node --test"}`（自动发现；Node 22.18 不支持 `--test tests/` 目录参数），version 改 `0.9.0`。
 - [ ] **Step 3:** 基线提交 `git add -A && git commit -m "chore: baseline before business-module refactor"`。
 - [ ] **Step 4:** 验证 `git log --oneline` 有基线；`npm test` 报 no test files（正常）。
 
