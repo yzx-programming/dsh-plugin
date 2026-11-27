@@ -8154,6 +8154,8 @@ window.__ModuleLoader__.load({
       var [notifyQuery, setNotifyQuery] = useState('');
       var [notifyManual, setNotifyManual] = useState('');
       var [refreshing, setRefreshing] = useState(false);
+      // 通知群保存的弹窗内联反馈（toast 在遮罩背后看不见，必须就地显示）
+      var [notifyStatus, setNotifyStatus] = useState(null);
       var alive = useRef(true);
       var notify = function (message) {
         if (props.notify) props.notify(message);
@@ -8253,6 +8255,27 @@ window.__ModuleLoader__.load({
           });
       };
 
+      // 设通知群：就地给反馈（保存中→成功/失败），不依赖遮罩背后的 toast
+      var selectNotifyChat = function (chatId) {
+        var value = String(chatId || '').trim();
+        setNotifyStatus({ kind: 'saving', text: '正在保存…' });
+        api('/modules/config', { notifyChat: value })
+          .then(function (result) {
+            if (!alive.current) return;
+            if (!result || result.ok === false) {
+              setNotifyStatus({ kind: 'err', text: (result && result.error) || '保存失败' });
+              return;
+            }
+            setNotifyStatus({ kind: 'ok', text: value ? '已设为通知群' : '已清除通知群' });
+            load();
+            if (props.reload) props.reload();
+          })
+          .catch(function (error) {
+            if (!alive.current) return;
+            setNotifyStatus({ kind: 'err', text: String(error && error.message ? error.message : error) });
+          });
+      };
+
       // 让宿主立刻采一轮：新拉进机器人的群、手动贴的通知群都会重新写库
       var refreshGroups = function () {
         if (refreshing) return;
@@ -8278,10 +8301,10 @@ window.__ModuleLoader__.load({
       var setManualNotifyChat = function () {
         var value = notifyManual.trim();
         if (!value) {
-          notify('先贴一个群 chat_id');
+          setNotifyStatus({ kind: 'err', text: '先贴一个群 chat_id' });
           return;
         }
-        saveConfig({ notifyChat: value });
+        selectNotifyChat(value);
         setNotifyManual('');
       };
 
@@ -8304,7 +8327,7 @@ window.__ModuleLoader__.load({
                 { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
                 '当前通知群：' + notifyChat + '（未在列表）',
               ),
-              h(GhostButton, { onClick: function () { saveConfig({ notifyChat: '' }); }, title: '清掉通知群设置' }, '清除'),
+              h(GhostButton, { onClick: function () { selectNotifyChat(''); }, title: '清掉通知群设置' }, '清除'),
             )
           : null,
         h(
@@ -8318,7 +8341,7 @@ window.__ModuleLoader__.load({
                   {
                     key: 'notify:' + row.chatId,
                     onClick: function () {
-                      if (!selected) saveConfig({ notifyChat: row.chatId });
+                      selectNotifyChat(row.chatId);
                     },
                     title: row.chatId,
                     style: {
@@ -8371,6 +8394,22 @@ window.__ModuleLoader__.load({
           }),
           h(GhostButton, { onClick: setManualNotifyChat }, '设为通知群'),
         ),
+        notifyStatus
+          ? h(
+              'div',
+              {
+                style: {
+                  fontSize: 11.5,
+                  lineHeight: 1.6,
+                  padding: '5px 8px',
+                  borderRadius: 7,
+                  color: notifyStatus.kind === 'err' ? DC.error : notifyStatus.kind === 'ok' ? DC.ok : DC.dim,
+                  background: notifyStatus.kind === 'err' ? 'color-mix(in srgb, ' + DC.error + ' 12%, transparent)' : notifyStatus.kind === 'ok' ? 'color-mix(in srgb, ' + DC.ok + ' 12%, transparent)' : DC.soft,
+                },
+              },
+              notifyStatus.kind === 'ok' ? '✓ ' + notifyStatus.text : notifyStatus.text,
+            )
+          : null,
       );
 
       return h(
