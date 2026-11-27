@@ -6245,6 +6245,7 @@ window.__ModuleLoader__.load({
       var [hideBoiler, setHideBoiler] = useState(true);
       var boilerCount = sessions.filter(isBoilerplate).length;
       var shown = sessions.filter(function (row) {
+        if (props.sessionFilter && String(row.id).indexOf(props.sessionFilter) !== 0) return false;
         if (hideBoiler && isBoilerplate(row)) return false;
         if (!keyword.trim()) return true;
         var text = [row.displayTitle, row.title, row.cwd].join(' ').toLowerCase();
@@ -6278,7 +6279,7 @@ window.__ModuleLoader__.load({
         h(
           Card,
           {
-            title: '所有工作区的对话',
+            title: props.sessionFilter ? '本模块的 AI 对话' : '所有工作区的对话',
             icon: h(IconChat, { size: 13 }),
             extra: h(
               'div',
@@ -7044,6 +7045,228 @@ window.__ModuleLoader__.load({
     }
     // -------------------------------------------------------------- 业务模块
 
+    /** 模块事项专区：模块内被分诊出的消息要点，重要优先；60 秒静默刷新一次。 */
+    function ItemsView(props) {
+      var moduleId = props.moduleId || '';
+      var [state, setState] = useState({ status: 'loading', items: [], error: '' });
+      var [filter, setFilter] = useState('important');
+      var alive = useRef(true);
+      var load = useCallback(
+        function (quiet) {
+          return api('/items?module=' + encodeURIComponent(moduleId))
+            .then(function (payload) {
+              if (!alive.current) return;
+              var rows = payload && Array.isArray(payload.items) ? payload.items : [];
+              setState({ status: 'ready', items: rows, error: '' });
+            })
+            .catch(function (error) {
+              if (!alive.current) return;
+              var message = String(error && error.message ? error.message : error);
+              setState(function (prev) {
+                if (quiet && prev.items.length) return Object.assign({}, prev, { error: message });
+                return { status: 'error', items: [], error: message };
+              });
+            });
+        },
+        [moduleId],
+      );
+      useEffect(
+        function () {
+          alive.current = true;
+          setState({ status: 'loading', items: [], error: '' });
+          load(false);
+          var timer = setInterval(function () {
+            load(true);
+          }, 60000);
+          return function () {
+            alive.current = false;
+            clearInterval(timer);
+          };
+        },
+        [load],
+      );
+
+      var items = state.items || [];
+      var counts = { important: 0, all: items.length, todo: 0 };
+      items.forEach(function (row) {
+        if (row.important) counts.important += 1;
+        if (row.todoId) counts.todo += 1;
+      });
+      var shown = items;
+      if (filter === 'important') {
+        shown = items.filter(function (row) {
+          return !!row.important;
+        });
+      } else if (filter === 'todo') {
+        shown = items.filter(function (row) {
+          return !!row.todoId;
+        });
+      }
+      var filters = [
+        ['important', '重要'],
+        ['all', '全部'],
+        ['todo', '已建待办'],
+      ];
+
+      var list = null;
+      if (state.status === 'loading') {
+        list = h('div', { style: { fontSize: 12, color: DC.dimmer, padding: 10 } }, '正在读这个模块的事项…');
+      } else if (state.status === 'error' && !items.length) {
+        list = h(DarkEmptyState, { title: '事项读不出来', hint: state.error + '。60 秒后会自动重试一次，切走再回来也行。' });
+      } else if (!items.length) {
+        list = h(DarkEmptyState, {
+          title: '这个模块还没有事项',
+          hint: '这个模块里的群消息被分诊出要点后，会逐一收进这里',
+        });
+      } else if (!shown.length) {
+        list = h(DarkEmptyState, {
+          title: filter === 'todo' ? '还没有建过待办' : '这个过滤下没有事项',
+          hint: filter === 'important' ? '当前没有重要事项，点「全部」看看' : '换个过滤试试',
+        });
+      } else {
+        list = h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+          shown.map(function (row) {
+            var meta = [row.chatName, row.senderName, clockOf(row.time)]
+              .filter(Boolean)
+              .join(' · ');
+            return h(
+              'div',
+              {
+                key: row.messageId || row.chatId + ':' + row.time,
+                style: {
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 9,
+                  border: '1px solid ' + DC.soft,
+                  borderRadius: 10,
+                  background: DC.card,
+                  padding: '9px 11px',
+                  minWidth: 0,
+                },
+              },
+              h('span', {
+                title: '紧急度 ' + (row.urgency || 'P2'),
+                style: {
+                  flex: '0 0 auto',
+                  width: 7,
+                  height: 7,
+                  marginTop: 6,
+                  borderRadius: 999,
+                  background: URGENCY_COLORS[row.urgency] || DC.dimmer,
+                },
+              }),
+              h(
+                'div',
+                { style: { flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 } },
+                h(
+                  'div',
+                  {
+                    title: row.summary || '',
+                    style: {
+                      fontSize: 12.6,
+                      color: DC.text,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    },
+                  },
+                  row.summary || '（没有要点）',
+                ),
+                h(
+                  'div',
+                  {
+                    style: {
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      flexWrap: 'wrap',
+                      fontSize: 10.5,
+                      color: DC.dimmer,
+                    },
+                  },
+                  h(
+                    'span',
+                    { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 260 } },
+                    meta,
+                  ),
+                  h(Pill, { text: row.categoryLabel || categoryLabel(row.category), color: catColor(row.category) }),
+                  row.watch ? h(Pill, { text: '监听', color: DC.dimmer }) : null,
+                ),
+              ),
+              h(
+                'div',
+                { style: { flex: '0 0 auto', display: 'flex', alignItems: 'center', gap: 6 } },
+                props.openMessage
+                  ? h(
+                      GhostButton,
+                      {
+                        onClick: function () {
+                          props.openMessage({ messageId: row.messageId });
+                        },
+                        title: '回到消息里定位这一条',
+                      },
+                      '看原文',
+                    )
+                  : null,
+                row.todoId && props.goTodo
+                  ? h(
+                      GhostButton,
+                      {
+                        onClick: function () {
+                          props.goTodo(row.todoId);
+                        },
+                        title: '打开由这条消息建的待办',
+                      },
+                      '去待办',
+                    )
+                  : null,
+              ),
+            );
+          }),
+        );
+      }
+
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+          filters.map(function (item) {
+            var active = filter === item[0];
+            var count = counts[item[0]] || 0;
+            return h(
+              'button',
+              {
+                key: item[0],
+                onClick: function () {
+                  setFilter(item[0]);
+                },
+                style: {
+                  fontSize: 11.5,
+                  padding: '4px 11px',
+                  borderRadius: 999,
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                  border: '1px solid ' + (active ? DC.accent + '66' : DC.soft),
+                  background: active ? DC.accentSoft : 'transparent',
+                  color: active ? DC.accent : DC.dim,
+                },
+              },
+              item[1] + (count ? ' ' + count : ''),
+            );
+          }),
+          h('span', { style: { flex: 1 } }),
+          state.status === 'ready' && state.error
+            ? h('span', { style: { fontSize: 10.5, color: DC.error } }, state.error)
+            : null,
+        ),
+        list,
+      );
+    }
+
     /** 一个业务模块的视图：消息 / 事项 / 待办 / AI 对话 / 设置。 */
     function ModuleView(props) {
       var module = props.module || {};
@@ -7102,11 +7325,18 @@ window.__ModuleLoader__.load({
           moduleFilter: module.id,
         });
       } else if (sub === 'items') {
-        // 事项专区 Phase 2 接入
-        content = h(DarkEmptyState, { title: '事项专区建设中', hint: '这个模块里值得关注的消息要点会集中收在这里' });
+        content = h(ItemsView, {
+          key: 'items:' + (module.id || ''),
+          moduleId: module.id,
+          openMessage: openMessageHere,
+          goTodo: goTodoHere,
+        });
       } else if (sub === 'sessions') {
-        // 模块会话分区 Phase 3 接入
-        content = h(DarkEmptyState, { title: '模块 AI 对话建设中', hint: '按模块分区的 AI 会话稍后接进来' });
+        content = h(SessionsView, {
+          sessions: props.sessions,
+          openSession: props.openSession,
+          sessionFilter: 'ai-workbench:' + module.id + ':',
+        });
       } else if (sub === 'settings') {
         content = h(ModuleSettings, { key: 'settings:' + (module.id || ''), module: module, reload: props.reload, notify: props.notify });
       }
