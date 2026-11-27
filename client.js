@@ -1591,9 +1591,9 @@ window.__ModuleLoader__.load({
     // 「全部」入口的大屏：顶部状态条 → 六个统计磁贴 → 业务模块卡片网格 → 重要事项 / 闭环待处理。
     // 数据来自 /state（父级传入）+ 三个只读接口，进面板读一次，之后静默刷新。
 
-    // 闭环活跃态：和 ModuleView / 待办卡上的胶囊同一套（含 running），
-    // 否则大屏「闭环待处理」会比模块页少算正在跑的
-    var DASH_LOOP_STATES = ['notified', 'running', 'reviewing', 'clarifying', 'failed'];
+    // 闭环活跃态：和 ModuleView / 待办卡上的胶囊同一套（含 opening/running），
+    // 否则大屏「闭环待处理」会比模块页少算待开/正在跑的
+    var DASH_LOOP_STATES = ['notified', 'opening', 'running', 'review'];
 
     /** 大屏统计磁贴：一个大数字 + 一句小标签。 */
     function StatTile(props) {
@@ -1879,8 +1879,9 @@ window.__ModuleLoader__.load({
       var loopActive = loopActions.filter(function (action) {
         return action && DASH_LOOP_STATES.indexOf(action.state) >= 0;
       });
+      // 新闭环没有 failed 态：review（待验收）才是真正要人动手的那批，用它给大屏磁贴变色
       var loopFailed = loopActive.filter(function (action) {
-        return action.state === 'failed';
+        return action.state === 'review';
       }).length;
 
       var moduleById = function (id) {
@@ -2264,7 +2265,7 @@ window.__ModuleLoader__.load({
             )
           : h(DarkEmptyState, {
               title: '没有待处理的闭环',
-              hint: '飞书确认卡片发出后，待确认 / 待审阅 / 待澄清 / 失败的动作会汇总到这里',
+              hint: '飞书卡片发出后，待确认 / 待开会话 / 处理中 / 待验收 的动作会汇总到这里；验收在飞书卡片上点按钮完成',
             }),
       );
 
@@ -5762,16 +5763,17 @@ window.__ModuleLoader__.load({
 
     // ------------------------------------------------------ 飞书处理闭环（UI 侧）
 
-    // 活跃态：有待办卡上要显示胶囊/按钮的状态；sent/dismissed 是终态，只留「再发起」入口
-    var LOOP_ACTIVE_STATES = ['notified', 'running', 'clarifying', 'reviewing', 'failed'];
+    // 活跃态：有待办卡上要显示胶囊/按钮的状态；sent/dismissed 是终态，只留「再发起」入口。
+    // 状态机在 lib/action-loop.js：notified → opening → running → review → sent | dismissed
+    // （旧的 reviewing/clarifying/failed 已废弃，渲染一律走 loopMeta 的兜底分支）
+    var LOOP_ACTIVE_STATES = ['notified', 'opening', 'running', 'review'];
     var LOOP_STATE_META = {
       notified: ['待确认', DC.dim],
+      opening: ['待开会话', DC.accent],
       running: ['处理中', DC.accent],
-      clarifying: ['待澄清', DC.accent],
-      reviewing: ['待审阅', DC.warn],
+      review: ['待验收', DC.warn],
       sent: ['已发送', DC.ok],
       dismissed: ['已忽略', DC.dimmer],
-      failed: ['失败', DC.error],
     };
 
     function loopMeta(state) {
@@ -5843,6 +5845,222 @@ window.__ModuleLoader__.load({
         };
       }
       return { loop: loop, reloadLoop: load };
+    }
+
+    // ------------------------------------------- 闭环待开请求（客户端开新会话 + 预填）
+    //
+    // 宿主把「去完成」/「发起处理」落成 opening 态的 pendingOpen（GET /loop/pending），客户端在这里串行消费：
+    //   sessions.create({cwd}) → remote.agentPresets.select(sessionId, preset) → uiWorkspace.openSession(sessionId)
+    //   → 等 binding / composer 输入口就绪 → conversation.input.for(binding.ctx).setDraft(prompt)+focus()
+    //   → POST /loop/track {actionId, sessionId}（opening → running）
+    // 只预填不自动发送：用户确认后自己点发送（这是「用户确认场景」，别替用户提交）。
+
+    var PENDING_POLL_MS = 2000; // 面板打开时取 /loop/pending 的间隔
+    var PENDING_WAIT_MS = 8000; // 等 binding + 输入口就绪的总超时
+    var PENDING_WAIT_STEP = 250; // 就绪轮询步长
+    // actionId → { phase: 'opening' | 'done' | 'failed', sessionId, error, attempts, at }
+    // 放模块级而不是组件里：面板被 openSession 关掉再打开时，同一条待开请求不能再建一次会话。
+    var pendingRecords = Object.create(null);
+    // 串行闸口：同时来多条待开请求也不并发建会话（每条会各自切一次主视图）
+    var pendingChain = Promise.resolve();
+
+    /** 记一条待开请求的处理进度；顺带把老记录裁掉，常开面板不会无限攒。 */
+    function recordPending(actionId, patch) {
+      var prev = pendingRecords[actionId] || { phase: 'opening', sessionId: '', error: '', attempts: 0, at: 0 };
+      var next = Object.assign({}, prev, patch || {}, { at: Date.now() });
+      pendingRecords[actionId] = next;
+      var keys = Object.keys(pendingRecords);
+      if (keys.length > 100) {
+        keys
+          .sort(function (a, b) {
+            return (pendingRecords[a].at || 0) - (pendingRecords[b].at || 0);
+          })
+          .slice(0, keys.length - 100)
+          .forEach(function (key) {
+            delete pendingRecords[key];
+          });
+      }
+      return next;
+    }
+
+    /** 这条 actionId 还要不要再排一次：已排队/已成功/已建过会话（哪怕后来失败）都不再重来，
+     *  只有「会话都没建出来」的失败允许有限重试（否则宿主 opening 态会一直挂着没人消费）。 */
+    function pendingSkip(actionId) {
+      var record = pendingRecords[actionId];
+      if (!record) return false;
+      if (record.phase !== 'failed') return true;
+      if (record.sessionId) return true;
+      return (record.attempts || 0) >= 3;
+    }
+
+    /** 独立通知 bot 的 Remote namespace：用 ctx.get 拿，老外壳没挂时优雅降级（跳过预设，不拖垮整条链）。 */
+    function agentPresetsRemote() {
+      try {
+        if (RUNTIME && typeof RUNTIME.get === 'function') {
+          var direct = RUNTIME.get('remote.agentPresets');
+          if (direct) return direct;
+        }
+      } catch (error) {}
+      try {
+        return (RUNTIME && RUNTIME.remote && RUNTIME.remote.agentPresets) || null;
+      } catch (error) {
+        return null;
+      }
+    }
+
+    /**
+     * 等会话的输入口就绪。openSession 之后 sessions.binding(sessionId) 才是可借的，
+     * composer 也要先物化（conversation.input.for 要求 retained Session scope）；
+     * 没就绪时 for() 会抛，按「再等等」处理，超时才报错。
+     */
+    function waitForSessionInput(sessionId) {
+      var deadline = Date.now() + PENDING_WAIT_MS;
+      return new Promise(function (resolve, reject) {
+        var lastError = '';
+        var attempt = function () {
+          try {
+            var sessions = RUNTIME && RUNTIME.sessions;
+            var conversation = RUNTIME && RUNTIME.conversation;
+            var binding = sessions && typeof sessions.binding === 'function' ? sessions.binding(sessionId) : null;
+            if (binding && binding.ctx && conversation && conversation.input && typeof conversation.input.for === 'function') {
+              var input = conversation.input.for(binding.ctx);
+              if (input && typeof input.setDraft === 'function') {
+                resolve(input);
+                return;
+              }
+            }
+            lastError = '输入框还没就绪';
+          } catch (error) {
+            lastError = String((error && error.message) || error);
+          }
+          if (Date.now() >= deadline) {
+            reject(new Error(lastError || '等会话输入框超时'));
+            return;
+          }
+          setTimeout(attempt, PENDING_WAIT_STEP);
+        };
+        attempt();
+      });
+    }
+
+    /** 预填提示词 + 聚焦；focus 在编辑器还没挂 DOM 时会抛，吞掉即可（草稿已经写进去了）。 */
+    function prefillSessionInput(input, prompt) {
+      var text = String(prompt || '');
+      if (!text) return;
+      input.setDraft(text);
+      try {
+        input.focus();
+      } catch (error) {}
+      // Composer 挂载时会按「持久化草稿」回填，可能盖掉刚写的：两次复查，只在自己还空着时补写，
+      // 绝不覆盖用户已经敲进去的字
+      [700, 1800].forEach(function (delay) {
+        setTimeout(function () {
+          try {
+            var state = input.state && typeof input.state.getSnapshot === 'function' ? input.state.getSnapshot() : null;
+            if (state && !String(state.draft || '').trim()) {
+              input.setDraft(text);
+              try {
+                input.focus();
+              } catch (error) {}
+            }
+          } catch (error) {}
+        }, delay);
+      });
+    }
+
+    /** 消费一条待开请求（整条链；失败只记结果，不抛给调用方）。 */
+    function openPendingItem(item) {
+      var actionId = String((item && item.actionId) || '');
+      if (!actionId) return Promise.resolve({});
+      var sessions = RUNTIME && RUNTIME.sessions;
+      if (!sessions || typeof sessions.create !== 'function') {
+        var unsupported = '当前外壳不支持新建会话';
+        recordPending(actionId, { phase: 'failed', error: unsupported });
+        return Promise.resolve({ error: unsupported, item: item });
+      }
+      // attempts：只用来给「建会话都没成」的失败做有限重试，成功/建过会话的一律不再重排
+      recordPending(actionId, { phase: 'opening', error: '', attempts: ((pendingRecords[actionId] && pendingRecords[actionId].attempts) || 0) + 1 });
+      var sessionId = '';
+      var warning = '';
+      return Promise.resolve()
+        .then(function () {
+          // 宿主 pendingOpen.cwd 为空时交给外壳默认工作区（workspaceId 与 cwd 不能同时传）
+          return sessions.create(item.cwd ? { cwd: String(item.cwd) } : {});
+        })
+        .then(function (id) {
+          // ISessions.create 解出的是 sessionId 字符串；兼容老外壳返回 {sessionId} 的形状
+          sessionId = String(id && id.sessionId ? id.sessionId : id || '');
+          if (!sessionId) throw new Error('新建会话没有返回 id');
+          recordPending(actionId, { sessionId: sessionId });
+          var preset = String(item.preset || '');
+          if (!preset) return null;
+          var presets = agentPresetsRemote();
+          if (!presets || typeof presets.select !== 'function') {
+            warning = '外壳没挂预设服务，已按默认预设开会话';
+            return null;
+          }
+          return Promise.resolve(presets.select(sessionId, preset)).then(function (result) {
+            if (result && result.ok === false) {
+              var reason = (result.error && (result.error.message || result.error.code)) || '未知错误';
+              // 挂预设失败不拦开会话：否则会留下一个没人打开的空会话
+              warning = '挂预设 ' + preset + ' 失败：' + reason;
+            }
+            return result;
+          });
+        })
+        .then(function () {
+          if (RUNTIME.uiWorkspace && typeof RUNTIME.uiWorkspace.openSession === 'function') RUNTIME.uiWorkspace.openSession(sessionId);
+        })
+        .then(function () {
+          // 预填失败不算整条链失败：会话已经开好，仍然要 track（否则动作卡在 opening，turn/end 也收不到）。
+          // 用户至少能看到会话开着，只是需要自己贴提示词。
+          return waitForSessionInput(sessionId)
+            .then(function (input) {
+              prefillSessionInput(input, item.prompt);
+            })
+            .catch(function (error) {
+              warning = '会话已打开，但预填提示词失败：' + String((error && error.message) || error);
+            });
+        })
+        .then(function () {
+          return api('/loop/track', { actionId: actionId, sessionId: sessionId });
+        })
+        .then(function (result) {
+          if (result && result.ok === false) throw new Error((result && result.error) || '回报会话失败');
+          recordPending(actionId, { phase: 'done', error: '' });
+          return { ok: true, sessionId: sessionId, item: item, warning: warning };
+        })
+        .catch(function (error) {
+          var message = String((error && error.message) || error);
+          // 预填阶段已经给出 warning 的，把 warning 也带上，别让用户以为一切正常
+          recordPending(actionId, { phase: 'failed', error: [message].concat(warning ? [warning] : []).join('；') });
+          return { error: message, warning: warning, sessionId: sessionId, item: item };
+        });
+    }
+
+    /** 消费一批待开请求：串行排队，前一条开完会话/预填完才处理下一条；已处理过的 actionId 一律跳过。 */
+    function consumePending(list, onResult) {
+      var tasks = [];
+      (list || []).forEach(function (item) {
+        var actionId = String((item && item.actionId) || '');
+        if (!actionId) return;
+        // 已排队/已成功/建过会话的失败都跳过：轮询绝不能重复建会话。
+        // 排队时就先记一笔，否则 2 秒后的下一轮轮询会把还在队列里的同一条再排一次。
+        if (pendingSkip(actionId)) return;
+        recordPending(actionId, { phase: 'opening', error: '' });
+        tasks.push(item);
+      });
+      tasks.forEach(function (item) {
+        pendingChain = pendingChain.then(function () {
+          return openPendingItem(item).then(function (result) {
+            try {
+              if (onResult) onResult(result, item);
+            } catch (error) {}
+            return result;
+          });
+        });
+      });
+      return pendingChain;
     }
 
     function TodoLine(props) {
@@ -5976,20 +6194,22 @@ window.__ModuleLoader__.load({
             ? h(
                 'div',
                 { style: { display: 'flex', alignItems: 'center', gap: 5, marginTop: 4, flexWrap: 'wrap' } },
-                // 失败时把原因挂在胶囊上，鼠标悬停就能看
+                // 待验收时把「去哪验收」也挂在胶囊上，鼠标悬停就能看
                 h(
                   'span',
-                  { title: loopAction.state === 'failed' ? String(loopAction.error || '处理失败') : '飞书处理闭环：' + loopInfo.label },
+                  { title: loopAction.state === 'review' ? '完成卡片已发到通知群，去飞书卡片上点「已处理 / 使用AI回答」验收' : '飞书处理闭环：' + loopInfo.label },
                   h(Pill, { text: loopInfo.label, color: loopInfo.color, size: 10 }),
                 ),
-                loopAction.state === 'reviewing'
-                  ? h(GhostButton, { onClick: function () { if (props.onLoopSend) props.onLoopSend(item, loopAction); }, disabled: loopBusy, title: '把 AI 答复发回原会话' }, '发送')
+                // 验收动作只在飞书卡片上做：工作台只提示去哪，不提供自动发送入口
+                loopAction.state === 'review'
+                  ? h(
+                      'span',
+                      { style: { fontSize: 10.5, color: DC.dimmer } },
+                      '去飞书卡片验收',
+                    )
                   : null,
-                loopAction.state === 'notified' || loopAction.state === 'running' || loopAction.state === 'clarifying' || loopAction.state === 'reviewing'
-                  ? h(GhostButton, { onClick: function () { if (props.onLoopDismiss) props.onLoopDismiss(item, loopAction); }, disabled: loopBusy, title: '忽略这一轮，不再处理' }, '丢弃')
-                  : null,
-                loopAction.state === 'failed'
-                  ? h(GhostButton, { onClick: function () { if (props.onLoopStart) props.onLoopStart(item, loopAction); }, disabled: loopBusy, title: String(loopAction.error || '重试一次') }, '重试')
+                loopAction.state === 'notified' || loopAction.state === 'opening' || loopAction.state === 'running' || loopAction.state === 'review'
+                  ? h(GhostButton, { onClick: function () { if (props.onLoopDismiss) props.onLoopDismiss(item, loopAction); }, disabled: loopBusy, title: '忽略这一轮，不再处理' }, '忽略')
                   : null,
               )
             : null,
@@ -5997,7 +6217,7 @@ window.__ModuleLoader__.load({
         h('span', { style: { fontSize: 10.5, color: due.color, flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' } }, due.text),
         // 没发起过 / 已结束（已发送、已忽略）的待办给「发起处理」；活跃中的按钮在第二行，不重复
         !done && item.status !== 'cancelled' && !(loopInfo && loopInfo.active) && props.onLoopStart
-          ? h(GhostButton, { onClick: function () { props.onLoopStart(item, loopAction); }, disabled: loopBusy, title: '跳过飞书确认，直接让 AI 处理这条待办' }, '发起处理')
+          ? h(GhostButton, { onClick: function () { props.onLoopStart(item, loopAction); }, disabled: loopBusy, title: '跳过飞书确认，直接生成待开请求（工作台随后自动开新会话并预填提示词）' }, '发起处理')
           : null,
         h(
           'span',
@@ -6269,12 +6489,11 @@ window.__ModuleLoader__.load({
         if (loopBusy) return;
         var busyKey = kind + ':' + (item && item.id);
         setLoopBusy(busyKey);
+        // 只剩两种写操作：start 生成待开请求（客户端 /loop/pending 开工），dismiss 忽略一轮
         var request =
           kind === 'start'
             ? api('/loop/start', { todoId: item.id })
-            : kind === 'send'
-              ? api('/loop/send', { actionId: action.id })
-              : api('/loop/dismiss', { actionId: action.id });
+            : api('/loop/dismiss', { actionId: action.id });
         request
           .then(function (result) {
             setLoopBusy('');
@@ -6283,7 +6502,7 @@ window.__ModuleLoader__.load({
               return;
             }
             props.notify &&
-              props.notify(kind === 'start' ? '已交给 AI 处理，结果回到待办卡片' : kind === 'send' ? '已发送回原会话' : '已忽略这一轮');
+              props.notify(kind === 'start' ? '已生成待开请求，工作台会自动开新会话并预填提示词' : '已忽略这一轮');
             loopData.reloadLoop();
             if (props.reloadShared) props.reloadShared();
             if (props.reload) props.reload();
@@ -6455,7 +6674,7 @@ window.__ModuleLoader__.load({
                             h('span', null, group.rows.length + ' 条'),
                           ),
                           group.rows.map(function (item) {
-                            return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopSend: function (row, action) { runLoop('send', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); } });
+                            return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); } });
                           }),
                         );
                       });
@@ -6519,7 +6738,7 @@ window.__ModuleLoader__.load({
                   ),
                   items.length
                     ? items.map(function (item) {
-                        return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopSend: function (row, action) { runLoop('send', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); } });
+                        return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); } });
                       })
                     : h('div', { style: { fontSize: 10.5, color: DC.dimmer, padding: 4 } }, '空'),
                 );
@@ -8061,8 +8280,9 @@ window.__ModuleLoader__.load({
         return (b.updatedAt || 0) - (a.updatedAt || 0);
       })[0] || null;
       var loopLatestInfo = loopLatest ? loopMeta(loopLatest.state) : null;
+      // 「待我处理」= 待验收（review）：其余活跃态都是机器/用户在会话里推进，不需要在这里点
       var loopLimit = loopActiveRows.filter(function (action) {
-        return action.state === 'failed' || action.state === 'reviewing';
+        return action.state === 'review';
       }).length;
       var loopWarn = module.loop && !loopData.loop.notifyChat;
       var loopBar = null;
@@ -8088,7 +8308,7 @@ window.__ModuleLoader__.load({
           loopLatestInfo
             ? h(
                 'span',
-                { title: loopLatest.state === 'failed' ? String(loopLatest.error || '处理失败') : '最近更新 ' + clockOf(loopLatest.updatedAt) },
+                { title: loopLatest.state === 'review' ? '去飞书卡片验收（更新于 ' + clockOf(loopLatest.updatedAt) + '）' : '最近更新 ' + clockOf(loopLatest.updatedAt) },
                 h(Pill, { text: loopLatestInfo.label, color: loopLatestInfo.color, size: 10 }),
               )
             : h('span', null, '暂无进行中的处理'),
@@ -8102,7 +8322,7 @@ window.__ModuleLoader__.load({
                   },
                   style: { color: DC.error, cursor: 'pointer', textDecoration: 'underline' },
                 },
-                '闭环已开但未配通知群，去模块管理配置',
+                '闭环已开但未配通知群，去模块管理配置（群 + 通知机器人）',
               )
             : null,
         );
@@ -8502,6 +8722,11 @@ window.__ModuleLoader__.load({
       // 新增模块 / 模块开关的内联反馈，同样不能只依赖遮罩背后的 toast
       var [createStatus, setCreateStatus] = useState(null);
       var [moduleStatus, setModuleStatus] = useState(null);
+      // 通知机器人（独立飞书 app）：凭证输入 + 长连接状态；secret 只写不读，接口只回 configured
+      var [notifyAppId, setNotifyAppId] = useState('');
+      var [notifyAppSecret, setNotifyAppSecret] = useState('');
+      var [notifyBotStatus, setNotifyBotStatus] = useState(null);
+      var [botState, setBotState] = useState({ configured: false, connected: false, error: '', ready: false });
       var alive = useRef(true);
       var notify = function (message) {
         if (props.notify) props.notify(message);
@@ -8516,10 +8741,31 @@ window.__ModuleLoader__.load({
           .catch(function () {});
       };
 
+      // 通知 bot 只报 configured/connected/error（secret 不出本机，appId 也不回传，输入框留空让用户重填）
+      var loadBotState = function () {
+        return api('/notify/state')
+          .then(function (payload) {
+            if (!alive.current || !payload) return;
+            setBotState({ configured: !!payload.configured, connected: !!payload.connected, error: String(payload.error || ''), ready: true });
+          })
+          .catch(function (error) {
+            if (!alive.current) return;
+            setBotState(function (prev) {
+              return Object.assign({}, prev, { ready: true, error: String(error && error.message ? error.message : error) });
+            });
+          });
+      };
+
       useEffect(function () {
         alive.current = true;
         load();
-        return function () { alive.current = false; };
+        loadBotState();
+        // 状态条自己 8 秒刷一次：重启长连接后「已连接」要自己亮起来
+        var timer = setInterval(loadBotState, 8000);
+        return function () {
+          alive.current = false;
+          clearInterval(timer);
+        };
       }, []);
 
       var modules = (reg && reg.modules) || (props.data && props.data.modules && props.data.modules.modules) || [];
@@ -8634,6 +8880,51 @@ window.__ModuleLoader__.load({
           .catch(function (error) {
             if (!alive.current) return;
             setNotifyStatus({ kind: 'err', text: String(error && error.message ? error.message : error) });
+          });
+      };
+
+      // 保存通知机器人凭证：两项都要填（后端只认非空成对值，缺一项等于清空）
+      var saveNotifyBot = function () {
+        var appId = notifyAppId.trim();
+        var appSecret = notifyAppSecret.trim();
+        if (!appId || !appSecret) {
+          setNotifyBotStatus({ kind: 'err', text: 'App ID 和 App Secret 都要填（两项都空表示清除）' });
+          return;
+        }
+        setNotifyBotStatus({ kind: 'saving', text: '正在保存并重启长连接…' });
+        api('/feishu/config', { notify: { appId: appId, appSecret: appSecret } })
+          .then(function (result) {
+            if (!alive.current) return;
+            if (!result || result.ok === false) {
+              setNotifyBotStatus({ kind: 'err', text: (result && result.error) || '保存失败' });
+              return;
+            }
+            setNotifyBotStatus({ kind: 'ok', text: '已保存，通知机器人正在建立长连接' });
+            setNotifyAppSecret('');
+            loadBotState();
+          })
+          .catch(function (error) {
+            if (!alive.current) return;
+            setNotifyBotStatus({ kind: 'err', text: String(error && error.message ? error.message : error) });
+          });
+      };
+      var clearNotifyBot = function () {
+        setNotifyBotStatus({ kind: 'saving', text: '正在清除…' });
+        api('/feishu/config', { notify: { appId: '', appSecret: '' } })
+          .then(function (result) {
+            if (!alive.current) return;
+            if (!result || result.ok === false) {
+              setNotifyBotStatus({ kind: 'err', text: (result && result.error) || '清除失败' });
+              return;
+            }
+            setNotifyBotStatus({ kind: 'ok', text: '已清除通知机器人凭证（闭环降级为不发卡）' });
+            setNotifyAppId('');
+            setNotifyAppSecret('');
+            loadBotState();
+          })
+          .catch(function (error) {
+            if (!alive.current) return;
+            setNotifyBotStatus({ kind: 'err', text: String(error && error.message ? error.message : error) });
           });
       };
 
@@ -8852,6 +9143,47 @@ window.__ModuleLoader__.load({
             'div',
             { style: { fontSize: 11, color: DC.dimmer, lineHeight: 1.7 } },
             '通知群只拉自己和机器人，回复不要 @ 机器人。新建群后把机器人拉进去点「刷新群列表」，或直接贴 chat_id；设成通知群后它的消息会全量采集，处理结果发回这里等你确认。',
+          ),
+        ),
+        // 通知机器人：独立飞书 app，交互卡片的发送与按钮回调都走它（和采集 bot 共用一个 app 会互抢长连接事件）
+        h(
+          Card,
+          {
+            title: '通知机器人',
+            icon: h(IconFeishu, { size: 13 }),
+            extra: botState.configured
+              ? h(Pill, { text: botState.connected ? '已连接' : '未连接', color: botState.connected ? DC.ok : DC.warn })
+              : h(Pill, { text: '未配置', color: DC.dimmer }),
+          },
+          h(
+            'div',
+            { style: { display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0, maxWidth: 560 } },
+            h(
+              'div',
+              { style: { fontSize: 11, color: DC.dimmer, lineHeight: 1.7 } },
+              '独立飞书机器人 app，用于发交互卡片并收按钮回调。需要开通「im:message」权限、开启长连接（事件订阅用长连接模式），再把机器人拉进上面的通知群。',
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+              h(TextInput, { value: notifyAppId, placeholder: 'App ID（cli_ 开头）', onChange: setNotifyAppId, style: { width: 220 } }),
+              h(TextInput, { value: notifyAppSecret, type: 'password', placeholder: 'App Secret', onChange: setNotifyAppSecret, style: { width: 220 } }),
+              h(GhostButton, { onClick: saveNotifyBot, active: true }, '保存'),
+              botState.configured
+                ? h(GhostButton, { onClick: clearNotifyBot, tone: 'danger', title: '清除凭证后闭环降级为不发卡，工作台仍可手动发起' }, '清除')
+                : null,
+            ),
+            notifyBotStatus ? h(InlineFeedback, { status: notifyBotStatus }) : null,
+            h(
+              'div',
+              { style: { fontSize: 10.5, color: DC.dimmer, lineHeight: 1.7 } },
+              '状态：' +
+                (botState.configured ? '凭证已保存' : '未保存凭证') +
+                ' · ' +
+                (botState.connected ? '长连接已建立，卡片可以收发' : '长连接未建立') +
+                (botState.error ? ' · 错误：' + botState.error : '') +
+                '（secret 只写不读，保存后输入框清空是正常的）',
+            ),
           ),
         ),
       );
@@ -9078,6 +9410,46 @@ window.__ModuleLoader__.load({
           sharedTimers.current = [];
         };
       }, [loadShellAuto, loadShellItems, loadShellLoop]);
+      // 闭环待开请求：面板打开时每 2 秒取一次 /loop/pending，按顺序把 opening 态落成「新会话 + 预设 + 预填」。
+      // 单独一条定时器（不和 12s 的共享轮询混），因为卡片点了「去完成」后要尽快开会话。
+      var pendingAlive = useRef(true);
+      var pendingTimer = useRef(null);
+      var flash = function (message) {
+        if (!pendingAlive.current || !message) return;
+        setToast(message);
+        setTimeout(function () {
+          if (pendingAlive.current) setToast('');
+        }, 3800);
+      };
+      var loadPending = useCallback(function () {
+        return api('/loop/pending')
+          .then(function (payload) {
+            if (!pendingAlive.current || !payload || payload.ok === false) return;
+            var list = Array.isArray(payload.pending) ? payload.pending : [];
+            if (!list.length) return;
+            return consumePending(list, function (result) {
+              if (!pendingAlive.current) return;
+              if (result && result.error) {
+                flash('闭环开会话失败：' + result.error);
+                return;
+              }
+              if (result && result.warning) flash(result.warning);
+              // 会话已切过去（openSession 会关掉面板），这里只需把共享快照对齐
+              loadShellLoop();
+            });
+          })
+          .catch(function () {});
+      }, [loadShellLoop]);
+      useEffect(function () {
+        pendingAlive.current = true;
+        loadPending();
+        pendingTimer.current = setInterval(loadPending, PENDING_POLL_MS);
+        return function () {
+          pendingAlive.current = false;
+          if (pendingTimer.current) clearInterval(pendingTimer.current);
+          pendingTimer.current = null;
+        };
+      }, [loadPending]);
       var [focusOpenState, setFocusOpenState] = useState(function () {
         try {
           return localStorage.getItem('aiw.focus.open') !== '0';
@@ -10100,8 +10472,26 @@ window.__ModuleLoader__.load({
     }
 
     exports.apply = apply;
-    exports.inject = ['slots', 'sessions', 'uiConversation', 'workspaces', 'uiWorkspace', 'layout'];
-    exports.__internal = { buildTurns: buildTurns, describeAction: describeAction, summarize: summarize, FeishuView: FeishuView, TodosView: TodosView, ItemsView: ItemsView, Pager: Pager };
+    // conversation：闭环预填要用 conversation.input.for(binding.ctx).setDraft/focus（dsh-client-ui-conversation 提供）；
+    // 挂预设走 remote.agentPresets.select，但那是 Remote namespace（remote.<ns> 服务），用 ctx.get 按名取、
+    // 拿不到就跳过预设，不把整个插件卡在 inject 上。
+    exports.inject = ['slots', 'sessions', 'uiConversation', 'conversation', 'workspaces', 'uiWorkspace', 'layout'];
+    exports.__internal = {
+      buildTurns: buildTurns,
+      describeAction: describeAction,
+      summarize: summarize,
+      FeishuView: FeishuView,
+      TodosView: TodosView,
+      ItemsView: ItemsView,
+      Pager: Pager,
+      // 闭环：待开请求消费 + 状态胶囊（vm 桩测试直接调，别为了测试再造入口）
+      consumePending: consumePending,
+      openPendingItem: openPendingItem,
+      pendingRecords: pendingRecords,
+      loopMeta: loopMeta,
+      TodoLine: TodoLine,
+      ModuleAdmin: ModuleAdmin,
+    };
     return module.exports;
   },
 });
