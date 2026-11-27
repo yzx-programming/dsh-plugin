@@ -1809,6 +1809,35 @@ window.__ModuleLoader__.load({
           return action && action.module === id;
         }).length;
       };
+      // 权威计数：宿主 buildModuleStats 已按统一口径算好，客户端不再自己按列表分组；
+      // 老宿主没返回 moduleStats 时才回落到上面的本地算法
+      var moduleStats = data.moduleStats && typeof data.moduleStats === 'object' ? data.moduleStats : null;
+      var statOf = function (id) {
+        var row = moduleStats ? moduleStats[id] : null;
+        return row && typeof row === 'object' ? row : null;
+      };
+      var statValue = function (id, key) {
+        var row = statOf(id);
+        return row && typeof row[key] === 'number' ? row[key] : null;
+      };
+      var openTodosFor = function (id) {
+        var value = statValue(id, 'open');
+        return value === null ? openTodosOfModule(id) : value;
+      };
+      var itemsFor = function (id) {
+        var value = statValue(id, 'items');
+        return value === null ? itemsOfModule(id) : value;
+      };
+      var loopFor = function (id) {
+        var value = statValue(id, 'loop');
+        return value === null ? loopOfModule(id) : value;
+      };
+      var unreadFor = function (id) {
+        var value = statValue(id, 'unread');
+        return value === null ? Number(moduleCounts[id] || 0) : value;
+      };
+      var allOpenTodos = statValue('all', 'open');
+      if (allOpenTodos === null) allOpenTodos = openTodos.length;
 
       var importantAll = items.filter(function (row) {
         return row && row.important;
@@ -1889,7 +1918,7 @@ window.__ModuleLoader__.load({
         'div',
         { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(132px, 100%), 1fr))', gap: 10 } },
         h(StatTile, { label: '未读消息', value: feishu.unread || 0, tone: feishu.unread ? DC.accent : DC.text }),
-        h(StatTile, { label: '未完成待办', value: openTodos.length }),
+        h(StatTile, { label: '未完成待办', value: allOpenTodos }),
         h(StatTile, { label: '今日到期', value: dueToday.length, tone: dueToday.length ? '#d99a2b' : DC.text }),
         h(StatTile, { label: 'P0 待办', value: p0Todos.length, tone: p0Todos.length ? DC.error : DC.text }),
         h(StatTile, { label: '事项总数', value: items.length }),
@@ -1917,10 +1946,10 @@ window.__ModuleLoader__.load({
                 return h(ModuleTile, {
                   key: m.id,
                   module: m,
-                  unread: Number(moduleCounts[m.id] || 0),
-                  todos: openTodosOfModule(m.id),
-                  items: itemsOfModule(m.id),
-                  loop: loopOfModule(m.id),
+                  unread: unreadFor(m.id),
+                  todos: openTodosFor(m.id),
+                  items: itemsFor(m.id),
+                  loop: loopFor(m.id),
                   onClick: function () {
                     if (props.goModule) props.goModule(m.id);
                   },
@@ -2359,6 +2388,38 @@ window.__ModuleLoader__.load({
           },
         },
         props.children || props.text,
+      );
+    }
+
+    /**
+     * 就地反馈行：保存中（灰）/ 成功（绿 ✓）/ 失败（红）。
+     * 弹窗里的操作别只发全局 toast——toast 通常渲染在遮罩背后看不见。
+     */
+    function InlineFeedback(props) {
+      var status = props && props.status;
+      if (!status || !status.text) return null;
+      var kind = status.kind === 'ok' ? 'ok' : status.kind === 'err' ? 'err' : 'saving';
+      var color = kind === 'err' ? DC.error : kind === 'ok' ? DC.ok : DC.dim;
+      return h(
+        'div',
+        {
+          role: 'status',
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 5,
+            fontSize: 11.5,
+            lineHeight: 1.6,
+            padding: '5px 8px',
+            borderRadius: 7,
+            minWidth: 0,
+            color: color,
+            background: kind === 'saving' ? DC.soft : 'color-mix(in srgb, ' + color + ' 12%, transparent)',
+            border: '1px solid ' + (kind === 'saving' ? DC.soft : 'color-mix(in srgb, ' + color + ' 22%, transparent)'),
+          },
+        },
+        kind === 'ok' ? '✓ ' : null,
+        h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } }, status.text),
       );
     }
 
@@ -7623,6 +7684,9 @@ window.__ModuleLoader__.load({
       var [saving, setSaving] = useState(false);
       var [armDelete, setArmDelete] = useState(false);
       var [refreshing, setRefreshing] = useState(false);
+      // 保存 / 删除就地反馈：全局 toast 在遮罩背后看不见
+      var [saveStatus, setSaveStatus] = useState(null);
+      var [deleteStatus, setDeleteStatus] = useState(null);
       var alive = useRef(true);
 
       var loadMeta = function () {
@@ -7696,10 +7760,12 @@ window.__ModuleLoader__.load({
         if (saving) return;
         var name = String(form.name || '').trim();
         if (!name) {
+          setSaveStatus({ kind: 'err', text: '给模块起个名字' });
           notify('给模块起个名字');
           return;
         }
         setSaving(true);
+        setSaveStatus({ kind: 'saving', text: '正在保存…' });
         var payload = {
           id: form.id,
           name: name,
@@ -7723,15 +7789,19 @@ window.__ModuleLoader__.load({
           .then(function (result) {
             setSaving(false);
             if (!result || result.ok === false) {
+              setSaveStatus({ kind: 'err', text: (result && result.error) || '保存失败' });
               notify((result && result.error) || '保存失败');
               return;
             }
+            setSaveStatus({ kind: 'ok', text: '已保存，即时生效' });
             notify('已保存，即时生效');
             if (props.reload) props.reload();
           })
           .catch(function (error) {
             setSaving(false);
-            notify(String(error && error.message ? error.message : error));
+            var message = String(error && error.message ? error.message : error);
+            setSaveStatus({ kind: 'err', text: message });
+            notify(message);
           });
       };
 
@@ -7740,17 +7810,22 @@ window.__ModuleLoader__.load({
           setArmDelete(true);
           return;
         }
+        setDeleteStatus({ kind: 'saving', text: '正在删除…' });
         api('/modules/delete', { id: form.id })
           .then(function (result) {
             if (!result || result.ok === false) {
+              setDeleteStatus({ kind: 'err', text: (result && result.error) || '删除失败' });
               notify((result && result.error) || '删除失败');
               return;
             }
+            setDeleteStatus({ kind: 'ok', text: '模块已删除' });
             notify('模块已删除');
             if (props.reload) props.reload();
           })
           .catch(function (error) {
-            notify(String(error && error.message ? error.message : error));
+            var message = String(error && error.message ? error.message : error);
+            setDeleteStatus({ kind: 'err', text: message });
+            notify(message);
           });
       };
 
@@ -7827,6 +7902,7 @@ window.__ModuleLoader__.load({
             h(GhostButton, { onClick: save, active: true, disabled: saving, title: '保存后立即生效，不用重启' }, saving ? '保存中…' : '保存'),
           ),
         },
+        saveStatus ? h(InlineFeedback, { status: saveStatus }) : null,
         fieldRow('名称', h(TextInput, { value: form.name, placeholder: '模块名，显示在导航里', onChange: function (v) { setField('name', v); } })),
         fieldRow(
           '匹配关键词',
@@ -7916,6 +7992,7 @@ window.__ModuleLoader__.load({
             armDelete ? '再点一次确认删除' : '删除模块',
           ),
         ),
+        deleteStatus ? h(InlineFeedback, { status: deleteStatus }) : null,
         advanced
           ? h(
               'div',
@@ -7939,6 +8016,9 @@ window.__ModuleLoader__.load({
       var [refreshing, setRefreshing] = useState(false);
       // 通知群保存的弹窗内联反馈（toast 在遮罩背后看不见，必须就地显示）
       var [notifyStatus, setNotifyStatus] = useState(null);
+      // 新增模块 / 模块开关的内联反馈，同样不能只依赖遮罩背后的 toast
+      var [createStatus, setCreateStatus] = useState(null);
+      var [moduleStatus, setModuleStatus] = useState(null);
       var alive = useRef(true);
       var notify = function (message) {
         if (props.notify) props.notify(message);
@@ -7986,16 +8066,27 @@ window.__ModuleLoader__.load({
       });
       var notifyKnown = !!notifyRow;
 
+      // 模块保存（启用开关等）：就地给反馈，成功/失败都能在弹窗里看见
       var saveModule = function (module) {
-        return api('/modules/save', { module: module }).then(function (result) {
-          if (!result || result.ok === false) {
-            notify((result && result.error) || '保存失败');
+        setModuleStatus({ kind: 'saving', text: '正在保存 ' + (module && (module.name || module.id) || '模块') + '…' });
+        return api('/modules/save', { module: module })
+          .then(function (result) {
+            if (!result || result.ok === false) {
+              setModuleStatus({ kind: 'err', text: (result && result.error) || '保存失败' });
+              notify((result && result.error) || '保存失败');
+              return false;
+            }
+            setModuleStatus({ kind: 'ok', text: '已保存：' + (module && (module.name || module.id) || '模块') });
+            load();
+            if (props.reload) props.reload();
+            return true;
+          })
+          .catch(function (error) {
+            var message = String(error && error.message ? error.message : error);
+            setModuleStatus({ kind: 'err', text: message });
+            notify(message);
             return false;
-          }
-          load();
-          if (props.reload) props.reload();
-          return true;
-        });
+          });
       };
 
       var createModule = function () {
@@ -8003,17 +8094,21 @@ window.__ModuleLoader__.load({
         var id = newId.trim().toLowerCase();
         var name = newName.trim();
         if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(id)) {
+          setCreateStatus({ kind: 'err', text: '模块 id 只能用小写字母、数字、下划线、连字符' });
           notify('模块 id 只能用小写字母、数字、下划线、连字符');
           return;
         }
         if (!name) {
+          setCreateStatus({ kind: 'err', text: '给模块起个名字' });
           notify('给模块起个名字');
           return;
         }
         setBusy(true);
+        setCreateStatus({ kind: 'saving', text: '正在创建…' });
         saveModule({ id: id, name: name }).then(function (ok) {
           setBusy(false);
           if (!ok) return;
+          setCreateStatus({ kind: 'ok', text: '模块已创建：' + name });
           notify('模块已创建');
           setNewId('');
           setNewName('');
@@ -8101,14 +8196,28 @@ window.__ModuleLoader__.load({
           h(TextInput, { value: notifyQuery, placeholder: '搜群名 / chat_id', onChange: setNotifyQuery, style: { flex: 1, minWidth: 0 } }),
           h(GhostButton, { onClick: refreshGroups, disabled: refreshing, title: '让宿主立刻采一轮飞书，新拉进机器人的群就会出现' }, refreshing ? '刷新中…' : '刷新群列表'),
         ),
-        !notifyKnown && notifyChat
+        // 常驻回显：只要设了通知群就显示一行，与它是否在（能滚动的）群列表里无关
+        notifyChat
           ? h(
               'div',
-              { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: DC.dimmer, minWidth: 0, flexWrap: 'wrap' } },
+              {
+                style: {
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 11,
+                  color: DC.dimmer,
+                  minWidth: 0,
+                  flexWrap: 'wrap',
+                  padding: '4px 7px',
+                  borderRadius: 7,
+                  background: DC.accentSoft,
+                },
+              },
               h(
                 'span',
                 { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-                '当前通知群：' + notifyChat + '（未在列表）',
+                '当前通知群：' + (notifyKnown ? notifyRow.name || notifyRow.chatId : notifyChat),
               ),
               h(GhostButton, { onClick: function () { selectNotifyChat(''); }, title: '清掉通知群设置' }, '清除'),
             )
@@ -8177,22 +8286,7 @@ window.__ModuleLoader__.load({
           }),
           h(GhostButton, { onClick: setManualNotifyChat }, '设为通知群'),
         ),
-        notifyStatus
-          ? h(
-              'div',
-              {
-                style: {
-                  fontSize: 11.5,
-                  lineHeight: 1.6,
-                  padding: '5px 8px',
-                  borderRadius: 7,
-                  color: notifyStatus.kind === 'err' ? DC.error : notifyStatus.kind === 'ok' ? DC.ok : DC.dim,
-                  background: notifyStatus.kind === 'err' ? 'color-mix(in srgb, ' + DC.error + ' 12%, transparent)' : notifyStatus.kind === 'ok' ? 'color-mix(in srgb, ' + DC.ok + ' 12%, transparent)' : DC.soft,
-                },
-              },
-              notifyStatus.kind === 'ok' ? '✓ ' + notifyStatus.text : notifyStatus.text,
-            )
-          : null,
+        notifyStatus ? h(InlineFeedback, { status: notifyStatus }) : null,
       );
 
       return h(
@@ -8228,6 +8322,7 @@ window.__ModuleLoader__.load({
                 );
               })
             : h(DarkEmptyState, { title: '还没有业务模块', hint: '下面填个 id 和名称就能建一个' }),
+          moduleStatus ? h(InlineFeedback, { status: moduleStatus }) : null,
         ),
         h(
           Card,
@@ -8239,6 +8334,7 @@ window.__ModuleLoader__.load({
             h(TextInput, { value: newName, placeholder: '显示名称', onChange: setNewName, style: { width: 170 } }),
             h(GhostButton, { onClick: createModule, active: true, disabled: busy }, busy ? '创建中…' : '创建并配置'),
           ),
+          createStatus ? h(InlineFeedback, { status: createStatus }) : null,
         ),
         h(
           Card,
@@ -8546,6 +8642,20 @@ window.__ModuleLoader__.load({
       var totalOpenTodos = todoRows.filter(function (row) {
         return row && !row.done && row.status !== 'done' && row.status !== 'cancelled';
       }).length;
+      // 权威计数优先：/state 的 moduleStats（宿主 buildModuleStats）是唯一口径，
+      // 老宿主没返回时才回落到上面的本地计算
+      var moduleStats = S.moduleStats && typeof S.moduleStats === 'object' ? S.moduleStats : null;
+      var statOpenOf = function (id) {
+        var row = moduleStats ? moduleStats[id] : null;
+        if (!row || typeof row.open !== 'number') return null;
+        return row.open;
+      };
+      var openBadgeOf = function (id) {
+        var value = statOpenOf(id);
+        return value === null ? openTodosOfModule(id) : value;
+      };
+      var allOpenBadge = statOpenOf('all');
+      if (allOpenBadge === null) allOpenBadge = totalOpenTodos;
       var todoRowById = function (id) {
         var row = null;
         todoRows.forEach(function (r) {
@@ -8575,7 +8685,8 @@ window.__ModuleLoader__.load({
         return moduleWithMost(function (m) { return moduleCounts[m.id] || 0; }) || enabledModules[0] || null;
       };
       var fallbackModuleForTodo = function () {
-        return moduleWithMost(function (m) { return openTodosOfModule(m.id); }) || enabledModules[0] || null;
+        // 和侧栏角标同口径，别按另一套算法挑目标模块
+        return moduleWithMost(function (m) { return openBadgeOf(m.id); }) || enabledModules[0] || null;
       };
 
       // 统一导航入口：sel = 第一列选中（业务线/工具），sub = 模块子菜单
@@ -8773,7 +8884,7 @@ window.__ModuleLoader__.load({
                 active: sel.kind === 'line' && sel.id === 'all',
                 label: '全部',
                 leading: h(IconGrid, { size: 14, color: sel.kind === 'line' && sel.id === 'all' ? DC.accent : DC.dimmer }),
-                badge: badgeNode(totalOpenTodos, DC.accent),
+                badge: badgeNode(allOpenBadge, DC.accent),
                 onClick: function () {
                   navigate({ kind: 'line', id: 'all' });
                 },
@@ -8808,7 +8919,7 @@ window.__ModuleLoader__.load({
                     },
                     initialOf(m.name || m.id),
                   ),
-                  badge: badgeNode(openTodosOfModule(m.id), DC.accent),
+                  badge: badgeNode(openBadgeOf(m.id), DC.accent),
                   onClick: function () {
                     navigate({ kind: 'line', id: m.id });
                   },
@@ -8886,7 +8997,7 @@ window.__ModuleLoader__.load({
             ),
             SUB_ITEMS.map(function (item) {
               var active = sub === item.key;
-              var badge = item.key === 'todos' ? badgeNode(openTodosOfModule(activeModule.id), DC.accent) : null;
+              var badge = item.key === 'todos' ? badgeNode(openBadgeOf(activeModule.id), DC.accent) : null;
               return railRow({
                 key: 'sub:' + item.key,
                 active: active,
