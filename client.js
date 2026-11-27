@@ -955,16 +955,15 @@ window.__ModuleLoader__.load({
 
     var API_BASE = '/ai-workbench/api';
 
-    // 顶部标签：只留真用得上的四个。
-    var MODULES = [
-      { id: 'home', name: '概览' },
-      { id: 'feishu', name: '飞书消息' },
-      { id: 'sessions', name: '对话' },
-      { id: 'todos', name: '待办' },
-      { id: 'notes', name: '笔记' },
-      { id: 'vault', name: '保险箱' },
-      { id: 'search', name: '搜索' },
+    // 模块第二列的子菜单：顺序和图标固定，数据按业务模块 id 过滤
+    var SUB_ITEMS = [
+      { key: 'feishu', label: '消息', icon: IconFeishu },
+      { key: 'items', label: '事项', icon: IconGrid },
+      { key: 'todos', label: '待办', icon: IconCheck },
+      { key: 'sessions', label: 'AI 对话', icon: IconChat },
+      { key: 'settings', label: '设置', glyph: '⚙' },
     ];
+    var SUB_KEYS = ['feishu', 'items', 'todos', 'sessions', 'settings'];
 
     var CATEGORY_LIST = [
       { key: 'bug', label: '报错故障' },
@@ -7399,21 +7398,11 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /** 一个业务模块的视图：消息 / 事项 / 待办 / AI 对话 / 设置。 */
+    /** 模块内容的壳：顶部 slim header（模块名 / preset / 闭环状态），子菜单交给左侧第二列。 */
     function ModuleView(props) {
       var module = props.module || {};
-      var [sub, setSub] = useState('messages');
-      var [feishuInitLocal, setFeishuInitLocal] = useState(props.feishuInit || { nonce: 0 });
-      var [todoInitLocal, setTodoInitLocal] = useState(props.todoInit || null);
-      var navNode = props.navNode || null;
+      var sub = props.sub || 'feishu';
       var preset = module.preset || module.triagePreset || '';
-      var tabs = [
-        ['messages', '消息'],
-        ['items', '事项'],
-        ['todos', '待办'],
-        ['sessions', 'AI 对话'],
-        ['settings', '设置'],
-      ];
 
       // 模块闭环状态条：只看本模块的 action，counts 里排除终态（已发送/已忽略）
       var loopData = useLoopState(module.id || '');
@@ -7462,7 +7451,7 @@ window.__ModuleLoader__.load({
                 {
                   onClick: function () {
                     if (props.openModuleAdmin) props.openModuleAdmin();
-                    else if (props.go) props.go('feishu');
+                    else if (props.onSettings) props.onSettings();
                   },
                   style: { color: DC.error, cursor: 'pointer', textDecoration: 'underline' },
                 },
@@ -7472,116 +7461,19 @@ window.__ModuleLoader__.load({
         );
       }
 
-      // 模块内跳转不切全局标签：定位消息 / 去待办都留在模块视图里
-      var openMessageHere = function (patch) {
-        setFeishuInitLocal(Object.assign({}, patch, { nonce: Date.now() }));
-        setSub('messages');
-      };
-      var goTodoHere = function (id) {
-        setTodoInitLocal({ id: id, nonce: Date.now() });
-        setSub('todos');
-      };
-
-      var content = null;
-      if (sub === 'messages') {
-        content = h(FeishuView, {
-          notify: props.notify,
-          reload: props.reload,
-          init: feishuInitLocal,
-          go: props.go,
-          navNode: navNode,
-          todoByMessage: props.todoByMessage,
-          goTodo: goTodoHere,
-          // 今日焦点是全局视角，模块里不展示，免得点开的是别的模块的消息
-          focusRows: [],
-          focusOpen: props.focusOpen,
-          onFocusToggle: props.onFocusToggle,
-          moduleFilter: module.id,
-        });
-      } else if (sub === 'todos') {
-        content = h(TodosView, {
-          data: props.data,
-          reload: props.reload,
-          notify: props.notify,
-          onOpenMessage: function (id) {
-            openMessageHere({ messageId: id });
-          },
-          navNode: navNode,
-          init: todoInitLocal,
-          focusRows: [],
-          focusOpen: props.focusOpen,
-          onFocusToggle: props.onFocusToggle,
-          moduleFilter: module.id,
-        });
-      } else if (sub === 'items') {
-        content = h(ItemsView, {
-          key: 'items:' + (module.id || ''),
-          moduleId: module.id,
-          openMessage: openMessageHere,
-          goTodo: goTodoHere,
-        });
-      } else if (sub === 'sessions') {
-        content = h(SessionsView, {
-          sessions: props.sessions,
-          openSession: props.openSession,
-          sessionFilter: 'ai-workbench:' + module.id + ':',
-        });
-      } else if (sub === 'settings') {
-        content = h(ModuleSettings, { key: 'settings:' + (module.id || ''), module: module, reload: props.reload, notify: props.notify });
-      }
-
       return h(
         'div',
         { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } },
         h(
           'div',
-          { style: { flex: '0 0 auto', display: 'flex', flexDirection: 'column', gap: 8, padding: '4px 2px 8px' } },
+          { style: { flex: '0 0 auto', display: 'flex', flexDirection: 'column', gap: 8, padding: '2px 2px 8px' } },
           h(
             'div',
             { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
             h('span', { style: { fontSize: 15, fontWeight: 700, color: DC.text } }, module.name || module.id),
             preset ? h(Pill, { text: preset, color: DC.accent, size: 10 }) : null,
-            h('span', { style: { flex: 1 } }),
-            h(
-              GhostButton,
-              {
-                onClick: function () {
-                  if (props.go) props.go('feishu');
-                },
-                title: '回到全部飞书消息',
-              },
-              '全部视图',
-            ),
-            h(GhostButton, { onClick: function () { setSub('settings'); }, active: sub === 'settings' }, '设置'),
           ),
           loopBar,
-          h(
-            'div',
-            { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
-            tabs.map(function (item) {
-              var active = sub === item[0];
-              return h(
-                'button',
-                {
-                  key: item[0],
-                  onClick: function () {
-                    setSub(item[0]);
-                  },
-                  style: {
-                    fontSize: 12,
-                    padding: '5px 12px',
-                    borderRadius: 999,
-                    cursor: 'pointer',
-                    fontFamily: 'inherit',
-                    border: '1px solid ' + (active ? DC.accent + '66' : DC.soft),
-                    background: active ? DC.accentSoft : 'transparent',
-                    color: active ? DC.accent : DC.dim,
-                  },
-                },
-                item[1],
-              );
-            }),
-          ),
         ),
         h(
           'div',
@@ -7591,11 +7483,11 @@ window.__ModuleLoader__.load({
               minHeight: 0,
               display: 'flex',
               flexDirection: 'column',
-              overflowY: sub === 'messages' || sub === 'todos' ? 'hidden' : 'auto',
-              paddingBottom: sub === 'messages' || sub === 'todos' ? 0 : 12,
+              overflowY: sub === 'feishu' || sub === 'todos' ? 'hidden' : 'auto',
+              paddingBottom: sub === 'feishu' || sub === 'todos' ? 0 : 12,
             },
           },
-          content,
+          props.children,
         ),
       );
     }
@@ -8130,6 +8022,7 @@ window.__ModuleLoader__.load({
       return Boundary;
     })();
 
+    /** 工作台：第一列业务线/工具，第二列模块子菜单（条件），第三列内容。 */
     function WorkbenchHome(props) {
       var [focusSearch, setFocusSearch] = useState(false);
       var searchRef = useRef(null);
@@ -8147,7 +8040,37 @@ window.__ModuleLoader__.load({
           window.removeEventListener('keydown', onKey, true);
         };
       }, []);
-      var [tab, setTab] = useState('feishu');
+      // 双列导航：sel = 第一列选中（业务线 'all'/模块 id，或工具 search/notes/vault），sub = 模块子菜单
+      var [sel, setSel] = useState(function () {
+        try {
+          var saved = JSON.parse(localStorage.getItem('aiw.nav.v3') || 'null');
+          var savedSel = saved && saved.sel;
+          if (savedSel && (savedSel.kind === 'line' || savedSel.kind === 'util') && typeof savedSel.id === 'string' && savedSel.id) {
+            return { kind: savedSel.kind, id: savedSel.id };
+          }
+        } catch (err) {}
+        return { kind: 'line', id: 'all' };
+      });
+      var [sub, setSub] = useState(function () {
+        try {
+          var saved = JSON.parse(localStorage.getItem('aiw.nav.v3') || 'null');
+          if (saved && SUB_KEYS.indexOf(saved.sub) >= 0) return saved.sub;
+        } catch (err) {}
+        return 'feishu';
+      });
+      var [lineOpen, setLineOpen] = useState(function () {
+        try {
+          var saved = JSON.parse(localStorage.getItem('aiw.nav.v3') || 'null');
+          return !(saved && saved.lineOpen === false);
+        } catch (err) {
+          return true;
+        }
+      });
+      useEffect(function () {
+        try {
+          localStorage.setItem('aiw.nav.v3', JSON.stringify({ sel: sel, sub: sub, lineOpen: lineOpen }));
+        } catch (err) {}
+      }, [sel, sub, lineOpen]);
       var [adminOpen, setAdminOpen] = useState(false);
       var [toast, setToast] = useState('');
       var [search, setSearch] = useState('');
@@ -8230,7 +8153,7 @@ window.__ModuleLoader__.load({
       var [pendingNote, setPendingNote] = useState(null);
 
       var openNote = function (name) {
-        setTab('notes');
+        setSel({ kind: 'util', id: 'notes' });
         setSearch('');
         setPendingNote(name);
       };
@@ -8280,9 +8203,6 @@ window.__ModuleLoader__.load({
           return (a.order || 0) - (b.order || 0);
         });
       var todoRows = S.todos || [];
-      var openTodoCount = todoRows.filter(function (row) {
-        return !row.done && row.status !== 'done' && row.status !== 'cancelled';
-      }).length;
       var todoByMessage = {};
       todoRows.forEach(function (row) {
         if (row.source && row.source.messageId) todoByMessage[row.source.messageId] = row.id;
@@ -8291,166 +8211,309 @@ window.__ModuleLoader__.load({
         });
       });
 
-      // 先声明再拼 body：各视图（含模块视图）都要拿到这两个跳转函数
+      // 业务线 / 模块 / 待办的查找小工具
+      var moduleById = function (id) {
+        var found = null;
+        enabledModules.forEach(function (m) {
+          if (m.id === id) found = m;
+        });
+        return found;
+      };
+      var todoBizMatches = function (row, moduleId) {
+        var key = String((row && row.biz) || '');
+        if (moduleId === 'general') return !key || key === 'general';
+        return key === moduleId;
+      };
+      var openTodosOfModule = function (moduleId) {
+        return todoRows.filter(function (row) {
+          if (!row || row.done || row.status === 'done' || row.status === 'cancelled') return false;
+          return todoBizMatches(row, moduleId);
+        }).length;
+      };
+      var todoRowById = function (id) {
+        var row = null;
+        todoRows.forEach(function (r) {
+          if (r && r.id === id) row = r;
+        });
+        return row;
+      };
+
+      var lineId = sel.kind === 'line' ? sel.id : '';
+      var activeModule = lineId && lineId !== 'all' ? moduleById(lineId) : null;
+      var isModuleLine = !!activeModule;
+
+      // 在「全部」/工具里发起跳转、又不知道属于哪个模块时，挑最忙的那个模块兜底
+      var moduleWithMost = function (countOf) {
+        var best = null;
+        var bestN = -1;
+        enabledModules.forEach(function (m) {
+          var n = Number(countOf(m)) || 0;
+          if (n > bestN) {
+            bestN = n;
+            best = m;
+          }
+        });
+        return best;
+      };
+      var fallbackModuleForFeishu = function () {
+        return moduleWithMost(function (m) { return moduleCounts[m.id] || 0; }) || enabledModules[0] || null;
+      };
+      var fallbackModuleForTodo = function () {
+        return moduleWithMost(function (m) { return openTodosOfModule(m.id); }) || enabledModules[0] || null;
+      };
+
+      // 统一导航入口：sel = 第一列选中（业务线/工具），sub = 模块子菜单
+      // keepInit：goFeishu / goTodo 自己刚写好定位参数，别被换线时的清空盖掉
+      var navigate = function (targetSel, targetSub, opts) {
+        if (!targetSel) return;
+        var changed = !sel || targetSel.kind !== sel.kind || targetSel.id !== sel.id;
+        setSel(targetSel);
+        if (targetSub) setSub(SUB_KEYS.indexOf(targetSub) >= 0 ? targetSub : 'feishu');
+        else if (changed && targetSel.kind === 'line') setSub('feishu');
+        // 换业务线时清掉上一条线的定位参数，避免新模块里跳到别的模块的消息/待办
+        if (changed && !(opts && opts.keepInit)) {
+          setTodoInit(null);
+          setFeishuInit({ nonce: Date.now() });
+        }
+      };
+
+      var openModuleAdmin = function () {
+        setAdminOpen(true);
+      };
+
       var goTodo = function (id) {
-        setTodoInit({ id: id, nonce: Date.now() });
-        setTab('todos');
+        if (id) setTodoInit({ id: id, nonce: Date.now() });
+        var target = activeModule;
+        if (id) {
+          var row = todoRowById(id);
+          var byBiz = row && row.biz ? moduleById(String(row.biz)) : null;
+          if (byBiz) target = byBiz;
+        }
+        if (!target) target = fallbackModuleForTodo();
+        if (!target) {
+          notify('先在「模块管理」里建一个业务模块');
+          return;
+        }
+        navigate({ kind: 'line', id: target.id }, 'todos', { keepInit: true });
       };
 
       var goFeishu = function (patch) {
-        setFeishuInit(Object.assign({}, patch, { nonce: Date.now() }));
-        setTab('feishu');
+        if (patch) setFeishuInit(Object.assign({}, patch, { nonce: Date.now() }));
+        var target = activeModule;
+        if (!target && patch && patch.messageId) {
+          var todoId = todoByMessage[patch.messageId];
+          var row = todoId ? todoRowById(todoId) : null;
+          if (row && row.biz) target = moduleById(String(row.biz));
+        }
+        if (!target) target = fallbackModuleForFeishu();
+        if (!target) {
+          notify('先在「模块管理」里建一个业务模块');
+          return;
+        }
+        navigate({ kind: 'line', id: target.id }, 'feishu', { keepInit: true });
       };
 
-      var NAV_ICONS = { home: IconGrid, feishu: IconFeishu, sessions: IconChat, todos: IconCheck, notes: IconNote, vault: IconLock, search: IconSearch };
-      var NAV_ORDER = ['feishu', 'todos', 'home', 'sessions', 'notes', 'vault', 'search'];
-      var makeNavRows = function (compact) {
-        return NAV_ORDER.map(function (id) {
-        var item = null;
-        MODULES.forEach(function (row) {
-          if (row.id === id) item = row;
-        });
-        if (!item) return null;
-        var Icon = NAV_ICONS[id] || IconGrid;
-        var active = tab === id;
-        var badge = id === 'feishu' ? fsum.unread || 0 : id === 'todos' ? openTodoCount : 0;
-        var badgeColor = id === 'todos' ? DC.accent : DC.error;
+      // 兼容各视图旧的 props.go('feishu'|'todos'|'home'|'search'|'notes'|'vault'|'mod:xx') 调用
+      var goById = function (id) {
+        var key = String(id || '');
+        if (key === 'home') return navigate({ kind: 'line', id: 'all' });
+        if (key === 'search' || key === 'notes' || key === 'vault') return navigate({ kind: 'util', id: key });
+        if (key === 'feishu') return goFeishu();
+        if (key === 'todos') return goTodo();
+        if (key === 'sessions') {
+          var target = activeModule || enabledModules[0] || null;
+          if (!target) {
+            notify('先在「模块管理」里建一个业务模块');
+            return;
+          }
+          return navigate({ kind: 'line', id: target.id }, 'sessions');
+        }
+        if (key.indexOf('mod:') === 0) return navigate({ kind: 'line', id: key.slice(4) }, 'feishu');
+      };
+
+      var badgeNode = function (count, color) {
+        if (!count) return null;
+        return h(
+          'span',
+          {
+            style: {
+              fontSize: 10.5,
+              lineHeight: '16px',
+              minWidth: 16,
+              padding: '0 5px',
+              borderRadius: 999,
+              background: color || DC.error,
+              color: '#fff',
+              textAlign: 'center',
+              boxSizing: 'border-box',
+              flex: '0 0 auto',
+            },
+          },
+          count > 99 ? '99+' : String(count),
+        );
+      };
+
+      var railRow = function (opts) {
+        var active = !!opts.active;
         return h(
           'button',
           {
-            key: id,
-            onClick: function () {
-              setTab(id);
-            },
+            key: opts.key,
+            onClick: opts.onClick,
+            title: opts.title || '',
             style: {
               display: 'flex',
               alignItems: 'center',
-              gap: compact ? 9 : 11,
+              gap: 8,
               width: '100%',
-              padding: compact ? '7px 10px' : '10px 12px',
-              borderRadius: 10,
+              padding: '7px 9px',
+              borderRadius: 9,
               cursor: 'pointer',
               border: '1px solid ' + (active ? DC.accent + '44' : 'transparent'),
               background: active ? DC.accentSoft : 'transparent',
               color: active ? DC.accent : DC.dim,
-              fontSize: compact ? 13 : 13.2,
+              fontSize: 12.8,
               fontWeight: active ? 640 : 500,
+              fontFamily: 'inherit',
               textAlign: 'left',
             },
           },
-          h(Icon, { size: compact ? 15 : 16, color: active ? DC.accent : DC.dimmer }),
-          h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.name),
-          badge
-            ? h(
-                'span',
-                {
-                  style: {
-                    fontSize: 10.5,
-                    lineHeight: '16px',
-                    minWidth: 16,
-                    padding: '0 5px',
-                    borderRadius: 999,
-                    background: badgeColor,
-                    color: '#fff',
-                    textAlign: 'center',
-                    boxSizing: 'border-box',
-                  },
-                },
-                badge > 99 ? '99+' : String(badge),
-              )
-            : null,
+          opts.leading || null,
+          h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, opts.label),
+          opts.badge || null,
         );
-        });
       };
 
-      // 业务模块分组：注册表里启用的模块各占一行，角标用宿主按模块统计的未读数
-      var makeModuleNavRows = function (compact) {
-        if (!enabledModules.length) return [];
-        var head = h(
-          'div',
-          {
-            key: 'nav:modules-head',
-            style: { display: 'flex', alignItems: 'center', gap: 6, padding: compact ? '8px 10px 2px' : '12px 12px 4px', fontSize: 10.5, letterSpacing: 0.6, color: DC.dimmer },
+      var utilDefs = [
+        { id: 'search', label: '搜索', icon: IconSearch },
+        { id: 'notes', label: '笔记', icon: IconNote },
+        { id: 'vault', label: '保险箱', icon: IconLock },
+      ];
+
+      // 第一列：业务线分组（全部 + 启用模块）+ 工具项 + 模块管理
+      var firstRail = h(
+        'div',
+        {
+          style: {
+            width: 180,
+            flex: '0 0 auto',
+            borderRight: '1px solid ' + DC.soft,
+            background: DC.card,
+            padding: '12px 10px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+            minHeight: 0,
+            boxSizing: 'border-box',
           },
-          h('span', { style: { flex: 1, textAlign: 'left' } }, '业务模块'),
-        );
-        var rows = enabledModules.map(function (m) {
-          var id = 'mod:' + m.id;
-          var active = tab === id;
-          var badge = moduleCounts[m.id] || 0;
-          return h(
+        },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '0 4px 10px' } },
+          h(
+            'span',
+            { style: { width: 26, height: 26, borderRadius: 8, background: DC.accentSoft, color: DC.accent, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: '0 0 auto' } },
+            h(IconGrid, { size: 14, color: DC.accent }),
+          ),
+          h(
+            'div',
+            { style: { flex: 1, minWidth: 0 } },
+            h('div', { style: { fontSize: 13, fontWeight: 700, color: DC.text } }, '工作台'),
+            h('div', { style: { fontSize: 10, color: DC.dimmer, marginTop: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, fsum.enabled ? '飞书采集中' : '飞书采集未开启'),
+          ),
+        ),
+        h(
+          'div',
+          { style: { flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2, padding: '0 2px' } },
+          h(
             'button',
             {
-              key: id,
-              title: m.name + (m.match && m.match.length ? ' · 关键词 ' + m.match.join('、') : ''),
+              key: 'group:line',
               onClick: function () {
-                setTab(id);
+                setLineOpen(!lineOpen);
               },
+              title: lineOpen ? '收起业务线' : '展开业务线',
               style: {
                 display: 'flex',
                 alignItems: 'center',
-                gap: compact ? 9 : 11,
+                gap: 6,
                 width: '100%',
-                padding: compact ? '7px 10px' : '10px 12px',
-                borderRadius: 10,
+                padding: '6px 6px 4px',
+                border: 'none',
+                background: 'transparent',
                 cursor: 'pointer',
-                border: '1px solid ' + (active ? DC.accent + '44' : 'transparent'),
-                background: active ? DC.accentSoft : 'transparent',
-                color: active ? DC.accent : DC.dim,
-                fontSize: compact ? 13 : 13.2,
-                fontWeight: active ? 640 : 500,
-                textAlign: 'left',
+                fontFamily: 'inherit',
+                color: DC.dimmer,
+                fontSize: 10.5,
+                letterSpacing: 0.6,
               },
             },
-            h(
-              'span',
-              {
-                style: {
-                  width: compact ? 15 : 16,
-                  height: compact ? 15 : 16,
-                  flex: '0 0 auto',
-                  borderRadius: 5,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontSize: compact ? 9 : 9.5,
-                  fontWeight: 700,
-                  lineHeight: 1,
-                  color: active ? DC.accent : DC.dimmer,
-                  background: active ? DC.accentSoft : DC.soft,
-                  border: '1px solid ' + (active ? DC.accent + '44' : DC.soft),
+            h(IconChevron, { size: 11, open: lineOpen, color: DC.dimmer }),
+            h('span', { style: { flex: 1, textAlign: 'left' } }, '业务线'),
+          ),
+          lineOpen
+            ? railRow({
+                key: 'line:all',
+                active: sel.kind === 'line' && sel.id === 'all',
+                label: '全部',
+                leading: h(IconGrid, { size: 14, color: sel.kind === 'line' && sel.id === 'all' ? DC.accent : DC.dimmer }),
+                badge: badgeNode(fsum.unread || 0, DC.error),
+                onClick: function () {
+                  navigate({ kind: 'line', id: 'all' });
                 },
-              },
-              initialOf(m.name || m.id),
-            ),
-            h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, m.name || m.id),
-            badge
-              ? h(
-                  'span',
-                  {
-                    style: {
-                      fontSize: 10.5,
-                      lineHeight: '16px',
-                      minWidth: 16,
-                      padding: '0 5px',
-                      borderRadius: 999,
-                      background: DC.error,
-                      color: '#fff',
-                      textAlign: 'center',
-                      boxSizing: 'border-box',
+              })
+            : null,
+          lineOpen
+            ? enabledModules.map(function (m) {
+                var active = sel.kind === 'line' && sel.id === m.id;
+                return railRow({
+                  key: 'line:' + m.id,
+                  active: active,
+                  title: m.name + (m.match && m.match.length ? ' · 关键词 ' + m.match.join('、') : ''),
+                  label: m.name || m.id,
+                  leading: h(
+                    'span',
+                    {
+                      style: {
+                        width: 16,
+                        height: 16,
+                        flex: '0 0 auto',
+                        borderRadius: 5,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: 9.5,
+                        fontWeight: 700,
+                        lineHeight: 1,
+                        color: active ? DC.accent : DC.dimmer,
+                        background: active ? DC.accentSoft : DC.soft,
+                        border: '1px solid ' + (active ? DC.accent + '44' : DC.soft),
+                      },
                     },
+                    initialOf(m.name || m.id),
+                  ),
+                  badge: badgeNode(moduleCounts[m.id] || 0, DC.error),
+                  onClick: function () {
+                    navigate({ kind: 'line', id: m.id });
                   },
-                  badge > 99 ? '99+' : String(badge),
-                )
-              : null,
-          );
-        });
-        return [head].concat(rows);
-      };
-
-      // 导航底部：模块管理入口（全局模块注册表：新增/编辑/通知群）
-      var moduleAdminRow = function (compact) {
-        return h(
+                });
+              })
+            : null,
+          h('div', { style: { height: 1, background: DC.soft, margin: '6px 4px' } }),
+          utilDefs.map(function (item) {
+            var active = sel.kind === 'util' && sel.id === item.id;
+            return railRow({
+              key: 'util:' + item.id,
+              active: active,
+              label: item.label,
+              leading: h(item.icon, { size: 14, color: active ? DC.accent : DC.dimmer }),
+              onClick: function () {
+                navigate({ kind: 'util', id: item.id });
+              },
+            });
+          }),
+        ),
+        h(
           'button',
           {
             key: 'nav:admin',
@@ -8461,71 +8524,71 @@ window.__ModuleLoader__.load({
             style: {
               display: 'flex',
               alignItems: 'center',
-              gap: compact ? 9 : 11,
+              gap: 8,
               width: '100%',
               marginTop: 6,
-              padding: compact ? '7px 10px' : '10px 12px',
-              borderRadius: 10,
+              padding: '7px 9px',
+              borderRadius: 9,
               cursor: 'pointer',
-              border: '1px solid transparent',
+              borderTop: '1px solid ' + DC.soft,
               background: 'transparent',
               color: DC.dimmer,
-              fontSize: compact ? 12.5 : 13,
+              fontSize: 12.4,
               fontWeight: 500,
+              fontFamily: 'inherit',
               textAlign: 'left',
+              flex: '0 0 auto',
             },
           },
-          h('span', { style: { width: compact ? 15 : 16, flex: '0 0 auto', textAlign: 'center', fontSize: 13 } }, '⚙'),
+          h('span', { style: { width: 15, flex: '0 0 auto', textAlign: 'center', fontSize: 13 } }, '⚙'),
           h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, '模块管理'),
-        );
-      };
-      var navRows = makeNavRows(false).concat(makeModuleNavRows(false)).concat([moduleAdminRow(false)]);
-
-      var mergedNav = h(
-        'div',
-        { style: { flex: '0 0 auto', padding: '10px 10px 8px', borderBottom: '1px solid ' + DC.soft } },
-        h(
-          'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '0 4px 8px' } },
-          h(
-            'span',
-            { style: { width: 26, height: 26, borderRadius: 8, background: DC.accentSoft, color: DC.accent, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: '0 0 auto' } },
-            h(IconGrid, { size: 14, color: DC.accent }),
-          ),
-          h(
-            'div',
-            { style: { flex: 1, minWidth: 0 } },
-            h('div', { style: { fontSize: 13, fontWeight: 700, color: DC.text } }, '工作台'),
-            h('div', { style: { fontSize: 10.5, color: DC.dimmer } }, fsum.enabled ? '飞书采集中' : '飞书采集未开启'),
-          ),
         ),
-        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } }, makeNavRows(true).concat(makeModuleNavRows(true)).concat([moduleAdminRow(true)])),
       );
 
-      var focusRows = (function () {
-        var F = S.feishu || {};
-        var recent = F.recent || [];
-        var fMeId = (F.me || {}).openId || '';
-        var fBotId = (F.bot || {}).openId || '';
-        var allSums = S.summaries || {};
-        var dayStart = new Date();
-        dayStart.setHours(0, 0, 0, 0);
-        var seen = {};
-        return recent
-          .filter(function (row) {
-            if (row.hist || row.status === 'done') return false;
-            if ((row.time || 0) < dayStart.getTime()) return false;
-            var u = (allSums[row.id] || {}).u || '';
-            return u === 'P0' || u === 'P1' || mentionsMe(row, fMeId, fBotId);
-          })
-          .filter(function (row) {
-            var key = row.senderId + '|' + ((allSums[row.id] || {}).s || row.text || '');
-            if (seen[key]) return false;
-            seen[key] = true;
-            return true;
-          })
-          .slice(0, 3);
-      })();
+      // 第二列：只在选中具体业务模块时出现，放该模块的子菜单
+      var subRail = isModuleLine
+        ? h(
+            'div',
+            {
+              style: {
+                width: 130,
+                flex: '0 0 auto',
+                borderRight: '1px solid ' + DC.soft,
+                background: DC.card,
+                padding: '12px 8px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+                minHeight: 0,
+                boxSizing: 'border-box',
+              },
+            },
+            h(
+              'div',
+              { style: { padding: '2px 6px 8px', fontSize: 10.5, color: DC.dimmer, letterSpacing: 0.6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+              activeModule.name || activeModule.id,
+            ),
+            SUB_ITEMS.map(function (item) {
+              var active = sub === item.key;
+              var badge = item.key === 'todos' ? badgeNode(openTodosOfModule(activeModule.id), DC.accent) : null;
+              return railRow({
+                key: 'sub:' + item.key,
+                active: active,
+                label: item.label,
+                leading: item.glyph ? h('span', { style: { width: 15, flex: '0 0 auto', textAlign: 'center', fontSize: 12 } }, item.glyph) : h(item.icon, { size: 14, color: active ? DC.accent : DC.dimmer }),
+                badge: badge,
+                onClick: function () {
+                  setSub(item.key);
+                },
+              });
+            }),
+          )
+        : null;
+
+      var tabKey = sel.kind + ':' + sel.id + (isModuleLine ? ':' + sub : '');
+      // 模块视图自己管滚动（消息/待办要撑满三栏），外层别再套一层滚动条
+      var subScrolls = isModuleLine;
+
       // 模块管理面板：全局注册表（新增模块、通知群、私聊路由）
       var adminPanel = adminOpen
         ? h(
@@ -8577,7 +8640,7 @@ window.__ModuleLoader__.load({
                 data: S,
                 notify: notify,
                 reload: data.reload,
-                go: setTab,
+                go: goById,
                 close: function () {
                   setAdminOpen(false);
                 },
@@ -8594,128 +8657,116 @@ window.__ModuleLoader__.load({
         });
       } else if (!data.state.data) {
         body = h('div', { style: { fontSize: 12, color: DC.dimmer, padding: 10 } }, '正在读本地数据…');
-      } else if (tab === 'home') {
+      } else if (sel.kind === 'util') {
+        if (sel.id === 'search') {
+          body = h(SearchView, {
+            data: data.state.data,
+            sessions: sessions,
+            query: search,
+            onQuery: setSearch,
+            go: goById,
+            openSession: openSession,
+            openNote: openNote,
+          });
+        } else if (sel.id === 'notes') {
+          body = h(NotesView, {
+            data: data.state.data,
+            reload: data.reload,
+            notify: notify,
+            pendingNote: pendingNote,
+            onConsumedPending: function () {
+              setPendingNote(null);
+            },
+          });
+        } else {
+          body = h(VaultView, { data: data.state.data, reload: data.reload, notify: notify });
+        }
+      } else if (lineId === 'all') {
         body = h(HomeView, {
           collapsed: collapsed,
           data: data.state.data,
           sessions: sessions,
           workspaces: workspaces,
-          go: setTab,
+          go: goById,
           openSession: openSession,
           openNote: openNote,
           addTodo: addTodo,
           toggleTodo: toggleTodo,
         });
-      } else if (tab === 'feishu') {
-        body = h(FeishuView, { notify: notify, reload: data.reload, init: feishuInit, go: setTab, navNode: mergedNav, todoByMessage: todoByMessage, goTodo: goTodo, focusRows: focusRows, focusOpen: focusOpenState, onFocusToggle: toggleFocusOpen });
-      } else if (tab === 'sessions') {
-        body = h(SessionsView, { sessions: sessions, openSession: openSession });
-      } else if (tab === 'todos') {
-        body = h(TodosView, { data: data.state.data, addTodo: addTodo, toggleTodo: toggleTodo, deleteTodo: deleteTodo, reload: data.reload, notify: notify, onOpenMessage: function (id) { goFeishu({ messageId: id }); }, navNode: mergedNav, init: todoInit, focusRows: focusRows, focusOpen: focusOpenState, onFocusToggle: toggleFocusOpen });
-      } else if (tab === 'notes') {
-        body = h(NotesView, {
-          data: data.state.data,
-          reload: data.reload,
-          notify: notify,
-          pendingNote: pendingNote,
-          onConsumedPending: function () {
-            setPendingNote(null);
-          },
-        });
-      } else if (tab === 'vault') {
-        body = h(VaultView, { data: data.state.data, reload: data.reload, notify: notify });
-      } else if (tab === 'search') {
-        body = h(SearchView, {
-          data: data.state.data,
-          sessions: sessions,
-          query: search,
-          onQuery: setSearch,
-          go: setTab,
-          openSession: openSession,
-          openNote: openNote,
-        });
-      } else if (String(tab).indexOf('mod:') === 0) {
-        var modId = String(tab).slice(4);
-        var mod = null;
-        enabledModules.forEach(function (m) {
-          if (m.id === modId) mod = m;
-        });
-        body = mod
-          ? h(ModuleView, {
-              key: 'mod:' + mod.id,
-              module: mod,
-              data: data.state.data,
-              sessions: sessions,
-              notify: notify,
-              reload: data.reload,
-              go: setTab,
-              openSession: openSession,
-              goFeishu: goFeishu,
-              goTodo: goTodo,
-              openModuleAdmin: function () {
-                setAdminOpen(true);
-              },
-              todoByMessage: todoByMessage,
-              feishuInit: feishuInit,
-              todoInit: todoInit,
-              focusRows: focusRows,
-              focusOpen: focusOpenState,
-              onFocusToggle: toggleFocusOpen,
-              navNode: mergedNav,
-            })
-          : h(DarkEmptyState, { title: '模块不存在', hint: '可能已被删除，刷新一下' });
-      }
-
-
-
-      var leftRail = h(
-        'div',
-        {
-          style: {
-            width: 252,
-            flex: '0 0 auto',
-            borderRight: '1px solid ' + DC.soft,
-            background: DC.card,
-            padding: '16px 12px 20px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 4,
-            minHeight: 0,
-          },
-        },
-        h(
-          'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '2px 6px 14px' } },
-          h(
-            'span',
-            {
-              style: {
-                width: 32,
-                height: 32,
-                borderRadius: 10,
-                background: DC.accentSoft,
-                color: DC.accent,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flex: '0 0 auto',
-              },
+      } else if (activeModule) {
+        var mod = activeModule;
+        var content = null;
+        if (sub === 'feishu') {
+          content = h(FeishuView, {
+            key: 'feishu:' + mod.id,
+            notify: notify,
+            reload: data.reload,
+            init: feishuInit,
+            go: goById,
+            navNode: null,
+            todoByMessage: todoByMessage,
+            goTodo: goTodo,
+            // 今日焦点是全局视角，模块里不展示，免得点开的是别的模块的消息
+            focusRows: [],
+            focusOpen: focusOpenState,
+            onFocusToggle: toggleFocusOpen,
+            moduleFilter: mod.id,
+          });
+        } else if (sub === 'items') {
+          content = h(ItemsView, {
+            key: 'items:' + mod.id,
+            moduleId: mod.id,
+            openMessage: function (patch) {
+              setFeishuInit(Object.assign({}, patch, { nonce: Date.now() }));
+              setSub('feishu');
             },
-            h(IconGrid, { size: 16, color: DC.accent }),
-          ),
-          h(
-            'div',
-            { style: { flex: 1, minWidth: 0 } },
-            h('div', { style: { fontSize: 14.5, fontWeight: 700, color: DC.text } }, '工作台'),
-            h('div', { style: { fontSize: 10.5, color: DC.dimmer, marginTop: 1 } }, fsum.enabled ? '飞书采集中' : '飞书采集未开启'),
-          ),
-        ),
-        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, padding: '0 2px' } }, navRows),
-      );
+            goTodo: function (id) {
+              setTodoInit({ id: id, nonce: Date.now() });
+              setSub('todos');
+            },
+          });
+        } else if (sub === 'todos') {
+          content = h(TodosView, {
+            key: 'todos:' + mod.id,
+            data: data.state.data,
+            addTodo: addTodo,
+            toggleTodo: toggleTodo,
+            deleteTodo: deleteTodo,
+            reload: data.reload,
+            notify: notify,
+            onOpenMessage: function (id) {
+              setFeishuInit({ messageId: id, nonce: Date.now() });
+              setSub('feishu');
+            },
+            navNode: null,
+            init: todoInit,
+            focusRows: [],
+            focusOpen: focusOpenState,
+            onFocusToggle: toggleFocusOpen,
+            moduleFilter: mod.id,
+          });
+        } else if (sub === 'sessions') {
+          content = h(SessionsView, {
+            key: 'sessions:' + mod.id,
+            sessions: sessions,
+            openSession: openSession,
+            sessionFilter: 'ai-workbench:' + mod.id + ':',
+          });
+        } else {
+          content = h(ModuleSettings, { key: 'settings:' + mod.id, module: mod, reload: data.reload, notify: notify });
+        }
+        body = h(
+          ModuleView,
+          { key: 'mod:' + mod.id, module: mod, sub: sub, openModuleAdmin: openModuleAdmin, onSettings: function () { setSub('settings'); } },
+          content,
+        );
+      } else {
+        body = h(DarkEmptyState, { title: '模块不存在', hint: '可能已被删除，刷新一下' });
+      }
 
       return h(
         TabBoundary,
-        { tab: 'shell:' + tab },
+        { tab: 'shell:' + tabKey },
         h(
           'div',
           { style: { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', color: DC.text, boxSizing: 'border-box' } },
@@ -8764,7 +8815,7 @@ window.__ModuleLoader__.load({
                       return;
                     }
                     if (event.key === 'Enter' && search.trim()) {
-                      setTab('search');
+                      navigate({ kind: 'util', id: 'search' });
                       event.currentTarget.blur();
                     }
                   },
@@ -8834,48 +8885,33 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: { flex: 1, minHeight: 0, display: 'flex', marginTop: 10 } },
-            (function () {
-              // 飞书 / 待办 / 模块视图自带三栏，外层不再套左侧 300px 导航栏
-              var fullBleed = tab === 'feishu' || tab === 'todos' || String(tab).indexOf('mod:') === 0;
-              return fullBleed
-                ? null
-                : h(
-                    'div',
-                    { style: { width: 300, flex: '0 0 auto', borderRight: '1px solid ' + DC.soft, background: DC.card, display: 'flex', flexDirection: 'column', minHeight: 0 } },
-                    mergedNav,
-                  );
-            })(),
+            firstRail,
+            subRail,
             h(
               'div',
-              { style: { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', padding: '0 16px 16px 0', overflow: 'hidden' } },
+              { style: { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', padding: '10px 16px 16px 14px', overflow: 'hidden', boxSizing: 'border-box' } },
               h(
                 TabBoundary,
-                { tab: tab },
-                (function () {
-                  var fullBleed = tab === 'feishu' || tab === 'todos' || String(tab).indexOf('mod:') === 0;
-                  return h(
-                    'div',
-                    {
-                      style: {
-                        flex: 1,
-                        minHeight: 0,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        paddingLeft: fullBleed ? 0 : 16,
-                        paddingTop: fullBleed ? 0 : 12,
-                        overflowY: fullBleed ? 'hidden' : 'auto',
-                      },
+                { tab: tabKey },
+                h(
+                  'div',
+                  {
+                    style: {
+                      flex: 1,
+                      minHeight: 0,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      overflowY: subScrolls ? 'hidden' : 'auto',
                     },
-                    body,
-                  );
-                })(),
+                  },
+                  body,
+                ),
               ),
             ),
           ),
         ),
         adminPanel,
       );
-
     }
 
     /** 注册全局工作台：左上角侧栏图标 + 中间的主面板。 */
