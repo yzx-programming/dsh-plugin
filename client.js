@@ -7839,16 +7839,21 @@ window.__ModuleLoader__.load({
       var [advanced, setAdvanced] = useState(false);
       var [saving, setSaving] = useState(false);
       var [armDelete, setArmDelete] = useState(false);
+      var [refreshing, setRefreshing] = useState(false);
       var alive = useRef(true);
 
-      useEffect(function () {
-        alive.current = true;
-        api('/modules')
+      var loadMeta = function () {
+        return api('/modules')
           .then(function (payload) {
             if (!alive.current || !payload || payload.ok === false) return;
             setMeta({ chats: payload.chats || [], presets: payload.presets || [] });
           })
           .catch(function () {});
+      };
+
+      useEffect(function () {
+        alive.current = true;
+        loadMeta();
         return function () { alive.current = false; };
       }, []);
 
@@ -7880,6 +7885,28 @@ window.__ModuleLoader__.load({
           return Object.assign({}, prev, { chats: prev.chats.concat([value]) });
         });
         setManualChat('');
+      };
+
+      // 让宿主立刻采一轮，新拉进机器人的群才会出现在会话列表里
+      var refreshChats = function () {
+        if (refreshing) return;
+        setRefreshing(true);
+        api('/feishu/refresh', {})
+          .then(function (result) {
+            if (result && result.ok === false) {
+              notify((result && result.error) || '刷新失败');
+              return loadMeta();
+            }
+            return loadMeta().then(function () {
+              notify('群列表已刷新');
+            });
+          })
+          .catch(function (error) {
+            notify(String(error && error.message ? error.message : error));
+          })
+          .then(function () {
+            if (alive.current) setRefreshing(false);
+          });
       };
 
       var save = function () {
@@ -8039,7 +8066,12 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-            h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } }, h(TextInput, { value: chatQuery, placeholder: '搜会话名 / chat_id', onChange: setChatQuery, style: { flex: 1 } })),
+            h(
+              'div',
+              { style: { display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 } },
+              h(TextInput, { value: chatQuery, placeholder: '搜会话名 / chat_id', onChange: setChatQuery, style: { flex: 1, minWidth: 0 } }),
+              h(GhostButton, { onClick: refreshChats, disabled: refreshing, title: '让宿主立刻采一轮飞书，新拉进机器人的群就会出现' }, refreshing ? '刷新中…' : '刷新'),
+            ),
             h(
               'div',
               { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 2, maxHeight: 220, overflowY: 'auto', border: '1px solid ' + DC.soft, borderRadius: 8, padding: 4 } },
@@ -8049,7 +8081,7 @@ window.__ModuleLoader__.load({
               chatOptions.map(function (row) {
                 return chatRow(row, form.chats.indexOf(row.chatId) >= 0, false);
               }),
-              !chatOptions.length && !extraChats.length ? h('div', { style: { fontSize: 11.5, color: DC.dimmer, padding: 6 } }, '还没有已知会话，采一轮飞书消息后再来') : null,
+              !chatOptions.length && !extraChats.length ? h('div', { style: { fontSize: 11.5, color: DC.dimmer, padding: 6 } }, '还没有已知会话，点「刷新」采一轮飞书消息后再来') : null,
             ),
             h(
               'div',
@@ -8119,6 +8151,9 @@ window.__ModuleLoader__.load({
       var [newId, setNewId] = useState('');
       var [newName, setNewName] = useState('');
       var [busy, setBusy] = useState(false);
+      var [notifyQuery, setNotifyQuery] = useState('');
+      var [notifyManual, setNotifyManual] = useState('');
+      var [refreshing, setRefreshing] = useState(false);
       var alive = useRef(true);
       var notify = function (message) {
         if (props.notify) props.notify(message);
@@ -8147,6 +8182,24 @@ window.__ModuleLoader__.load({
       var notifyChat = reg ? reg.notifyChat || '' : '';
       var p2pRouting = reg ? reg.p2pRouting || 'ai' : 'ai';
       var selectStyle = { fontSize: 11.5, background: DC.card2, color: DC.text, border: '1px solid ' + DC.border, borderRadius: 8, padding: '5px 7px', fontFamily: 'inherit', maxWidth: 320 };
+      // 群列表检索：群名和 chat_id 都参与匹配；通知群可能还没被采集到，单独兜底显示
+      var notifyKeyword = notifyQuery.trim().toLowerCase();
+      var notifyGroups = groups.filter(function (row) {
+        if (!notifyKeyword) return true;
+        return (
+          String(row.name || '').toLowerCase().indexOf(notifyKeyword) >= 0 ||
+          String(row.chatId || '').toLowerCase().indexOf(notifyKeyword) >= 0
+        );
+      });
+      var notifyRow = null;
+      groups.some(function (row) {
+        if (row.chatId === notifyChat) {
+          notifyRow = row;
+          return true;
+        }
+        return false;
+      });
+      var notifyKnown = !!notifyRow;
 
       var saveModule = function (module) {
         return api('/modules/save', { module: module }).then(function (result) {
@@ -8200,6 +8253,126 @@ window.__ModuleLoader__.load({
           });
       };
 
+      // 让宿主立刻采一轮：新拉进机器人的群、手动贴的通知群都会重新写库
+      var refreshGroups = function () {
+        if (refreshing) return;
+        setRefreshing(true);
+        api('/feishu/refresh', {})
+          .then(function (result) {
+            if (result && result.ok === false) {
+              notify((result && result.error) || '刷新失败');
+              return load();
+            }
+            return load().then(function () {
+              notify('群列表已刷新');
+            });
+          })
+          .catch(function (error) {
+            notify(String(error && error.message ? error.message : error));
+          })
+          .then(function () {
+            if (alive.current) setRefreshing(false);
+          });
+      };
+
+      var setManualNotifyChat = function () {
+        var value = notifyManual.trim();
+        if (!value) {
+          notify('先贴一个群 chat_id');
+          return;
+        }
+        saveConfig({ notifyChat: value });
+        setNotifyManual('');
+      };
+
+      // 通知群：搜索 + 刷新 + 可点列表 + 手动贴 chat_id（纯 select 装不下新群）
+      var notifyPicker = h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0, width: '100%', maxWidth: 560 } },
+        h(
+          'div',
+          { style: { display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 } },
+          h(TextInput, { value: notifyQuery, placeholder: '搜群名 / chat_id', onChange: setNotifyQuery, style: { flex: 1, minWidth: 0 } }),
+          h(GhostButton, { onClick: refreshGroups, disabled: refreshing, title: '让宿主立刻采一轮飞书，新拉进机器人的群就会出现' }, refreshing ? '刷新中…' : '刷新群列表'),
+        ),
+        !notifyKnown && notifyChat
+          ? h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: DC.dimmer, minWidth: 0, flexWrap: 'wrap' } },
+              h(
+                'span',
+                { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                '当前通知群：' + notifyChat + '（未在列表）',
+              ),
+              h(GhostButton, { onClick: function () { saveConfig({ notifyChat: '' }); }, title: '清掉通知群设置' }, '清除'),
+            )
+          : null,
+        h(
+          'div',
+          { style: { maxHeight: 180, overflowY: 'auto', border: '1px solid ' + DC.soft, borderRadius: 8, padding: 4, display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 } },
+          notifyGroups.length
+            ? notifyGroups.map(function (row) {
+                var selected = !!notifyChat && row.chatId === notifyChat;
+                return h(
+                  'button',
+                  {
+                    key: 'notify:' + row.chatId,
+                    onClick: function () {
+                      if (!selected) saveConfig({ notifyChat: row.chatId });
+                    },
+                    title: row.chatId,
+                    style: {
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 7,
+                      width: '100%',
+                      minWidth: 0,
+                      padding: '4px 7px',
+                      borderRadius: 7,
+                      cursor: selected ? 'default' : 'pointer',
+                      fontFamily: 'inherit',
+                      textAlign: 'left',
+                      border: '1px solid ' + (selected ? DC.accent + '55' : 'transparent'),
+                      borderLeft: '2px solid ' + (selected ? DC.accent : 'transparent'),
+                      background: selected ? DC.accentSoft : 'transparent',
+                      color: selected ? DC.accent : DC.dim,
+                      fontSize: 11.8,
+                    },
+                  },
+                  h(
+                    'span',
+                    { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 } },
+                    h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name || row.chatId),
+                    h('span', { style: { fontSize: 10, color: DC.dimmer, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.chatId),
+                  ),
+                  row.lastTime
+                    ? h('span', { style: { fontSize: 10, color: DC.dimmer, flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' } }, clockOf(row.lastTime))
+                    : null,
+                  h('span', { style: { width: 12, flex: '0 0 auto', fontSize: 10, color: selected ? DC.accent : 'transparent' } }, '✓'),
+                );
+              })
+            : h(
+                'div',
+                { style: { fontSize: 11.5, color: DC.dimmer, padding: 6, lineHeight: 1.7 } },
+                notifyKeyword ? '没有匹配的群，换个词或清空搜索' : '没有已知群，把机器人拉进群后点刷新，或下面手动贴 chat_id',
+              ),
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 } },
+          h(TextInput, {
+            value: notifyManual,
+            placeholder: '手动贴群 chat_id（oc_ 开头）',
+            onChange: setNotifyManual,
+            onKeyDown: function (event) {
+              if (event.key === 'Enter') setManualNotifyChat();
+            },
+            style: { flex: 1, minWidth: 0 },
+          }),
+          h(GhostButton, { onClick: setManualNotifyChat }, '设为通知群'),
+        ),
+      );
+
       return h(
         'div',
         { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
@@ -8250,17 +8423,19 @@ window.__ModuleLoader__.load({
           { title: '通知与私聊路由', icon: h(IconFeishu, { size: 13 }) },
           h(
             'div',
-            { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-            h('span', { style: { fontSize: 11.5, color: DC.dimmer } }, '通知群'),
+            { style: { display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 } },
             h(
-              'select',
-              { value: notifyChat, onChange: function (event) { saveConfig({ notifyChat: event.target.value }); }, style: selectStyle },
-              h('option', { value: '' }, '不设置'),
-              groups.map(function (row) {
-                return h('option', { key: row.chatId, value: row.chatId }, row.name || row.chatId);
-              }),
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 11.5, color: DC.dimmer } }, '通知群'),
+              h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '点群名设为通知群；找不到就刷新或手贴 chat_id'),
             ),
-            h('span', { style: { fontSize: 11.5, color: DC.dimmer, marginLeft: 8 } }, '私聊路由'),
+            notifyPicker,
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 11.5, color: DC.dimmer } }, '私聊路由'),
             h(
               'select',
               {
@@ -8275,7 +8450,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: { fontSize: 11, color: DC.dimmer, lineHeight: 1.7 } },
-            '通知群只拉自己和机器人，回复不要 @ 机器人。设成通知群后，它的消息会全量采集，处理结果也发回这里等你确认。',
+            '通知群只拉自己和机器人，回复不要 @ 机器人。新建群后把机器人拉进去点「刷新群列表」，或直接贴 chat_id；设成通知群后它的消息会全量采集，处理结果发回这里等你确认。',
           ),
         ),
       );
