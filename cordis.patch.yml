@@ -1,0 +1,5 @@
+# dsh-ai-workbench bundle patch.
+# 只插入一条宿主行；浏览器半边由 package.json 的 dsh.client 清单加载。
+- insert:
+    - id: ai-workbench
+      name: 'dsh-ai-workbench'

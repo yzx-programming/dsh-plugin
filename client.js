@@ -1,0 +1,7704 @@
+// 浏览器半边：AI 工作台。
+//
+// 挂到对话视图的标签页里（conversation.view），和「聊天 / 轨迹」并列。
+// 它自己不产生数据，只读取已经存在于浏览器里的对话事件流水
+// （ctx.uiConversation.binding(sessionId).target('trajectory')），
+// 然后把每一轮 AI 的动作翻译成一句人话：
+//   看了哪个文件 / 改了什么 / 跑了什么命令 / 最后结论是什么。
+//
+// 手写懒加载 CJS 包（window.__ModuleLoader__.load），无需打包工具。
+window.__ModuleLoader__.load({
+  id: 'dsh-ai-workbench',
+  factory: function (require) {
+    var module = { exports: {} };
+    var exports = module.exports;
+    Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
+
+    var react = require('react');
+    var h = react.createElement;
+    var useCallback = react.useCallback;
+    var useMemo = react.useMemo;
+    var useState = react.useState;
+    var useEffect = react.useEffect;
+    var useRef = react.useRef;
+
+    // apply() 时写入，组件通过它访问 shell 的客户端服务。
+    var RUNTIME = null;
+
+    // ---------------------------------------------------------------- 小工具
+
+    var EMPTY_SNAPSHOT = { eventNodes: [], requests: [] };
+    var SILENT = {
+      getSnapshot: function () {
+        return EMPTY_SNAPSHOT;
+      },
+      subscribe: function () {
+        return function () {};
+      },
+    };
+
+    function useSource(source) {
+      var sub = useCallback(
+        function (listener) {
+          return source.subscribe(listener);
+        },
+        [source],
+      );
+      var get = useCallback(function () {
+        return source.getSnapshot();
+      }, [source]);
+      return react.useSyncExternalStore(sub, get, get);
+    }
+
+    var EMPTY_SOURCE = {
+      subscribe: function () {
+        return function () {};
+      },
+      getSnapshot: function () {
+        return null;
+      },
+    };
+
+    function clip(text, limit) {
+      var s = String(text == null ? '' : text)
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (s.length <= limit) return s;
+      return s.slice(0, limit - 1) + '…';
+    }
+
+    function firstLine(text) {
+      var s = String(text == null ? '' : text).trim();
+      var at = s.indexOf('\n');
+      return at < 0 ? s : s.slice(0, at).trim() + ' …';
+    }
+
+    function parseArgs(raw) {
+      if (!raw || typeof raw !== 'string') return {};
+      try {
+        var value = JSON.parse(raw);
+        return value && typeof value === 'object' ? value : {};
+      } catch (error) {
+        return {};
+      }
+    }
+
+    /** 从参数对象里挑一个像样的短字符串，用来给不认识的工具补一句说明。 */
+    function hintOf(args) {
+      if (!args || typeof args !== 'object') return '';
+      var keys = Object.keys(args);
+      for (var i = 0; i < keys.length; i++) {
+        var value = args[keys[i]];
+        if (typeof value === 'string' && value && value.length <= 400) return value;
+        if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+      }
+      return '';
+    }
+
+    /** 从任意内容块数组里取出可见文字（user/assistant/tool-result 通用）。 */
+    function blocksText(blocks) {
+      if (!blocks || !blocks.length) return '';
+      var out = [];
+      for (var i = 0; i < blocks.length; i++) {
+        var block = blocks[i];
+        if (!block) continue;
+        if (typeof block.text === 'string') out.push(block.text);
+        else if (block.type === 'text' && typeof block.value === 'string') out.push(block.value);
+      }
+      return out.join('\n').trim();
+    }
+
+    function fileOf(args) {
+      return (
+        args.path ||
+        args.file_path ||
+        args.filePath ||
+        args.file ||
+        args.target ||
+        args.filename ||
+        args.notebook_path ||
+        ''
+      );
+    }
+
+    function baseName(path) {
+      var s = String(path || '').replace(/[\\/]+$/, '');
+      var at = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+      return at < 0 ? s : s.slice(at + 1);
+    }
+
+    function clockOf(ms) {
+      if (!ms) return '';
+      try {
+        var d = new Date(ms);
+        return (
+          String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
+        );
+      } catch (error) {
+        return '';
+      }
+    }
+
+    function dayLabel(ms) {
+      if (!ms) return '';
+      try {
+        var d = new Date(ms);
+        var now = new Date();
+        var sameDay = function (a, b) {
+          return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+        };
+        if (sameDay(d, now)) return '今天';
+        var yesterday = new Date(now.getTime() - 86400000);
+        if (sameDay(d, yesterday)) return '昨天';
+        return d.getMonth() + 1 + '月' + d.getDate() + '日';
+      } catch (error) {
+        return '';
+      }
+    }
+
+    function durationOf(ms) {
+      if (!ms || ms < 0) return '';
+      if (ms < 1000) return Math.round(ms) + ' 毫秒';
+      var sec = ms / 1000;
+      if (sec < 60) return (sec < 10 ? sec.toFixed(1) : Math.round(sec)) + ' 秒';
+      var min = Math.floor(sec / 60);
+      var rest = Math.round(sec - min * 60);
+      if (min < 60) return rest ? min + ' 分 ' + rest + ' 秒' : min + ' 分钟';
+      var hr = Math.floor(min / 60);
+      return hr + ' 小时 ' + (min - hr * 60) + ' 分';
+    }
+
+    // ------------------------------------------------- 工具名 → 人话的翻译表
+    //
+    // 每个动作给一个短标签（看/改/写/跑/搜/找/网/问…）+ 一句说明。
+    // 认不出来的工具退回「用了某个工具」，不会空白。
+
+    function describeAction(action) {
+      var name = String(action.tool || '').toLowerCase();
+      var args = action.args || {};
+      var path = fileOf(args);
+      var command = args.command || args.cmd || args.script || args.input || '';
+      var query = args.query || args.q || args.keywords || '';
+      var url = args.url || args.uri || '';
+
+      if (!name) return { tag: '做', text: '执行了一步操作' };
+
+      if (/^read($|_|file)/.test(name) || name === 'readfile') {
+        return { tag: '看', text: '看了文件 ' + (path ? baseName(path) : '') + (path ? '' : '（未注明）'), detail: path };
+      }
+      if (/^(write|create|save)(_|$)/.test(name) || name === 'writefile') {
+        return { tag: '写', text: '写了文件 ' + (path ? baseName(path) : '（未注明）'), detail: path };
+      }
+      if (/^(edit|apply_patch|patch|multiedit|str_replace)/.test(name)) {
+        var edits = Array.isArray(args.edits) ? args.edits.length : '';
+        return {
+          tag: '改',
+          text: '改了文件 ' + (path ? baseName(path) : '（未注明）') + (edits ? '（' + edits + ' 处）' : ''),
+          detail: path,
+        };
+      }
+      if (/bash|shell|terminal|exec|command/.test(name)) {
+        return { tag: '跑', text: '在终端运行：' + clip(firstLine(command) || '（未注明命令）', 90), detail: command };
+      }
+      if (/^(glob|find|list_dir|ls|tree)/.test(name)) {
+        return { tag: '找', text: '找文件：' + clip(args.pattern || args.glob || path || '（未注明）', 60), detail: args.pattern || path };
+      }
+      if (/^(grep|search_code|rg|ripgrep)/.test(name)) {
+        return { tag: '搜', text: '在代码里搜：' + clip(args.pattern || query || '（未注明）', 60), detail: args.pattern || query };
+      }
+      if (/web_search|^search$|internet|bing|google/.test(name)) {
+        return { tag: '网', text: '上网查：' + clip(query || '（未注明）', 60), detail: query };
+      }
+      if (/web_fetch|fetch|http_get|curl|browse_url|crawl/.test(name)) {
+        return { tag: '网', text: '打开网页：' + clip(url || path || '（未注明）', 70), detail: url || path };
+      }
+      if (/todo/.test(name)) {
+        return { tag: '记', text: '更新了任务清单' };
+      }
+      if (/^(present|deliver)/.test(name)) {
+        var files = Array.isArray(args.files) ? args.files : [];
+        var names = files
+          .map(function (item) {
+            return baseName(item && (item.path || item));
+          })
+          .filter(Boolean);
+        return {
+          tag: '交',
+          text: names.length ? '交付了 ' + names.slice(0, 3).join('、') + (names.length > 3 ? ' 等' : '') : '交付了成果文件',
+        };
+      }
+      if (/subagent|^task$|dispatch_agent/.test(name)) {
+        return {
+          tag: '派',
+          text: '派了个小助手：' + clip(args.description || args.prompt || args.task || '子任务', 60),
+          detail: args.prompt || args.task,
+        };
+      }
+      if (/^ask_user|question/.test(name)) {
+        return { tag: '问', text: '向你确认了一下情况', detail: args.question };
+      }
+      if (/image|vision|modlens/.test(name)) {
+        return { tag: '图', text: '看了图片' + (path ? ' ' + baseName(path) : ''), detail: path };
+      }
+      if (/^skill/.test(name)) {
+        return { tag: '技', text: '加载了技能 ' + (args.name || ''), detail: args.name };
+      }
+      if (/compress|context/.test(name)) {
+        return { tag: '理', text: '整理了一下上下文（压缩历史）' };
+      }
+      if (/^ssh_/.test(name)) {
+        return { tag: '远', text: '远程执行：' + clip(firstLine(command) || '服务器命令', 60), detail: command };
+      }
+      if (/^browser_/.test(name)) {
+        return { tag: '页', text: '操作了浏览器' + (url ? '：' + clip(url, 50) : ''), detail: url };
+      }
+      if (/^job_/.test(name)) {
+        return { tag: '后', text: '处理了后台任务' + (args.job_id ? '（' + args.job_id + '）' : '') };
+      }
+      if (/memory|remember|recall|hindsight/.test(name)) {
+        return { tag: '忆', text: '查/写了长期记忆', detail: clip(query || args.content || '', 80) };
+      }
+
+      if (/working_directory|cd$|chdir/.test(name)) {
+        var where = args.path || args.dir || args.directory || args.cwd || (typeof args === 'string' ? args : '');
+        if (!where) return { tag: '进', text: '看了看自己在哪个目录', detail: '' };
+        return { tag: '进', text: '换到目录：' + clip(where, 70), detail: where };
+      }
+      if (/plugin_manager|plugin/.test(name)) {
+        var what = args.action ? String(args.action) : '操作';
+        var who = args.target || args.id || args.name || '';
+        return {
+          tag: '装',
+          text: '管理插件：' + what + (who ? ' ' + clip(who, 40) : ''),
+          detail: who,
+        };
+      }
+
+      var hint = command || query || path || url || args.description || args.prompt || hintOf(args);
+      return {
+        tag: '用',
+        text: '用了工具「' + name + '」' + (hint ? '：' + clip(firstLine(hint), 60) : ''),
+        detail: hint,
+      };
+    }
+
+    // -------------------------------------------------------- 把流水折成「轮」
+
+    /**
+     * 把会话事件节点折成一轮一轮：
+     * 每条 user / steering 消息开一轮，后面的 assistant / tool-result 挂到这一轮。
+     */
+    function buildTurns(nodes) {
+      var turns = [];
+      var current = null;
+      var callsById = new Map();
+
+      function open(time) {
+        if (!current) {
+          current = {
+            index: turns.length + 1,
+            kind: 'auto',
+            time: time || 0,
+            prompt: '',
+            actions: [],
+            texts: [],
+            errors: [],
+            start: time || 0,
+            end: time || 0,
+          };
+          turns.push(current);
+        }
+        return current;
+      }
+
+      for (var i = 0; i < nodes.length; i++) {
+        var node = nodes[i];
+        if (!node) continue;
+
+        if (node.kind === 'user' || node.kind === 'steering') {
+          current = {
+            index: turns.length + 1,
+            kind: node.kind,
+            time: node.time || 0,
+            prompt: blocksText(node.content),
+            actions: [],
+            texts: [],
+            errors: [],
+            start: node.time || 0,
+            end: node.time || 0,
+          };
+          turns.push(current);
+          continue;
+        }
+
+        if (node.kind === 'assistant') {
+          var turn = open(node.time);
+          turn.end = Math.max(turn.end, node.time || 0);
+          var blocks = node.blocks || [];
+          for (var j = 0; j < blocks.length; j++) {
+            var block = blocks[j];
+            if (!block) continue;
+            if (block.kind === 'text' && block.text) turn.texts.push(block.text);
+            else if (block.kind === 'reasoning') turn.thinking = (turn.thinking || 0) + 1;
+            else if (block.kind === 'tool-call') {
+              var action = {
+                callId: block.callId,
+                tool: block.name,
+                args: parseArgs(block.argsRaw),
+                raw: block.argsRaw,
+                status: 'running',
+                startedAt: node.time,
+                output: '',
+                error: '',
+              };
+              turn.actions.push(action);
+              if (block.callId) callsById.set(block.callId, action);
+            }
+          }
+          continue;
+        }
+
+        if (node.kind === 'tool-result') {
+          var owner = open(node.time);
+          owner.end = Math.max(owner.end, node.time || 0);
+          var target = node.callId ? callsById.get(node.callId) : null;
+          if (!target) {
+            target = {
+              callId: node.callId,
+              tool: (node.call && node.call.name) || '',
+              args: parseArgs(node.call && node.call.argsRaw),
+              status: 'running',
+              output: '',
+              error: '',
+            };
+            owner.actions.push(target);
+          }
+          target.status = node.isError ? 'error' : 'ok';
+          if (node.callTime && node.time) target.duration = node.time - node.callTime;
+          target.output = blocksText(node.content);
+          if (node.isError) {
+            target.error =
+              clip(target.output, 160) ||
+              (node.error && (node.error.reason || node.error.name)) ||
+              '执行失败了';
+          }
+          continue;
+        }
+
+        if (node.kind === 'turn-error') {
+          var failed = open(node.time);
+          failed.end = Math.max(failed.end, node.time || 0);
+          failed.errors.push(node.message ? node.message : node.code ? '出错：' + node.code : '这一轮出错了');
+          continue;
+        }
+
+        if (node.kind === 'command') {
+          var cmdTurn = open(node.time);
+          cmdTurn.actions.push({
+            tool: '命令',
+            args: { command: ((node.name || '') + ' ' + (node.args || '')).trim() },
+            status: node.outcome ? (node.outcome.kind === 'success' ? 'ok' : 'error') : 'running',
+            output: (node.outcome && node.outcome.text) || '',
+          });
+          continue;
+        }
+
+        if (node.kind === 'compaction') {
+          open(node.time).compacted = true;
+          continue;
+        }
+        // context / unknown / model-retry：日常不需要看，跳过。
+      }
+
+      return turns;
+    }
+
+    /** 从所有命令里挑出被删掉的临时文件（只在真正 rm 的那一段里找），这些文件不算「动过的文件」。 */
+    function deletedBasenames(turns) {
+      var dead = {};
+      for (var i = 0; i < turns.length; i++) {
+        var actions = turns[i].actions || [];
+        for (var j = 0; j < actions.length; j++) {
+          if (describeAction(actions[j]).tag !== '跑') continue;
+          var cmd = (actions[j].args && actions[j].args.command) || '';
+          if (!cmd || typeof cmd !== 'string') continue;
+          var segments = cmd.split(new RegExp('&&|;|\\|\\||\\n'));
+          for (var s = 0; s < segments.length; s++) {
+            var segment = segments[s].trim();
+            if (!/^(rm|del|erase|Remove-Item)(\s|$)/i.test(segment)) continue;
+            var words = segment.split(/\s+/);
+            for (var w = 1; w < words.length; w++) {
+              var word = words[w].replace(/^["']|["']$/g, '');
+              if (!word || word.charAt(0) === '-') continue;
+              if (word.indexOf('/') === -1 && word.indexOf('\\') === -1 && word.indexOf('.') === -1) continue;
+              var name = baseName(word);
+              if (name) dead[name] = true;
+            }
+          }
+        }
+      }
+      return dead;
+    }
+
+    /** 全局统计：多少轮、多少动作、碰过哪些文件、跑了多少命令。 */
+    function summarize(turns, dead) {
+      var stat = {
+        turns: turns.length,
+        actions: 0,
+        failed: 0,
+        running: 0,
+        files: {},
+        changed: {},
+        commands: 0,
+        start: 0,
+        end: 0,
+      };
+      for (var i = 0; i < turns.length; i++) {
+        var turn = turns[i];
+        if (!stat.start || (turn.start && turn.start < stat.start)) stat.start = turn.start || stat.start;
+        if (turn.end > stat.end) stat.end = turn.end;
+        for (var j = 0; j < turn.actions.length; j++) {
+          var action = turn.actions[j];
+          stat.actions += 1;
+          if (action.status === 'error') stat.failed += 1;
+          if (action.status === 'running') stat.running += 1;
+          var info = describeAction(action);
+          var path = fileOf(action.args || {});
+          var name = path ? baseName(path) : '';
+          var scratch = !!name && (name.charAt(0) === '_' || name.charAt(0) === '.');
+          var gone = !!(dead && name && dead[name]);
+          if (path && !gone && !scratch) stat.files[path] = true;
+          if (info.tag === '改' || info.tag === '写') {
+            if (path && !gone && !scratch) stat.changed[path] = true;
+            stat.commands += 0;
+          }
+          if (info.tag === '跑') stat.commands += 1;
+        }
+      }
+      stat.fileCount = Object.keys(stat.files).length;
+      stat.changedCount = Object.keys(stat.changed).length;
+      stat.changedList = Object.keys(stat.changed);
+      return stat;
+    }
+
+    // ------------------------------------------------------------------ 样式
+
+    var COLORS = {
+      ok: 'var(--dsw-alias-state-success-primary, #22a06b)',
+      error: 'var(--dsw-alias-state-error-primary, #d64545)',
+      running: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
+      text: 'var(--dsw-alias-label-primary, inherit)',
+      dim: 'var(--dsw-alias-label-tertiary, rgba(127,127,127,0.9))',
+      dimmer: 'var(--dsw-alias-label-caption, rgba(127,127,127,0.75))',
+      border: 'var(--dsw-alias-border-l2, rgba(127,127,127,0.22))',
+      soft: 'var(--dsw-alias-border-l1, rgba(127,127,127,0.14))',
+      card: 'var(--dsw-alias-bg-layer-1, rgba(127,127,127,0.04))',
+      card2: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.07))',
+      mono: 'var(--dsw-alias-markdown-code-block, rgba(127,127,127,0.10))',
+      link: 'var(--dsw-alias-link, #2f7dd1)',
+      edge: 'var(--dsw-alias-border-l3, rgba(127,127,127,0.34))',
+      page: 'transparent',
+      hover: 'var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.10))',
+      accent: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
+      accentSoft: 'rgba(47,125,209,0.12)',
+      errorSoft: 'rgba(214,69,69,0.10)',
+    };
+
+    var TAG_COLOR = {
+      看: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
+      写: 'var(--dsw-alias-state-success-primary, #22a06b)',
+      改: 'var(--dsw-alias-state-warn-primary, #c98a12)',
+      跑: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
+      搜: 'var(--dsw-alias-state-business-tertiary, #6a8fd0)',
+      找: 'var(--dsw-alias-state-business-tertiary, #6a8fd0)',
+      网: 'var(--dsw-alias-state-business-tertiary, #6a8fd0)',
+      交: 'var(--dsw-alias-state-success-primary, #22a06b)',
+      派: 'var(--dsw-alias-state-warn-primary, #c98a12)',
+      问: 'var(--dsw-alias-state-warn-primary, #c98a12)',
+      图: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
+      记: 'var(--dsw-alias-label-secondary, #666)',
+      技: 'var(--dsw-alias-label-secondary, #666)',
+      理: 'var(--dsw-alias-label-secondary, #666)',
+      远: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
+      页: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
+      后: 'var(--dsw-alias-label-secondary, #666)',
+      忆: 'var(--dsw-alias-label-secondary, #666)',
+      用: 'var(--dsw-alias-label-secondary, #666)',
+      做: 'var(--dsw-alias-label-secondary, #666)',
+    };
+
+    var tagStyle = function (tag) {
+      return {
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: 18,
+        height: 18,
+        borderRadius: 5,
+        fontSize: 11,
+        lineHeight: 1,
+        flex: '0 0 auto',
+        marginTop: 1,
+        color: '#fff',
+        background: TAG_COLOR[tag] || COLORS.dim,
+        fontWeight: 600,
+      };
+    };
+
+    var dotStyle = function (status) {
+      var color = status === 'error' ? COLORS.error : status === 'running' ? COLORS.running : COLORS.ok;
+      return {
+        width: 6,
+        height: 6,
+        borderRadius: 99,
+        background: color,
+        flex: '0 0 auto',
+        marginTop: 6,
+        opacity: status === 'running' ? 0.85 : 1,
+      };
+    };
+
+    // ---------------------------------------------------------------- 组件
+
+    function Chip(props) {
+      return h(
+        'span',
+        {
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            padding: '2px 8px',
+            borderRadius: 999,
+            border: '1px solid ' + COLORS.soft,
+            background: COLORS.card2,
+            fontSize: 11.5,
+            color: COLORS.dim,
+            whiteSpace: 'nowrap',
+          },
+        },
+        props.children,
+      );
+    }
+
+    /** 统计小卡片：一个大数字 + 一句说明。 */
+    function StatCard(props) {
+      return h(
+        'div',
+        {
+          style: {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 1,
+            minWidth: 0,
+            padding: '8px 11px 7px',
+            border: '1px solid ' + COLORS.soft,
+            borderRadius: 10,
+            background: COLORS.card,
+          },
+        },
+        h(
+          'div',
+          {
+            style: {
+              fontSize: 18,
+              fontWeight: 650,
+              lineHeight: 1.25,
+              color: props.tone || COLORS.text,
+              letterSpacing: 0.2,
+              whiteSpace: 'nowrap',
+            },
+          },
+          props.value,
+        ),
+        h(
+          'div',
+          {
+            style: {
+              fontSize: 11,
+              color: COLORS.dimmer,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            },
+          },
+          props.label,
+        ),
+      );
+    }
+
+    /** 动过的文件，做成一张卡片，文件名后面带完整路径的悬浮提示。 */
+    function FilesCard(props) {
+      var list = props.list || [];
+      return h(
+        'div',
+        {
+          style: {
+            border: '1px solid ' + COLORS.soft,
+            borderRadius: 10,
+            background: COLORS.card,
+            padding: '9px 11px 8px',
+            maxWidth: 720,
+          },
+        },
+        h('div', { style: { fontSize: 11, color: COLORS.dimmer, marginBottom: 6 } }, '动过的文件 ' + list.length + ' 个'),
+        h(
+          'div',
+          { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
+          list.slice(0, 24).map(function (path) {
+            return h(
+              'span',
+              {
+                key: path,
+                title: path,
+                style: {
+                  fontSize: 11.5,
+                  color: COLORS.dim,
+                  background: COLORS.card2,
+                  border: '1px solid ' + COLORS.soft,
+                  borderRadius: 6,
+                  padding: '1px 7px',
+                  fontFamily: 'ui-monospace, Menlo, Consolas, monospace',
+                  maxWidth: 220,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                },
+              },
+              baseName(path),
+            );
+          }),
+          list.length > 24 ? h('span', { style: { fontSize: 11.5, color: COLORS.dimmer } }, '等 ' + list.length + ' 个') : null,
+        ),
+      );
+    }
+
+    function ActionRow(props) {
+      var action = props.action;
+      var info = describeAction(action);
+      var [open, setOpen] = useState(false);
+      var detail = info.detail || action.raw || action.output || '';
+      var expandable = !!detail || action.status === 'error';
+      var statusText = action.status === 'error' ? '失败' : action.status === 'running' ? '进行中' : '';
+
+      return h(
+        'div',
+        { style: { padding: '3px 0' } },
+        h(
+          'div',
+          {
+            onClick: expandable
+              ? function () {
+                  setOpen(!open);
+                }
+              : undefined,
+            style: {
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: 8,
+              cursor: expandable ? 'pointer' : 'default',
+            },
+          },
+          h('span', { style: tagStyle(info.tag) }, info.tag),
+          h(
+            'span',
+            {
+              style: {
+                fontSize: 12.5,
+                lineHeight: 1.7,
+                color: COLORS.text,
+                wordBreak: 'break-word',
+                flex: '1 1 auto',
+                minWidth: 0,
+                display: '-webkit-box',
+                WebkitLineClamp: 2,
+                WebkitBoxOrient: 'vertical',
+                overflow: 'hidden',
+              },
+            },
+            info.text,
+          ),
+          action.duration
+            ? h('span', { style: { fontSize: 11.5, color: COLORS.dimmer, whiteSpace: 'nowrap', marginTop: 3 } }, durationOf(action.duration))
+            : null,
+          statusText
+            ? h(
+                'span',
+                {
+                  style: {
+                    fontSize: 11.5,
+                    whiteSpace: 'nowrap',
+                    marginTop: 3,
+                    color: action.status === 'error' ? COLORS.error : COLORS.running,
+                  },
+                },
+                statusText,
+              )
+            : null,
+        ),
+        action.status === 'error' && action.error && !open
+          ? h('div', { style: { fontSize: 12, color: COLORS.error, marginLeft: 26, marginTop: 1 } }, clip(action.error, 220))
+          : null,
+        open && detail
+          ? h(
+              'div',
+              {
+                style: {
+                  marginLeft: 26,
+                  marginTop: 4,
+                  padding: '7px 9px',
+                  borderRadius: 6,
+                  background: COLORS.mono,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                  fontSize: 11.5,
+                  lineHeight: 1.6,
+                  color: COLORS.dim,
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-all',
+                  maxHeight: 220,
+                  overflow: 'auto',
+                },
+              },
+              clip(action.status === 'error' ? action.error || detail : detail, 1200),
+            )
+          : null,
+      );
+    }
+
+    /** 一轮里的动作按类型数一数，拼成一句人话，例如“看了 8 个文件、跑了 3 条命令、改了 1 个文件”。 */
+    function turnSummary(turn) {
+      var actions = turn.actions || [];
+      var counts = { 看: 0, 写: 0, 改: 0, 跑: 0, 找: 0, 搜: 0, 网: 0, 派: 0 };
+      var failed = 0;
+      var files = {};
+      var fileCount = 0;
+      for (var i = 0; i < actions.length; i++) {
+        var action = actions[i];
+        var tag = describeAction(action).tag;
+        if (tag in counts) counts[tag] += 1;
+        if (action.status === 'error') failed += 1;
+        if (tag === '写' || tag === '改') {
+          var args = action.args && typeof action.args === 'object' ? action.args : {};
+          var file = args.path || args.file_path || args.filePath || args.file || '';
+          var key = typeof file === 'string' ? file : '';
+          if (key && !files[key]) {
+            files[key] = true;
+            fileCount += 1;
+          }
+        }
+      }
+      var parts = [];
+      if (counts['看']) parts.push('看了 ' + counts['看'] + ' 次文件');
+      if (counts['找'] || counts['搜']) parts.push('翻查了 ' + (counts['找'] + counts['搜']) + ' 次目录/代码');
+      if (counts['跑']) parts.push('跑了 ' + counts['跑'] + ' 条命令');
+      if (counts['网']) parts.push('上了 ' + counts['网'] + ' 次网');
+      if (counts['写'] || counts['改']) {
+        var touched = fileCount || counts['写'] + counts['改'];
+        parts.push('动了 ' + touched + ' 个文件');
+      }
+      if (counts['派']) parts.push('派了 ' + counts['派'] + ' 个小助手');
+      if (failed) parts.push('失败 ' + failed + ' 次');
+      if (!parts.length) return '';
+      return '这轮：' + parts.join('，');
+    }
+
+    /** 兜底复制：剪贴板 API 不可用时用隐藏的 textarea + execCommand。 */
+    function fallbackCopy(text) {
+      try {
+        var area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.top = '-1000px';
+        document.body.appendChild(area);
+        area.select();
+        var ok = document.execCommand('copy');
+        document.body.removeChild(area);
+        return !!ok;
+      } catch (error) {
+        return false;
+      }
+    }
+
+    /** 把整个工作台拼成纯文字，方便复制到笔记或聊天窗口。 */
+    function buildDigest(turns, stat, cwd, title) {
+      var lines = [];
+      lines.push('AI 工作台' + (title ? ' · ' + title : ''));
+      if (cwd) lines.push('文件夹：' + cwd);
+      var head = [stat.turns + ' 轮对话', stat.actions + ' 个动作'];
+      if (stat.changedCount) head.push('改了 ' + stat.changedCount + ' 个文件');
+      if (stat.commands) head.push('跑了 ' + stat.commands + ' 条命令');
+      if (stat.failed) head.push('失败 ' + stat.failed + ' 次');
+      if (stat.start && stat.end && stat.end > stat.start) head.push('共 ' + durationOf(stat.end - stat.start));
+      lines.push(head.join('，'));
+      lines.push('');
+      for (var i = 0; i < turns.length; i++) {
+        var turn = turns[i];
+        lines.push('第 ' + turn.index + ' 轮  ' + clockOf(turn.time));
+        lines.push('问：' + clip((turn.prompt || '').replace(/\s+/g, ' ').trim(), 200));
+        var brief = turnSummary(turn);
+        if (brief) lines.push(brief);
+        var actions = turn.actions || [];
+        for (var j = 0; j < actions.length; j++) {
+          var action = actions[j];
+          var described = describeAction(action);
+          var tail = action.status === 'error' ? '（失败）' : action.duration ? '（' + durationOf(action.duration) + '）' : '';
+          lines.push('  - ' + described.text + tail);
+        }
+        if (turn.errors && turn.errors.length) lines.push('出错了：' + clip(turn.errors.join('；'), 200));
+        var conclusion = turn.texts && turn.texts.length ? turn.texts[turn.texts.length - 1] : '';
+        if (conclusion) lines.push('答：' + clip(conclusion.replace(/\s+/g, ' ').trim(), 300));
+        lines.push('');
+      }
+      return lines.join('\n');
+    }
+    /** 把一段回答压成一句能读的结论：去掉代码块、链接、markdown 记号，取第一句像样的话。 */
+    function firstSentence(text) {
+      var clean = String(text || '')
+        .replace(/\r/g, '')
+        .replace(/```[\s\S]*?```/g, '\n')
+        .replace(/`([^`]*)`/g, '$1')
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/^#{1,6}\s*/gm, '')
+        .replace(/^\s*[-*+]\s+/gm, '')
+        .replace(/^\s*\d+[.)、]\s*/gm, '')
+        .replace(/\*\*|__/g, '')
+        .replace(/[ \t]+/g, ' ');
+      var lines = clean.split(/[。！？!?\n]+/);
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].replace(/\s+/g, ' ').trim();
+        if (line.length >= 8) return line;
+      }
+      return '';
+    }
+
+    /** 这一轮动过几个文件（去重，只算个数量，不列名字）。 */
+    function turnFileCount(turn) {
+      var seen = {};
+      var actions = (turn && turn.actions) || [];
+      for (var i = 0; i < actions.length; i++) {
+        var action = actions[i];
+        var tag = describeAction(action).tag;
+        if (tag !== '写' && tag !== '改') continue;
+        var args = action.args && typeof action.args === 'object' ? action.args : {};
+        var file = args.path || args.file_path || args.filePath || args.file || '';
+        if (typeof file === 'string' && file) seen[file] = true;
+      }
+      return Object.keys(seen).length;
+    }
+
+    /** 挑出「清单项」：以 -、*、+、1.、1、 开头的行，AI 自己列的清单基本就是它做的事。 */
+    function bulletsOf(text) {
+      var out = [];
+      var lines = String(text || '').split(/\r?\n/);
+      for (var i = 0; i < lines.length; i++) {
+        var match = /^\s{0,3}(?:[-*+]|(?:\d{1,2})[.、)])\s+(.+?)\s*$/.exec(lines[i]);
+        if (!match) continue;
+        var line = match[1]
+          .replace(/\*\*|__/g, '')
+          .replace(/`/g, '')
+          .trim();
+        if (line.length >= 4) out.push(line);
+      }
+      return out;
+    }
+
+    /** 把一条清单项压成「功能名」这种短句：标题在冒号前就用冒号前那半句。 */
+    var GENERIC_START = /^(总之|综上|总结|说明|概述|实现概述|功能点说明|这部分|以上|本次|下面是|如下|注意|备注)/;
+
+    function featureLine(raw) {
+      var text = String(raw || '')
+        .replace(/[*_]{1,3}/g, '')
+        .replace(/`/g, '')
+        .replace(/^[\s​•●○·・-]+/, '')
+        .replace(/^[0-9]{1,2}[.、)\s]*/, '')
+        .replace(/^[①-⑳❶-➓]\s*/, '')
+        .trim();
+      if (!text) return '';
+      var cut = text.indexOf('：');
+      if (cut < 0) cut = text.indexOf(':');
+      if (cut > 1 && cut <= 26) {
+        // 「功能精简：只保留四个标签」这种带小标题的，整句留着，读起来像小结
+        var head = text.slice(0, cut).trim();
+        var tail = text.slice(cut + 1).trim();
+        if (tail.length >= 6) {
+          if (GENERIC_START.test(head)) return clip(tail, 110);
+          return clip(head + '：' + tail, 110);
+        }
+        if (head.length >= 4 && !GENERIC_START.test(head)) return clip(head, 40);
+      }
+      var sentence = firstSentence(text) || text;
+      if (GENERIC_START.test(sentence)) {
+        var rest = sentence.replace(GENERIC_START, '').replace(/^[，,。:：\s]+/, '');
+        sentence = firstSentence(rest) || rest;
+      }
+      if (!sentence || GENERIC_START.test(sentence)) return '';
+      var clipped = clip(sentence, 110)
+        .replace(/[：:，,、\s]+$/, '')
+        .trim();
+      return clipped.length >= 4 ? clipped : '';
+    }
+
+    /** 去掉 markdown 记号，留一句干净的普通话。 */
+    function plainText(raw) {
+      return String(raw || '')
+        .replace(/[*_]{1,3}/g, '')
+        .replace(/`/g, '')
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/^[\s\u200b•●○·・-]+/, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    // =============================================================== 基础设施
+
+    var API_BASE = '/ai-workbench/api';
+
+    // 顶部标签：只留真用得上的四个。
+    var MODULES = [
+      { id: 'home', name: '概览' },
+      { id: 'feishu', name: '飞书消息' },
+      { id: 'sessions', name: '对话' },
+      { id: 'todos', name: '待办' },
+      { id: 'notes', name: '笔记' },
+      { id: 'vault', name: '保险箱' },
+      { id: 'search', name: '搜索' },
+    ];
+
+    var CATEGORY_LIST = [
+      { key: 'bug', label: '报错故障' },
+      { key: 'ask', label: '提问求助' },
+      { key: 'need', label: '需求排期' },
+      { key: 'notice', label: '通知同步' },
+      { key: 'other', label: '其他' },
+    ];
+
+    function categoryLabel(key) {
+      for (var i = 0; i < CATEGORY_LIST.length; i++) {
+        if (CATEGORY_LIST[i].key === key) return CATEGORY_LIST[i].label;
+      }
+      return '其他';
+    }
+
+    // 写请求排队，免得连点两次互相盖掉。
+    var writeQueue = Promise.resolve();
+
+    /** 调本机工作台接口（/ai-workbench/api 下的那套）。 */
+    function api(pathname, body) {
+      var options = { headers: {} };
+      if (body !== undefined) {
+        options.method = 'POST';
+        options.headers['Content-Type'] = 'application/json';
+        options.body = JSON.stringify(body);
+      }
+      var run = writeQueue.then(function () {
+        return fetch(API_BASE + pathname, options);
+      });
+      if (body !== undefined) {
+        writeQueue = run.then(
+          function () {},
+          function () {},
+        );
+      }
+      return run.then(function (response) {
+        return response.text().then(function (text) {
+          var payload = null;
+          try {
+            payload = text ? JSON.parse(text) : null;
+          } catch (error) {
+            payload = null;
+          }
+          if (!response.ok) throw new Error((payload && payload.error) || '接口出错：' + response.status);
+          return payload;
+        });
+      });
+    }
+
+    function openUrl(url) {
+      if (!url) return;
+      try {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      } catch (error) {
+        location.href = url;
+      }
+    }
+
+    /** 工作台数据：进面板读一次，之后每 60 秒静默刷新（飞书那边来了新消息会自己冒出来）。 */
+    function useWorkbenchData() {
+      var [state, setState] = useState({ status: 'loading', data: null, error: '' });
+      var alive = useRef(true);
+      var load = useCallback(function (quiet) {
+        return api('/state')
+          .then(function (payload) {
+            if (!alive.current) return;
+            setState({ status: 'ready', data: payload, error: '' });
+          })
+          .catch(function (error) {
+            if (!alive.current) return;
+            var message = String(error && error.message ? error.message : error);
+            setState(function (prev) {
+              if (quiet && prev.data) return Object.assign({}, prev, { error: message });
+              return { status: 'error', data: null, error: message };
+            });
+          });
+      }, []);
+      useEffect(
+        function () {
+          alive.current = true;
+          load(false);
+          var timer = setInterval(function () {
+            load(true);
+          }, 60000);
+          return function () {
+            alive.current = false;
+            clearInterval(timer);
+          };
+        },
+        [load],
+      );
+      return {
+        state: state,
+        reload: function () {
+          return load(false);
+        },
+      };
+    }
+
+    // 暗色/亮色都跟着 shell 的主题变量走，不写死颜色。
+    var DC = {
+      ok: 'var(--dsw-alias-state-success-primary, #22a06b)',
+      error: 'var(--dsw-alias-state-error-primary, #d64545)',
+      running: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
+      text: 'var(--dsw-alias-label-primary, inherit)',
+      dim: 'var(--dsw-alias-label-tertiary, rgba(127,127,127,0.9))',
+      dimmer: 'var(--dsw-alias-label-caption, rgba(127,127,127,0.75))',
+      border: 'var(--dsw-alias-border-l2, rgba(127,127,127,0.22))',
+      soft: 'var(--dsw-alias-border-l1, rgba(127,127,127,0.14))',
+      edge: 'var(--dsw-alias-border-l3, rgba(127,127,127,0.34))',
+      card: 'var(--dsw-alias-bg-layer-1, rgba(127,127,127,0.04))',
+      card2: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.07))',
+      mono: 'var(--dsw-alias-markdown-code-block, rgba(127,127,127,0.10))',
+      link: 'var(--dsw-alias-link, #2f7dd1)',
+      hover: 'var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.10))',
+      accent: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
+      accentSoft: 'rgba(47,125,209,0.12)',
+    };
+
+    // ---------------------------------------------------------------- 小组件
+
+    function DarkEmptyState(props) {
+      return h(
+        'div',
+        {
+          style: {
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 6,
+            padding: '26px 16px',
+            border: '1px dashed ' + DC.soft,
+            borderRadius: 12,
+            background: DC.card,
+          },
+        },
+        h('span', { style: { fontSize: 12.5, color: DC.dim } }, props.title || '这里还空着'),
+        props.hint
+          ? h(
+              'span',
+              {
+                style: { fontSize: 11.5, color: DC.dimmer, textAlign: 'center', lineHeight: 1.8, maxWidth: 440 },
+              },
+              props.hint,
+            )
+          : null,
+      );
+    }
+
+    function Card(props) {
+      var collapsible = props.collapsible !== false && !!props.title;
+      var [open, setOpen] = useState(props.open !== false);
+      return h(
+        'section',
+        {
+          style: {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            border: '1px solid ' + DC.soft,
+            borderRadius: 12,
+            background: DC.card,
+            padding: '10px 12px',
+            minWidth: 0,
+          },
+        },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 7, minHeight: 20 } },
+          props.icon || null,
+          h('span', { style: { fontSize: 12, fontWeight: 620, color: DC.dim, letterSpacing: '0.3px' } }, props.title),
+          h('span', { style: { flex: '1 1 auto' } }),
+          props.extra || null,
+          collapsible
+            ? h(
+                'button',
+                {
+                  onClick: function () {
+                    setOpen(!open);
+                  },
+                  title: open ? '收起' : '展开',
+                  style: {
+                    border: 'none',
+                    background: 'transparent',
+                    color: DC.dimmer,
+                    cursor: 'pointer',
+                    padding: 2,
+                    display: 'flex',
+                    alignItems: 'center',
+                  },
+                },
+                h(IconChevron, { size: 12, open: open }),
+              )
+            : null,
+        ),
+        open ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 } }, props.children) : null,
+      );
+    }
+
+    function GhostButton(props) {
+      var [hover, setHover] = useState(false);
+      var danger = props.tone === 'danger';
+      var color = props.disabled ? DC.dimmer : danger ? DC.error : props.active ? DC.accent : DC.dim;
+      return h(
+        'button',
+        {
+          title: props.title || '',
+          disabled: !!props.disabled,
+          onClick: props.disabled ? undefined : props.onClick,
+          onMouseEnter: function () {
+            setHover(true);
+          },
+          onMouseLeave: function () {
+            setHover(false);
+          },
+          style: {
+            border: '1px solid ' + DC.soft,
+            borderRadius: 8,
+            background: props.active ? DC.accentSoft : hover && !props.disabled ? DC.hover : 'transparent',
+            color: color,
+            fontSize: 11.5,
+            fontFamily: 'inherit',
+            padding: '5px 10px',
+            cursor: props.disabled ? 'default' : 'pointer',
+            whiteSpace: 'nowrap',
+            transition: 'background .15s ease, color .15s ease',
+          },
+        },
+        props.children,
+      );
+    }
+
+    function TextInput(props) {
+      return h('input', {
+        value: props.value === undefined || props.value === null ? '' : props.value,
+        type: props.type || 'text',
+        placeholder: props.placeholder || '',
+        spellCheck: false,
+        onChange: function (event) {
+          if (props.onChange) props.onChange(event.target.value);
+        },
+        onKeyDown: props.onKeyDown,
+        style: Object.assign(
+          {
+            border: '1px solid ' + DC.soft,
+            borderRadius: 8,
+            background: DC.card2,
+            color: DC.text,
+            fontSize: 12,
+            fontFamily: 'inherit',
+            padding: '6px 9px',
+            outline: 'none',
+            boxSizing: 'border-box',
+          },
+          props.style || {},
+        ),
+      });
+    }
+
+    function Icon(props) {
+      var size = props.size || 14;
+      return h(
+        'svg',
+        {
+          width: size,
+          height: size,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: props.color || 'currentColor',
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          style: { display: 'block', flex: '0 0 auto' },
+        },
+        props.path,
+      );
+    }
+
+    function IconSearch(props) {
+      return h(
+        'svg',
+        {
+          width: props.size || 14,
+          height: props.size || 14,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: props.color || 'currentColor',
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          style: { display: 'block', flex: '0 0 auto' },
+        },
+        h('circle', { cx: 11, cy: 11, r: 6.4 }),
+        h('path', { d: 'M16 16 21 21' }),
+      );
+    }
+
+    function IconGrid(props) {
+      return h(
+        'svg',
+        {
+          width: props.size || 14,
+          height: props.size || 14,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: props.color || 'currentColor',
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          style: { display: 'block', flex: '0 0 auto' },
+        },
+        h('rect', { x: 3.4, y: 3.4, width: 7.2, height: 7.2, rx: 1.8 }),
+        h('rect', { x: 13.4, y: 3.4, width: 7.2, height: 7.2, rx: 1.8 }),
+        h('rect', { x: 3.4, y: 13.4, width: 7.2, height: 7.2, rx: 1.8 }),
+        h('rect', { x: 13.4, y: 13.4, width: 7.2, height: 7.2, rx: 1.8 }),
+      );
+    }
+
+    function IconChat(props) {
+      return h(
+        'svg',
+        {
+          width: props.size || 14,
+          height: props.size || 14,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: props.color || 'currentColor',
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          style: { display: 'block', flex: '0 0 auto' },
+        },
+        h('path', { d: 'M20.5 12.2c0 3.9-3.8 7-8.5 7-1 0-2-.14-2.9-.4L4 21l1.3-3.5A6.5 6.5 0 0 1 3.5 12.2c0-3.9 3.8-7 8.5-7s8.5 3.1 8.5 7Z' }),
+      );
+    }
+
+    function IconCheck(props) {
+      return h(
+        'svg',
+        {
+          width: props.size || 14,
+          height: props.size || 14,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: props.color || 'currentColor',
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          style: { display: 'block', flex: '0 0 auto' },
+        },
+        h('path', { d: 'M4.5 12.5 9.5 17.5 19.5 7' }),
+      );
+    }
+
+    function IconNote(props) {
+      return h(
+        'svg',
+        {
+          width: props.size || 14,
+          height: props.size || 14,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: props.color || 'currentColor',
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          style: { display: 'block', flex: '0 0 auto' },
+        },
+        h('path', { d: 'M6 3.5h8.5L19 8v12.5H6z' }),
+        h('path', { d: 'M14 3.6V8h4.4' }),
+      );
+    }
+
+    function IconLock(props) {
+      return h(
+        'svg',
+        {
+          width: props.size || 14,
+          height: props.size || 14,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: props.color || 'currentColor',
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          style: { display: 'block', flex: '0 0 auto' },
+        },
+        h('rect', { x: 4.6, y: 10.4, width: 14.8, height: 9.6, rx: 2.2 }),
+        h('path', { d: 'M8.2 10.2V7.6a3.8 3.8 0 0 1 7.6 0v2.6' }),
+      );
+    }
+
+    function IconPlus(props) {
+      return h(
+        'svg',
+        {
+          width: props.size || 14,
+          height: props.size || 14,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: props.color || 'currentColor',
+          strokeWidth: 1.8,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          style: { display: 'block', flex: '0 0 auto' },
+        },
+        h('path', { d: 'M12 5.5v13M5.5 12h13' }),
+      );
+    }
+
+    function IconChevron(props) {
+      var open = props.open !== false;
+      return h(
+        'svg',
+        {
+          width: props.size || 12,
+          height: props.size || 12,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: props.color || 'currentColor',
+          strokeWidth: 2,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          style: { display: 'block', flex: '0 0 auto', transform: open ? 'rotate(90deg)' : 'none', transition: 'transform .15s ease' },
+        },
+        h('path', { d: 'M9.5 5.5 16 12l-6.5 6.5' }),
+      );
+    }
+
+    // 飞书的「鸟」轮廓，够像就行。
+    function IconFeishu(props) {
+      return h(
+        'svg',
+        {
+          width: props.size || 14,
+          height: props.size || 14,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: props.color || 'currentColor',
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          style: { display: 'block', flex: '0 0 auto' },
+        },
+        h('path', { d: 'M3.6 13.4c3.2-.5 5.4-2.2 7-4.9 1.6-2.7 4.2-4 8.2-3.6-1 3.9-2.7 6.7-5.2 8.4-2.3 1.6-4.9 2.1-7.8 1.5Z' }),
+        h('path', { d: 'M4 19.4c4.2.8 7.6-.2 10.2-3' }),
+      );
+    }
+
+    function SectionTitle(props) {
+      return h(
+        'div',
+        { style: { display: 'flex', alignItems: 'center', gap: 7, margin: '2px 0 0' } },
+        h('span', { style: { fontSize: 11.5, fontWeight: 620, color: DC.dimmer, letterSpacing: '0.4px' } }, props.title),
+        h('span', { style: { flex: '1 1 auto', height: 1, background: DC.soft } }),
+        props.extra || null,
+      );
+    }
+
+    function TodoRow(props) {
+      var item = props.item || {};
+      var [hover, setHover] = useState(false);
+      return h(
+        'div',
+        {
+          onMouseEnter: function () {
+            setHover(true);
+          },
+          onMouseLeave: function () {
+            setHover(false);
+          },
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '5px 6px',
+            borderRadius: 7,
+            background: hover ? DC.hover : 'transparent',
+          },
+        },
+        h(
+          'button',
+          {
+            onClick: function () {
+              props.onToggle(item);
+            },
+            title: item.done ? '标记为没做完' : '标记为做完',
+            style: {
+              width: 15,
+              height: 15,
+              flex: '0 0 auto',
+              borderRadius: 5,
+              border: '1px solid ' + (item.done ? DC.ok : DC.edge),
+              background: item.done ? DC.ok : 'transparent',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 0,
+            },
+          },
+          item.done ? h(IconCheck, { size: 10, color: '#fff' }) : null,
+        ),
+        h(
+          'span',
+          {
+            style: {
+              flex: '1 1 auto',
+              minWidth: 0,
+              fontSize: 12,
+              color: item.done ? DC.dimmer : DC.text,
+              textDecoration: item.done ? 'line-through' : 'none',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            },
+          },
+          item.text,
+        ),
+        hover && props.onDelete
+          ? h(
+              'button',
+              {
+                onClick: function () {
+                  props.onDelete(item);
+                },
+                style: { border: 'none', background: 'transparent', color: DC.dimmer, cursor: 'pointer', fontSize: 11 },
+              },
+              '删',
+            )
+          : null,
+      );
+    }
+
+    // =============================================================== 首页
+
+    function HomeView(props) {
+      var data = props.data || {};
+      var feishu = data.feishu || { enabled: false, unread: 0, todo: 0, total: 0, recent: [] };
+      var feishuRecent = (feishu.recent || []).slice().reverse();
+      var feishuTodo = feishuRecent.filter(function (row) {
+        return row.status !== 'done';
+      });
+      var sessions = props.sessions || [];
+
+      var todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+      var todayCount = sessions.filter(function (row) {
+        return (row.updatedAt || 0) >= todayStart.getTime();
+      }).length;
+      var recent = sessions.slice(0, 7);
+
+      var countPill = function (text, color) {
+        return h(
+          'span',
+          {
+            style: {
+              fontSize: 10.5,
+              color: color || DC.dimmer,
+              background: DC.card2,
+              border: '1px solid ' + DC.soft,
+              borderRadius: 999,
+              padding: '1px 8px',
+              whiteSpace: 'nowrap',
+            },
+          },
+          text,
+        );
+      };
+
+      var jump = function (id, text) {
+        return h(
+          'button',
+          {
+            onClick: function () {
+              props.go(id);
+            },
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 3,
+              border: 'none',
+              background: 'transparent',
+              color: DC.dimmer,
+              fontSize: 11,
+              fontFamily: 'inherit',
+              cursor: 'pointer',
+              padding: '0 2px',
+            },
+          },
+          text,
+          h(IconChevron, { size: 10, open: true }),
+        );
+      };
+
+      var hero = h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 6, padding: '2px 2px 0' } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 19, fontWeight: 650, color: DC.text, letterSpacing: '-0.2px' } }, greetingText()),
+          h('span', { style: { fontSize: 11.5, color: DC.dimmer } }, dateText()),
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+          countPill('飞书待处理 ' + feishuTodo.length + ' 条', feishuTodo.length ? DC.accent : DC.dimmer),
+          countPill('未读 ' + (feishu.unread || 0) + ' 条'),
+          countPill('今天动过 ' + todayCount + ' 段对话'),
+          h('span', { style: { flex: '1 1 auto' } }),
+          feishu.enabled
+            ? null
+            : h(
+                'button',
+                {
+                  onClick: function () {
+                    props.go('feishu');
+                  },
+                  style: {
+                    border: '1px solid ' + DC.soft,
+                    background: DC.accentSoft,
+                    color: DC.accent,
+                    borderRadius: 8,
+                    fontSize: 11,
+                    fontFamily: 'inherit',
+                    padding: '3px 9px',
+                    cursor: 'pointer',
+                  },
+                },
+                '打开飞书收集',
+              ),
+        ),
+      );
+
+      // 待办：逾期与今天固定首屏（设计稿要求）
+      var todoList = data.todos || [];
+      var iso = new Date().toISOString().slice(0, 10);
+      var todoOpen = todoList.filter(function (row) {
+        return !row.done && row.status !== 'done' && row.status !== 'cancelled';
+      });
+      var overdue = todoOpen.filter(function (row) {
+        return row.due && row.due < iso;
+      });
+      var dueToday = todoOpen.filter(function (row) {
+        return row.due === iso;
+      });
+      var todoPill = function (row) {
+        return h(
+          'div',
+          {
+            key: row.id,
+            onClick: function () {
+              props.go('todos');
+            },
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              fontSize: 12,
+              padding: '4px 0',
+              cursor: 'pointer',
+              borderBottom: '1px solid ' + DC.soft,
+            },
+          },
+          h('span', { style: { width: 6, height: 6, borderRadius: 999, background: URGENCY_COLORS[row.priority] || DC.dimmer } }),
+          h('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.text),
+          h('span', { style: { fontSize: 10.5, color: row.due < iso ? DC.error : '#d99a2b' } }, row.due || ''),
+        );
+      };
+
+      var blocks = [];
+
+      if (overdue.length || dueToday.length) {
+        blocks.push(
+          h(
+            Card,
+            {
+              key: 'todos-today',
+              title: overdue.length ? '逾期与今天' : '今天到期',
+              icon: h(IconCheck, { size: 13, color: overdue.length ? DC.error : DC.accent }),
+              collapsible: false,
+              open: true,
+              extra: h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                overdue.length ? countPill('逾期 ' + overdue.length, DC.error) : null,
+                dueToday.length ? countPill('今天 ' + dueToday.length, '#d99a2b') : null,
+                jump('todos', '全部'),
+              ),
+            },
+            h('div', { style: { display: 'flex', flexDirection: 'column' } }, overdue.concat(dueToday).slice(0, 5).map(todoPill)),
+          ),
+        );
+      }
+
+      blocks.push(
+        h(
+          Card,
+          {
+            key: 'feishu',
+            title: '飞书待处理',
+            icon: h(IconFeishu, { size: 13 }),
+            collapsible: false,
+            open: true,
+            extra: h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+              countPill(feishuTodo.length + ' 条'),
+              jump('feishu', '全部'),
+            ),
+          },
+          feishuRecent.length
+            ? h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: 1 } },
+                feishuRecent.slice(0, 6).map(function (row) {
+                  var done = row.status === 'done';
+                  return h(ListRow, {
+                    key: row.id,
+                    title: (row.chatName || '飞书') + ' · ' + String(row.text || '').replace(/\s+/g, ' ').slice(0, 46),
+                    hint: done ? '已处理' : categoryLabel(row.category),
+                    right: clockOf(row.time),
+                    dim: done,
+                    onClick: function () {
+                      props.go('feishu');
+                    },
+                  });
+                }),
+              )
+            : h(
+                'div',
+                { style: { fontSize: 12, color: DC.dimmer, lineHeight: 1.8 } },
+                feishu.enabled
+                  ? '暂时没有 @ 你或私聊你的消息。有新消息会自己出现在这里。'
+                  : '飞书消息收集还没开。去「飞书消息」标签页把开关打开。',
+              ),
+        ),
+      );
+
+      var lower = h(
+        'div',
+        {
+          style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 14, alignItems: 'start' },
+        },
+        h(
+          Card,
+          {
+            title: '最近的对话',
+            icon: h(IconChat, { size: 13 }),
+            collapsible: false,
+            open: true,
+            extra: jump('sessions', '全部'),
+          },
+          recent.length
+            ? h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: 1 } },
+                recent.map(function (row) {
+                  return h(ListRow, {
+                    key: row.id,
+                    title: row.displayTitle || row.title || '没有标题的对话',
+                    hint: shortPath(row.cwd || ''),
+                    right: clockOf(row.updatedAt),
+                    onClick: function () {
+                      props.openSession(row.id);
+                    },
+                  });
+                }),
+              )
+            : h('div', { style: { fontSize: 12, color: DC.dimmer } }, '还没有对话记录'),
+        ),
+        h(
+          Card,
+          { title: '常用工具', icon: h(IconGrid, { size: 13 }), collapsible: false, open: true },
+          h(
+            'div',
+            { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
+            [
+              { id: 'feishu', name: '飞书消息', icon: IconFeishu },
+              { id: 'sessions', name: '会话记录', icon: IconChat },
+              { id: 'search', name: '全局搜索', icon: IconSearch },
+            ].map(function (item) {
+              return h(
+                'button',
+                {
+                  key: item.id,
+                  onClick: function () {
+                    props.go(item.id);
+                  },
+                  style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 7,
+                    border: '1px solid ' + DC.soft,
+                    background: DC.card2,
+                    color: DC.dim,
+                    borderRadius: 10,
+                    padding: '8px 12px',
+                    fontSize: 12,
+                    fontFamily: 'inherit',
+                    cursor: 'pointer',
+                  },
+                },
+                h(item.icon, { size: 13, color: DC.dim }),
+                item.name,
+              );
+            }),
+          ),
+        ),
+      );
+
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
+        hero,
+        props.collapsed
+          ? h(
+              'div',
+              { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
+              CATEGORY_LIST.map(function (category) {
+                var rows = feishuRecent.filter(function (row) {
+                  return (row.category || 'other') === category.key && row.status !== 'done';
+                });
+                return h(
+                  GhostButton,
+                  {
+                    key: category.key,
+                    onClick: function () {
+                      props.go('feishu');
+                    },
+                  },
+                  category.label + ' · ' + rows.length,
+                );
+              }),
+            )
+          : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } }, blocks),
+        lower,
+      );
+    }
+
+    // =============================================================== 飞书消息
+
+    function FeishuToggle(props) {
+      var on = !!(props.value !== undefined ? props.value : props.on);
+      return h(
+        'button',
+        {
+          onClick: function () {
+            if (props.onChange) props.onChange(!on);
+          },
+          title: props.title || '',
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 7,
+            border: '1px solid ' + (on ? DC.accent : DC.soft),
+            background: on ? DC.accentSoft : 'transparent',
+            color: on ? DC.accent : DC.dim,
+            borderRadius: 999,
+            padding: '3px 10px 3px 4px',
+            fontFamily: 'inherit',
+            fontSize: 11.5,
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+          },
+        },
+        h('span', {
+          style: {
+            width: 26,
+            height: 15,
+            borderRadius: 999,
+            background: on ? DC.accent : DC.edge,
+            position: 'relative',
+            display: 'inline-block',
+            transition: 'background .15s ease',
+          },
+        }, h('span', {
+          style: {
+            position: 'absolute',
+            top: 2,
+            left: on ? 13 : 2,
+            width: 11,
+            height: 11,
+            borderRadius: 999,
+            background: '#fff',
+            transition: 'left .15s ease',
+          },
+        })),
+        props.label || (on ? '开着' : '关着'),
+      );
+    }
+
+    // ================================================== 飞书消息（分诊工作台）
+    //
+    // 版式参考经典三栏邮件客户端 + Superhuman 的键盘分诊：
+    //   L1 会话栏 264px / L2 消息列表 388px / L3 阅读窗 flex / L4 AI 面板 336px
+    // 三处计数不再打架：会话栏、分类 chips、状态条各管一层，数字来源一致。
+
+    var CAT_COLORS = { bug: '#d64545', ask: '#d99a2b', need: '#2f7dd1', notice: '#2aa9a0', other: '#8a8f98' };
+    var CAT_ORDER = ['bug', 'ask', 'need', 'notice', 'other'];
+    var URGENCY_COLORS = { P0: '#d64545', P1: '#d99a2b', P2: '#8a8f98' };
+
+    function catColor(key) {
+      return CAT_COLORS[key] || CAT_COLORS.other;
+    }
+
+    function dayGap(ms) {
+      var value = Number(ms) || 0;
+      if (!value) return '';
+      var diff = Date.now() - value;
+      if (diff < 60000) return '刚刚';
+      if (diff < 3600000) return Math.floor(diff / 60000) + ' 分钟前';
+      if (diff < 86400000) return Math.floor(diff / 3600000) + ' 小时前';
+      return Math.floor(diff / 86400000) + ' 天前';
+    }
+
+    function cleanPlaceholders(text) {
+      return String(text || '')
+        .replace(/\[img\]/gi, '图片')
+        .replace(/\[media\]/gi, '视频')
+        .replace(/\[图片\]/g, '图片')
+        .replace(/\[文件\]/g, '文件')
+        .replace(/\[语音\]/g, '语音')
+        .replace(/\[视频\]/g, '视频')
+        .replace(/\[表情\]/g, '表情')
+        .replace(/\[卡片\]/g, '卡片')
+        .replace(/\[富文本\]/g, '富文本消息')
+        .replace(/\[(image|file|audio|sticker|interactive|share_chat|share_user|system|post)\]/gi, '消息');
+    }
+
+    /** 消息性质标签：AI 判过用 AI 的（sum.n），否则按分类/会话/关键词兜底。 */
+    function sceneOf(row, sum) {
+      if (sum && sum.n) return sum.n;
+      var cat = row && row.category;
+      if (cat === 'notice') return '通知';
+      if (cat === 'bug' || cat === 'ask' || cat === 'need') return '事务';
+      var text = String((row && row.text) || '');
+      if (row && row.chatType === 'p2p' && /(哈哈|呵呵|游戏|电影|吃饭|周末|玩|段子|搞笑|🎮|😄)/.test(text)) return '娱乐';
+      if (row && row.chatType === 'group') return '事务';
+      return '闲聊';
+    }
+
+    function messageTitle(row) {
+      var raw = String((row && row.text) || '').replace(/^\s*@\S+\s*/g, '').replace(/\s+$/, '');
+      var line = raw.split('\n')[0] || '';
+      line = cleanPlaceholders(line);
+      return line.length > 64 ? line.slice(0, 64) + '…' : line || '（无正文）';
+    }
+
+    function senderOf(row) {
+      return (row && (row.senderName || (row.mentions && row.mentions[0] && row.mentions[0].name))) || '未知';
+    }
+
+    function isMeRow(row, meId) {
+      return !!(meId && row && row.senderId && row.senderId === meId);
+    }
+
+    function mentionsMe(row, meId, botId) {
+      var list = (row && row.mentions) || [];
+      return list.some(function (item) {
+        var raw = item && item.id;
+        var id = raw && typeof raw === 'object' ? raw.open_id || raw.id || '' : raw || '';
+        return (meId && id === meId) || (botId && id === botId);
+      });
+    }
+
+    /** 行主标签：私聊看对方（会话即对方），群聊看发送人；我发的群消息显示「我」。 */
+    function mainNameOf(row, meId) {
+      if (!row) return '未知';
+      if (row.chatType === 'p2p') return row.chatName || row.chatId || '私聊';
+      return isMeRow(row, meId) ? '我' : senderOf(row);
+    }
+
+    /** 行副标签：私聊标方向，群聊标群名。 */
+    function subNameOf(row, meId) {
+      if (!row) return '';
+      if (row.chatType === 'p2p') return isMeRow(row, meId) ? '我发出' : '私聊';
+      return row.chatName || row.chatId || '';
+    }
+
+    function initialOf(name) {
+      var text = String(name || '').trim();
+      if (!text) return '?';
+      // 中文取首字，英文取首字母
+      var first = text.slice(0, 1);
+      if (/[a-zA-Z]/.test(first)) return first.toUpperCase();
+      return first;
+    }
+
+    /** 头像圆点：参考图里每行左侧的彩色圆形。 */
+    function Avatar(props) {
+      var size = props.size || 30;
+      var color = props.color || DC.accent;
+      return h(
+        'span',
+        {
+          style: {
+            width: size,
+            height: size,
+            flex: '0 0 auto',
+            borderRadius: 999,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontSize: Math.round(size * 0.42),
+            fontWeight: 600,
+            color: color,
+            background: color + '1f',
+            border: '1px solid ' + color + '33',
+          },
+        },
+        initialOf(props.name),
+      );
+    }
+
+    /** 小药丸标签（分类 / 紧急度 / 计数）。 */
+    function Pill(props) {
+      var color = props.color || DC.dimmer;
+      return h(
+        'span',
+        {
+          style: {
+            flex: '0 0 auto',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            fontSize: props.size || 9.6,
+            lineHeight: '15px',
+            padding: '0 6px',
+            borderRadius: 999,
+            color: props.solid ? '#fff' : color,
+            background: props.solid ? color : color + '18',
+            border: '1px solid ' + (props.solid ? color : color + '55'),
+            whiteSpace: 'nowrap',
+          },
+        },
+        props.children || props.text,
+      );
+    }
+
+    /** 消息列表的日期分组标题（今天 / 昨天 / 具体日期）。 */
+    function dateGroupLabel(ms) {
+      var value = Number(ms) || 0;
+      if (!value) return '更早';
+      var now = new Date();
+      var day = new Date(value);
+      var startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      var startOfDay = new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime();
+      var gap = Math.round((startOfToday - startOfDay) / 86400000);
+      if (gap <= 0) return '今天';
+      if (gap === 1) return '昨天';
+      if (gap < 7) return gap + ' 天前';
+      return day.getMonth() + 1 + '月' + day.getDate() + '日';
+    }
+
+    /** 把毫秒数或 ISO 字符串统一成毫秒时间戳；解析不出来返回 0。 */
+    function stampOf(value) {
+      var n = Number(value);
+      if (n > 0) return n;
+      if (typeof value === 'string' && value) {
+        var parsed = Date.parse(value);
+        if (!isNaN(parsed)) return parsed;
+      }
+      return 0;
+    }
+
+    function FeishuStatusChip(props) {
+      var status = props.status || {};
+      var label = props.lastPollAt ? dayGap(props.lastPollAt) : '未同步';
+      var bad = !!(status.error && status.error.kind);
+      return h(
+        'span',
+        {
+          title: props.tooltip || '',
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            fontSize: 11,
+            color: bad ? DC.error : DC.dimmer,
+            background: DC.soft,
+            border: '1px solid ' + DC.soft,
+            padding: '2px 8px',
+            borderRadius: 999,
+          },
+        },
+        h('span', {
+          style: {
+            width: 6,
+            height: 6,
+            borderRadius: 999,
+            background: props.enabled ? (bad ? DC.error : DC.ok) : DC.dimmer,
+          },
+        }),
+        props.enabled ? '采集中 · ' + label : '已暂停',
+        props.nextPollAt ? h('span', { style: { color: DC.dimmer } }, ' / 下次 ' + dayGap(props.nextPollAt) + '后') : null,
+      );
+    }
+
+    /** 消息行：收件箱式——头像 + 姓名/主题两行 + 右侧时间与标签，hover 才浮出快捷操作。 */
+    function loadTodoSecState() {
+      try {
+        var parsed = JSON.parse(localStorage.getItem('aiw.todo.sec.v1') || '');
+        return { cat: parsed.cat !== false, biz: !!parsed.biz };
+      } catch (error) {
+        return { cat: true, biz: false };
+      }
+    }
+
+    function loadTreeState() {
+      try {
+        var raw = localStorage.getItem('aiw.feishu.tree.v1');
+        if (raw) return Object.assign({ root: true }, JSON.parse(raw) || {});
+      } catch (error) {}
+      return { root: true };
+    }
+
+    function mediaUrlOf(row, m) {
+      return API_BASE + '/feishu/media?id=' + encodeURIComponent(row.id) + '&key=' + encodeURIComponent(m.key || '') + '&kind=' + encodeURIComponent(m.kind || 'image');
+    }
+
+    function useInView() {
+      var ref = useRef(null);
+      var pair = useState(false);
+      var inView = pair[0];
+      var setInView = pair[1];
+      useEffect(
+        function () {
+          var node = ref.current;
+          if (!node) return undefined;
+          if (typeof IntersectionObserver !== 'function') {
+            setInView(true);
+            return undefined;
+          }
+          var obs = new IntersectionObserver(
+            function (entries) {
+              entries.forEach(function (en) {
+                if (en.isIntersecting) {
+                  setInView(true);
+                  obs.disconnect();
+                }
+              });
+            },
+            { rootMargin: '160px' },
+          );
+          obs.observe(node);
+          return function () {
+            obs.disconnect();
+          };
+        },
+        [],
+      );
+      return [ref, inView];
+    }
+
+    // 图片缩略图：进视口才请求，失败给重试卡片
+    function Thumb(props) {
+      var pair = useInView();
+      var ref = pair[0];
+      var inView = pair[1];
+      var stFail = useState(false);
+      var failed = stFail[0];
+      var setFailed = stFail[1];
+      var stRetry = useState(0);
+      var retryN = stRetry[0];
+      var setRetryN = stRetry[1];
+      var m = props.m;
+      var row = props.row;
+      var box = {
+        position: 'relative',
+        width: props.maxW,
+        height: props.maxH,
+        borderRadius: props.radius || 8,
+        overflow: 'hidden',
+        background: DC.card2,
+        border: '1px solid ' + DC.soft,
+        flex: '0 0 auto',
+      };
+      if (failed) {
+        return h(
+          'div',
+          { style: Object.assign({}, box, { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4 }) },
+          h('span', { style: { fontSize: 9.6, color: DC.dimmer } }, '图片加载失败'),
+          h(
+            'button',
+            {
+              onClick: function (ev) {
+                ev.stopPropagation();
+                setFailed(false);
+                setRetryN(retryN + 1);
+              },
+              style: { fontSize: 9.6, color: DC.accent, background: 'transparent', border: 'none', cursor: 'pointer' },
+            },
+            '重试',
+          ),
+        );
+      }
+      if (!inView) {
+        return h(
+          'div',
+          { ref: ref, style: box },
+          h('span', { style: { position: 'absolute', inset: 0, background: 'linear-gradient(90deg, transparent, rgba(127,127,127,0.16), transparent)' } }),
+        );
+      }
+      return h('img', {
+        ref: ref,
+        src: mediaUrlOf(row, m) + (retryN ? '&r=' + retryN : ''),
+        alt: '飞书图片',
+        loading: 'lazy',
+        onError: function () {
+          setFailed(true);
+        },
+        onClick: function (ev) {
+          ev.stopPropagation();
+          if (props.onOpen) props.onOpen();
+        },
+        style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block', cursor: 'zoom-in' },
+      });
+    }
+
+    var LB_BTN = {
+      fontSize: 11.5,
+      color: '#e8e8e8',
+      background: 'rgba(255,255,255,0.10)',
+      border: '1px solid rgba(255,255,255,0.22)',
+      borderRadius: 6,
+      padding: '3px 10px',
+      cursor: 'pointer',
+    };
+
+    // Lightbox：滚轮缩放 / 双击还原 / 方向键切换 / ESC 关闭
+    function Lightbox(props) {
+      var items = props.items || [];
+      var index = Math.max(0, Math.min(props.index, items.length - 1));
+      var item = items[index];
+      var stScale = useState(1);
+      var scale = stScale[0];
+      var setScale = stScale[1];
+      useEffect(
+        function () {
+          var onKey = function (ev) {
+            if (ev.key === 'Escape') {
+              ev.preventDefault();
+              ev.stopPropagation();
+              props.onClose();
+            } else if (ev.key === 'ArrowLeft') {
+              ev.preventDefault();
+              ev.stopPropagation();
+              if (index > 0) {
+                props.onIndex(index - 1);
+                setScale(1);
+              }
+            } else if (ev.key === 'ArrowRight') {
+              ev.preventDefault();
+              ev.stopPropagation();
+              if (index < items.length - 1) {
+                props.onIndex(index + 1);
+                setScale(1);
+              }
+            }
+          };
+          var node = document.getElementById('wb-lightbox');
+          var onWheel = function (ev) {
+            ev.preventDefault();
+            setScale(function (s) {
+              return Math.min(4, Math.max(0.5, s + (ev.deltaY < 0 ? 0.15 : -0.15)));
+            });
+          };
+          window.addEventListener('keydown', onKey, true);
+          if (node) node.addEventListener('wheel', onWheel, { passive: false });
+          return function () {
+            window.removeEventListener('keydown', onKey, true);
+            if (node) node.removeEventListener('wheel', onWheel);
+          };
+        },
+        [index, items.length],
+      );
+      if (!item) return null;
+      var src = mediaUrlOf(item.row, item.m);
+      return h(
+        'div',
+        {
+          id: 'wb-lightbox',
+          onClick: props.onClose,
+          style: { position: 'fixed', inset: 0, zIndex: 90, background: 'rgba(8,10,14,0.88)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12 },
+        },
+        h(
+          'div',
+          { style: { position: 'absolute', top: 16, right: 20, display: 'flex', gap: 8, alignItems: 'center', color: '#e8e8e8', fontSize: 12 } },
+          h('span', null, index + 1 + ' / ' + items.length),
+          h('button', { onClick: function (ev) { ev.stopPropagation(); openUrl(src + '&name=' + encodeURIComponent(item.m.name || 'feishu-image')); }, style: LB_BTN }, '下载'),
+          h('button', { onClick: function (ev) { ev.stopPropagation(); openUrl(src); }, style: LB_BTN }, '打开原图'),
+          h('button', { onClick: function (ev) { ev.stopPropagation(); setScale(1); }, style: LB_BTN }, '还原'),
+          h('button', { onClick: function (ev) { ev.stopPropagation(); props.onClose(); }, style: LB_BTN }, '关闭 ✕'),
+        ),
+        h('img', {
+          src: src,
+          alt: '飞书原图',
+          onClick: function (ev) { ev.stopPropagation(); },
+          onDoubleClick: function (ev) {
+            ev.stopPropagation();
+            setScale(1);
+          },
+          style: { maxWidth: '86vw', maxHeight: '78vh', objectFit: 'contain', borderRadius: 8, transform: 'scale(' + scale + ')', transition: 'transform 80ms linear' },
+        }),
+        h(
+          'div',
+          { style: { color: '#9aa0a6', fontSize: 11 } },
+          (item.row.chatName || '') + ' · ' + clockOf(item.row.time) + ' · 滚轮缩放 · ←/→ 切换 · 双击还原 · ESC 关闭',
+        ),
+      );
+    }
+
+    function FeishuRow(props) {
+      var row = props.row;
+      var done = row.status === 'done';
+      var unread = !row.read && !done && !isMeRow(row, props.meId);
+      var color = catColor(row.category);
+      var hovered = props.hovered;
+      var action = function (event, fn) {
+        event.stopPropagation();
+        fn();
+      };
+      return h(
+        'div',
+        {
+          onClick: props.onClick,
+          onMouseEnter: props.onHover,
+          onMouseLeave: props.onHoverOut,
+          style: {
+            position: 'relative',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            padding: '12px 12px 12px 16px',
+            margin: '2px 8px',
+            minHeight: 64,
+            borderRadius: 10,
+            cursor: 'pointer',
+            opacity: 1,
+            background: props.selected ? DC.accentSoft : hovered ? DC.hover : 'transparent',
+            border: '1px solid ' + (props.selected ? DC.accent + '44' : 'transparent'),
+          },
+        },
+        // 分类色条
+        h('span', {
+          style: {
+            position: 'absolute',
+            left: 2,
+            top: 16,
+            bottom: 16,
+            width: 2.5,
+            borderRadius: 2,
+            background: done ? DC.ok : color,
+          },
+        }),
+        h(Avatar, { name: mainNameOf(row, props.meId), color: isMeRow(row, props.meId) ? DC.accent : color, size: 34 }),
+        h(
+          'div',
+          { style: { flex: 1, minWidth: 0 } },
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+            h(
+              'span',
+              {
+                style: {
+                  fontSize: 12.6,
+                  fontWeight: unread ? 650 : 500,
+                  color: done ? DC.dim : DC.text,
+                  maxWidth: 168,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                },
+              },
+              mainNameOf(row, props.meId),
+            ),
+            unread ? h('span', { style: { width: 5.5, height: 5.5, borderRadius: 999, background: DC.accent, flex: '0 0 auto' } }) : null,
+            row.closedBy ? h(Pill, { text: '已回复', color: DC.ok }) : done ? h(Pill, { text: '已处理', color: DC.ok }) : null,
+            h(Pill, { text: sceneOf(row, props.sum), color: DC.dimmer }),
+            row.todoCreated ? h(Pill, { text: '待办', color: DC.accent }) : null,
+            mentionsMe(row, props.meId, props.botId) ? h(Pill, { text: '@我', color: DC.error }) : null,
+            props.sum && (props.sum.u === 'P0' || props.sum.u === 'P1') ? h(Pill, { text: props.sum.u, color: props.sum.u === 'P0' ? DC.error : '#d99a2b' }) : null,
+            h('div', { style: { flex: 1 } }),
+            row.dupCount > 1
+              ? h(
+                  'span',
+                  {
+                    style: { fontSize: 9.6, fontWeight: 700, color: DC.dimmer, flex: '0 0 auto', border: '1px solid ' + DC.soft, borderRadius: 8, padding: '0 5px' },
+                    title: '同结论连续 ' + row.dupCount + ' 条，已折叠',
+                  },
+                  '×' + row.dupCount,
+                )
+              : null,
+            h('span', { style: { fontSize: 10.4, color: DC.dimmer, flex: '0 0 auto' } }, clockOf(row.time)),
+          ),
+          h(
+            'div',
+            {
+              style: {
+                fontSize: 10.4,
+                color: isMeRow(row, props.meId) ? DC.accent : DC.dimmer,
+                marginTop: 2,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              },
+            },
+            subNameOf(row, props.meId),
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 } },
+            props.sum && props.sum.s ? h('span', { style: { color: DC.accent, fontSize: 10, flex: '0 0 auto' } }, '✦') : null,
+            h(
+              'span',
+              {
+                style: {
+                  flex: 1,
+                  minWidth: 0,
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                  color: DC.dim,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                },
+              },
+              props.sum && props.sum.s ? props.sum.s : (isMeRow(row, props.meId) ? '我: ' : '') + messageTitle(row),
+            ),
+            props.images && props.images.length
+              ? h(
+                  'div',
+                  { style: { display: 'flex', gap: 8, marginTop: 8 } },
+                  props.images.map(function (m, i) {
+                    return h(Thumb, { key: i, row: row, m: m, maxW: 160, maxH: 88, onOpen: function () { if (props.onImage) props.onImage(row, m); } });
+                  }),
+                )
+              : null,
+          ),
+        ),
+        hovered
+          ? h(
+              'div',
+              {
+                style: {
+                  position: 'absolute',
+                  right: 8,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  display: 'flex',
+                  gap: 3,
+                  padding: 2,
+                  borderRadius: 8,
+                  background: DC.card2,
+                  border: '1px solid ' + DC.soft,
+                },
+              },
+              [
+                ['e', done ? '↺' : '✓', done ? '撤销处理（e）' : '标记已处理（e）', function () { props.onToggleDone(row); }],
+                ['a', 'AI', '交给 AI（a）', function () { props.onAsk(row); }],
+                ['o', '↗', '打开飞书（o）', function () { props.onOpen(row); }],
+              ].map(function (item) {
+                return h(
+                  'button',
+                  {
+                    key: item[0],
+                    title: item[2],
+                    onClick: function (event) {
+                      action(event, item[3]);
+                    },
+                    style: {
+                      minWidth: 22,
+                      height: 22,
+                      padding: '0 4px',
+                      borderRadius: 6,
+                      border: 'none',
+                      background: 'transparent',
+                      color: DC.dim,
+                      fontSize: 10.5,
+                      cursor: 'pointer',
+                    },
+                  },
+                  item[1],
+                );
+              }),
+            )
+          : null,
+        props.checked
+          ? h('span', { style: { width: 12, height: 12, borderRadius: 3, background: DC.accent, marginRight: 4, flex: '0 0 auto' } })
+          : null,
+      );
+    }
+
+    function FocusCard(props) {
+      var rows = props.rows || [];
+      if (!rows.length) return null;
+      var open = props.open !== false;
+      var sums = props.sums || {};
+      return h(
+        'div',
+        {
+          style: {
+            margin: '8px 4px 0',
+            padding: open ? '8px 12px' : '5px 12px',
+            borderRadius: 12,
+            background: DC.accentSoft || DC.card,
+            border: '1px solid ' + DC.soft,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: open ? 5 : 0,
+            flex: '0 0 auto',
+          },
+        },
+        h(
+          'div',
+          {
+            onClick: props.onToggle,
+            title: open ? '收起焦点' : '展开焦点',
+            style: { fontSize: 11, fontWeight: 700, color: DC.text, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' },
+          },
+          h('span', { style: { fontSize: 9, color: DC.dimmer, flex: '0 0 auto' } }, open ? '\u25be' : '\u25b8'),
+          '今日焦点',
+          h('span', { style: { fontSize: 10, color: DC.dimmer, fontWeight: 400, flex: '0 0 auto' } }, rows.length + ' 条要你处理'),
+          !open
+            ? h(
+                'span',
+                { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 400, fontSize: 10.5, color: DC.dim } },
+                rows
+                  .map(function (r) {
+                    return (sums[r.id] || {}).s || r.text || '';
+                  })
+                  .join(' · '),
+              )
+            : null,
+        ),
+        open
+          ? rows.map(function (row) {
+              var u = (sums[row.id] || {}).u || '';
+              return h(
+                'div',
+                {
+                  key: row.id,
+                  onClick: function () {
+                    if (props.onPick) props.onPick(row);
+                  },
+                  style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: DC.dim, cursor: 'pointer', padding: '3px 4px', borderRadius: 6 },
+                },
+                u ? h('span', { style: { fontSize: 9.4, fontWeight: 700, color: u === 'P0' ? DC.error : '#d99a2b', flex: '0 0 auto' } }, u) : null,
+                h('span', { style: { flex: '0 0 auto', maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: DC.text, fontWeight: 600 } }, mainNameOf(row, props.meId)),
+                h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, (sums[row.id] || {}).s || row.text || ''),
+              );
+            })
+          : null,
+      );
+    }
+
+    function FeishuView(props) {
+      var [state, setState] = useState({ status: 'loading', data: null, error: '' });
+      var savedTree = loadTreeState();
+      var [view, setView] = useState(savedTree.view || 'queue'); // queue | all | unread
+      var [msgPage, setMsgPage] = useState(0);
+      var [sel, setSel] = useState(savedTree.sel && savedTree.sel.t ? savedTree.sel : { t: 'root' });
+      var [treeExp, setTreeExp] = useState(savedTree.exp || { root: true });
+      var [sort, setSort] = useState(savedTree.sort || 'desc');
+      var [listMode, setListMode] = useState(savedTree.mode === 'chat' ? 'chat' : 'msg');
+      var [openCards, setOpenCards] = useState({});
+      var [query, setQuery] = useState('');
+      var [selectedId, setSelectedId] = useState('');
+      var [hoverId, setHoverId] = useState('');
+      var [checked, setChecked] = useState({});
+      var [multi, setMulti] = useState(false);
+      var [ai, setAi] = useState({ status: 'idle', triage: null, error: '', messageId: '' });
+      var [batch, setBatch] = useState({ status: 'idle', items: [], error: '' });
+      var [toast, setToast] = useState(null);
+      var [settingsOpen, setSettingsOpen] = useState(false);
+      var [pollDraft, setPollDraft] = useState('');
+      var [backfillDraft, setBackfillDraft] = useState('');
+      var [draftsOpen, setDraftsOpen] = useState(false);
+      var [draftCount, setDraftCount] = useState(0);
+      var [aiOpen, setAiOpen] = useState(false);
+      var [ignoreArm, setIgnoreArm] = useState('');
+      var [presets, setPresets] = useState([]);
+      var [preset, setPreset] = useState('workbench-analyst');
+      var [autoInfo, setAutoInfo] = useState(null);
+      var [clockTick, setClockTick] = useState(0);
+      var [lightbox, setLightbox] = useState(null);
+      var [members, setMembers] = useState({});
+      var [membersOpen, setMembersOpen] = useState('');
+      var treeSearchRef = useRef(null);
+      var alive = useRef(true);
+      var undoRef = useRef(null);
+      var listRef = useRef(null);
+      var notify = function (message) {
+        if (props.notify) props.notify(message);
+      };
+
+      var load = function (quiet) {
+        return api('/feishu/state')
+          .then(function (payload) {
+            if (!alive.current) return payload;
+            setState({ status: 'ready', data: payload, error: '' });
+            return payload;
+          })
+          .catch(function (error) {
+            if (!alive.current) return null;
+            setState(function (prev) {
+              return { status: prev.data ? 'ready' : 'error', data: prev.data, error: String(error && error.message ? error.message : error) };
+            });
+            return null;
+          });
+      };
+
+      var refresh = function () {
+        return api('/feishu/refresh', {})
+          .then(function () {
+            return load(true);
+          })
+          .catch(function (error) {
+            notify(String(error && error.message ? error.message : error));
+          });
+      };
+
+      useEffect(
+        function () {
+          alive.current = true;
+          load();
+          api('/feishu/presets')
+            .then(function (payload) {
+              if (!alive.current) return;
+              var list = (payload && payload.presets) || [];
+              setPresets(list);
+              var preferred = (payload && payload.triagePreset) || (payload && payload.assistant && payload.assistant.preset) || 'workbench-analyst';
+              var hit = list.find(function (item) {
+                return item.id === preferred;
+              });
+              setPreset(hit ? hit.id : 'workbench-analyst');
+            })
+            .catch(function () {});
+          api('/feishu/drafts')
+            .then(function (payload) {
+              if (!alive.current) return;
+              var list = (payload && payload.drafts) || [];
+              setDraftCount(
+                list.filter(function (row) {
+                  return row.status === 'pending' || row.status === 'running' || row.liveStatus === 'running';
+                }).length,
+              );
+            })
+            .catch(function () {});
+          var loadAuto = function () {
+            api('/feishu/auto')
+              .then(function (payload) {
+                if (!alive.current || !payload || !payload.ok) return;
+                setAutoInfo(payload.auto || null);
+              })
+              .catch(function () {});
+          };
+          loadAuto();
+          var autoTimer = setInterval(loadAuto, 12000);
+          var timer = setInterval(function () {
+            if (document.visibilityState === 'hidden') return;
+            load(true);
+            setClockTick(function (n) {
+              return n + 1;
+            });
+          }, 45000);
+          return function () {
+            alive.current = false;
+            clearInterval(timer);
+            clearInterval(autoTimer);
+          };
+        },
+        [],
+      );
+
+      useEffect(
+        function () {
+          var init = props.init;
+          if (!init || !init.nonce) return;
+          if (init.cat) setSel({ t: 'cat', k: init.cat });
+          if (init.chatId) setSel({ t: 'chat', k: '*', cid: init.chatId });
+          if (init.openPicker) setTreeExp(function (prev) { return Object.assign({}, prev, { root: true }); });
+          if (init.openSettings) setSettingsOpen(true);
+          if (init.messageId) {
+            setSel({ t: 'root' });
+            setView('all');
+            setListMode('msg');
+            setQuery('');
+            setSelectedId(init.messageId);
+          }
+          if (init.cat || init.chatId) setView('all');
+          if (init.toggleSettings) setSettingsOpen(function (v) { return !v; });
+        },
+        [props.init],
+      );
+
+      useEffect(function () {
+        if (settingsOpen) {
+          setPollDraft(String(config.pollMinutes || 5));
+          setBackfillDraft(String(config.backfillHours || 24));
+        }
+      }, [settingsOpen]);
+      useEffect(function () { setMsgPage(0); }, [sel, view, query, sort, listMode]);
+
+      // 树展开/选中/视图/排序 刷新后保持
+      useEffect(
+        function () {
+          try {
+            localStorage.setItem('aiw.feishu.tree.v1', JSON.stringify({ sel: sel, exp: treeExp, view: view, sort: sort, mode: listMode }));
+          } catch (error) {}
+        },
+        [sel, treeExp, view, sort, listMode],
+      );
+
+      var data = (state.data && state.data) || {};
+      var feishu = data || {};
+      var sums = feishu.summaries || {};
+      var bizRulesList = feishu.bizRules || [];
+      var config = feishu.config || {};
+      var status = feishu.status || {};
+      var allChats = feishu.chats || [];
+      var allMessages = (feishu.messages || []).slice().reverse(); // 新的在上
+      var meId = (feishu.me && feishu.me.openId) || '';
+      var botId = (feishu.bot && feishu.bot.openId) || '';
+
+      // ------------------------------------------------------ 过滤（L1/L2 共用）
+      var chatMap = {};
+      allChats.forEach(function (item) {
+        chatMap[item.chatId] = item;
+      });
+
+      var enriched = allMessages.map(function (row) {
+        var chat = chatMap[row.chatId] || {};
+        return Object.assign({}, row, { chatName: row.chatName || chat.name || row.chatId, chatType: row.chatType || chat.type || 'group' });
+      });
+
+      var kindCounts = { p2p: 0, group: 0 };
+      enriched.forEach(function (row) {
+        kindCounts[row.chatType === 'p2p' ? 'p2p' : 'group'] += 1;
+      });
+
+      var matchesQuery = function (row) {
+        if (!query.trim()) return true;
+        var needle = query.trim().toLowerCase();
+        return (
+          String(row.text || '').toLowerCase().indexOf(needle) >= 0 ||
+          String(row.chatName || '').toLowerCase().indexOf(needle) >= 0 ||
+          String(senderOf(row)).toLowerCase().indexOf(needle) >= 0
+        );
+      };
+
+      var viewFilter = function (row) {
+        if (view === 'queue') return row.status !== 'done';
+        if (view === 'unread') return !row.read && row.status !== 'done';
+        return true;
+      };
+
+      var isArchived = function (row) {
+        return (row.category || 'other') === 'notice' && !!row.read && Date.now() - (row.time || 0) > 7 * 86400000;
+      };
+
+      var selFilter = function (row) {
+        if (sel && sel.t === 'arch') return isArchived(row);
+        if (!sel || sel.t === 'root') return true;
+        if (sel.t === 'cat') return (row.category || 'other') === sel.k;
+        if (sel.t === 'biz') return (row.biz || 'general') === sel.k;
+        if (sel.t === 'chat') {
+          if (row.chatId !== sel.cid) return false;
+          return !sel.k || sel.k === '*' || (row.category || 'other') === sel.k;
+        }
+        return true;
+      };
+
+      var listed = enriched.filter(function (row) {
+        if (row.hist && !query.trim()) return false; // 历史补拉的消息平时只当 AI 上下文，搜索时才露面
+        if (sel.t !== 'arch' && isArchived(row)) return false; // 通知类已读超 7 天自动归档，默认视图只剩要行动的
+        if (!selFilter(row)) return false;
+        if (!viewFilter(row)) return false;
+        return matchesQuery(row);
+      });
+      if (sort === 'asc') listed = listed.slice().reverse();
+
+      // 同人同会话连续多条且 AI 结论相同（连发碎话 / 事件级分析给每条写同一摘要）折叠成一行，显示 ×N
+      var collapsed = [];
+      listed.forEach(function (row) {
+        var s = sums[row.id];
+        var key = s && s.s ? row.chatId + '|' + row.senderId + '|' + s.s : '';
+        var prev = collapsed[collapsed.length - 1];
+        if (key && prev && prev.dupKey === key) {
+          prev.dupCount += 1;
+          prev.dupIds.push(row.id);
+          return;
+        }
+        collapsed.push(Object.assign({}, row, { dupKey: key, dupCount: 1, dupIds: [row.id] }));
+      });
+
+      var msgPages = Math.max(1, Math.ceil(collapsed.length / 30));
+      var msgPageSafe = Math.min(msgPage, msgPages - 1);
+      var pagedCollapsed = collapsed.slice(msgPageSafe * 30, msgPageSafe * 30 + 30);
+
+      // 按天分组（今天 / 昨天 / 更早），参考图里的日期分隔
+      var groups = [];
+      pagedCollapsed.forEach(function (row) {
+        var label = dateGroupLabel(row.time);
+        var last = groups[groups.length - 1];
+        if (!last || last.label !== label) {
+          groups.push({ label: label, rows: [] });
+          last = groups[groups.length - 1];
+        }
+        last.rows.push(row);
+      });
+
+      var counts = {
+        queue: enriched.filter(function (row) { return row.status !== 'done'; }).length,
+        unread: enriched.filter(function (row) { return !row.read && row.status !== 'done'; }).length,
+        all: enriched.length,
+      };
+
+      // 树侧栏数据源：搜索 + 状态视图先过滤，再按节点聚合
+      var treeBase = enriched.filter(function (row) {
+        if (row.hist && !query.trim()) return false; // 同上：历史消息只在搜索时进树计数
+        var q = matchesQuery(row);
+        if (isArchived(row) && !q) return false; // 归档消息 likewise，不进常规节点计数
+        return q && viewFilter(row);
+      });
+      var archCount = enriched.filter(function (row) {
+        return isArchived(row) && matchesQuery(row) && viewFilter(row);
+      }).length;
+
+      var catCounts = {};
+      CAT_ORDER.forEach(function (key) {
+        catCounts[key] = treeBase.filter(function (row) {
+          return (row.category || 'other') === key;
+        }).length;
+      });
+
+      var bizCounts = {};
+      treeBase.forEach(function (row) {
+        var key = row.biz || 'general';
+        bizCounts[key] = (bizCounts[key] || 0) + 1;
+      });
+
+      var treeCats = CAT_ORDER.map(function (key) {
+        var rows = treeBase.filter(function (row) {
+          return (row.category || 'other') === key;
+        });
+        var chats = {};
+        rows.forEach(function (row) {
+          var cid = row.chatId;
+          if (!chats[cid]) chats[cid] = { chatId: cid, name: row.chatName || cid, type: row.chatType === 'p2p' ? 'p2p' : 'group', n: 0 };
+          chats[cid].n += 1;
+        });
+        var chatList = Object.keys(chats)
+          .map(function (cid) {
+            return chats[cid];
+          })
+          .sort(function (a, b) {
+            return String(a.name).localeCompare(String(b.name), 'zh-CN');
+          });
+        return {
+          key: key,
+          n: rows.length,
+          groups: {
+            group: chatList.filter(function (c) {
+              return c.type === 'group';
+            }),
+            p2p: chatList.filter(function (c) {
+              return c.type === 'p2p';
+            }),
+          },
+        };
+      });
+
+      var treeBiz = bizRulesList
+        .map(function (rule) {
+          return { key: rule.key, label: rule.label, n: bizCounts[rule.key] || 0 };
+        })
+        .filter(function (item) {
+          return item.n > 0;
+        });
+
+      // 选中项：优先保持用户点的那条，否则落到列表第一条
+      var current = collapsed.find(function (row) {
+        return row.id === selectedId;
+      });
+      if (!current) current = enriched.find(function (row) { return row.id === selectedId; }) || collapsed[0] || null;
+      var currentSum = current ? sums[current.id] || null : null;
+
+      // 老消息没登记附件时，宿主侧补登一次（按时间窗重拉飞书原文），完成后重载数据
+      var mediaRepairRef = useRef({});
+      useEffect(
+        function () {
+          if (!current) return;
+          var txt = String(current.text || '').trim();
+          if (!/^\[(图片|文件|语音|视频|表情包)\]$/.test(txt)) return;
+          if (current.media && current.media.length) return;
+          if (mediaRepairRef.current[current.id]) return;
+          mediaRepairRef.current[current.id] = true;
+          api('/feishu/media/repair', { ids: [current.id] })
+            .then(function (r) {
+              if (r && r.fixed) {
+                showToast('附件信息已补登，正在刷新');
+                props.reload && props.reload();
+              }
+            })
+            .catch(function () {});
+        },
+        [current && current.id],
+      );
+
+      var sessionImages = function (row) {
+        var out = [];
+        enriched.forEach(function (r) {
+          if (r.chatId !== row.chatId) return;
+          (r.media || []).forEach(function (m) {
+            if (m.kind === 'image') out.push({ row: r, m: m });
+          });
+        });
+        return out;
+      };
+
+      var openLightbox = function (row, m) {
+        var items = sessionImages(row);
+        var idx = -1;
+        items.forEach(function (it, i) {
+          if (idx < 0 && it.row.id === row.id && it.m.key === m.key) idx = i;
+        });
+        setLightbox({ items: items, index: idx < 0 ? 0 : idx });
+      };
+
+      var toggleMembers = function (cid) {
+        if (membersOpen === cid) {
+          setMembersOpen('');
+          return;
+        }
+        setMembersOpen(cid);
+        if (members[cid]) return;
+        setMembers(function (prev) {
+          return Object.assign({}, prev, { [cid]: { loading: true } });
+        });
+        api('/feishu/members?chatId=' + encodeURIComponent(cid))
+          .then(function (r) {
+            setMembers(function (prev) {
+              return Object.assign({}, prev, { [cid]: r && r.ok ? { count: r.count, names: r.names || [] } : { error: (r && r.error) || '拉取失败' } });
+            });
+          })
+          .catch(function (error) {
+            setMembers(function (prev) {
+              return Object.assign({}, prev, { [cid]: { error: String((error && error.message) || error) } });
+            });
+          });
+      };
+
+      // ------------------------------------------------------------- 动作
+      var showToast = function (text, undo, ms) {
+        setToast({ text: text, undo: undo || null });
+        setTimeout(function () {
+          if (!alive.current) return;
+          setToast(function (prev) {
+            return prev && prev.text === text ? null : prev;
+          });
+        }, ms || 5200);
+      };
+
+      var mark = function (ids, patch, undoPatch, label) {
+        var list = Array.isArray(ids) ? ids : [ids];
+        if (!list.length) return;
+        api('/feishu/seen', { ids: list, read: true, status: patch.status })
+          .then(function () {
+            showToast(label, function () {
+              api('/feishu/seen', { ids: list, read: undoPatch.read, status: undoPatch.status }).then(function () {
+                load(true);
+              });
+            });
+            load(true);
+          })
+          .catch(function (error) {
+            notify(String(error && error.message ? error.message : error));
+          });
+      };
+
+      var toggleDone = function (row) {
+        if (row.status === 'done') mark(row.dupIds || row.id, { status: 'todo' }, { status: 'done' }, '已恢复为待处理');
+        else mark(row.dupIds || row.id, { status: 'done' }, { status: 'todo' }, '已标记处理');
+      };
+
+      var nextRow = function (row) {
+        var index = collapsed.findIndex(function (item) {
+          return item.id === row.id;
+        });
+        var next = collapsed[index + 1] || null;
+        setSelectedId(next ? next.id : '');
+      };
+
+      var doneAndNext = function (row) {
+        if (!row) return;
+        mark(row.dupIds || row.id, { status: 'done' }, { status: 'todo' }, '已处理，按 e 撤销');
+        nextRow(row);
+      };
+
+      var runTriage = function (row, force) {
+        if (!row) return;
+        setAiOpen(true);
+        setAi({ status: 'running', triage: null, error: '', messageId: row.id });
+        api('/feishu/triage', { id: row.id, preset: preset, force: !!force })
+          .then(function (result) {
+            if (!alive.current) return;
+            if (!result || !result.ok) {
+              setAi({ status: 'error', triage: null, error: (result && result.error) || '处理失败', messageId: row.id });
+              return;
+            }
+            setAi({ status: 'ready', triage: result.triage, error: '', messageId: row.id });
+            load(true);
+          })
+          .catch(function (error) {
+            if (!alive.current) return;
+            setAi({ status: 'error', triage: null, error: String(error && error.message ? error.message : error), messageId: row.id });
+          });
+      };
+
+      var cachedTriage = function (row) {
+        if (!row) return null;
+        if (ai.triage && ai.triage.messageId === row.id) return ai.triage;
+        return null;
+      };
+
+      var openRow = function (row) {
+        if (!row) return;
+        setSelectedId(row.id);
+        if (!row.read) {
+          api('/feishu/seen', { ids: row.dupIds || [row.id], read: true }).then(function () {
+            load(true);
+          });
+        }
+      };
+
+      var commitTodo = function (row, triage) {
+        var candidate = (triage && triage.todo) || { title: messageTitle(row), priority: 'P2', due: '' };
+        api('/todos/commit', { messageId: row.id, candidate: candidate })
+          .then(function (result) {
+            if (result && result.ok) {
+              showToast(result.merged ? '已合并到同类待办' : '已加入待办');
+              load(true);
+              props.reload && props.reload();
+            } else {
+              notify((result && result.error) || '加待办失败');
+            }
+          })
+          .catch(function (error) {
+            notify(String(error && error.message ? error.message : error));
+          });
+      };
+
+      var startBatch = function () {
+        var ids = Object.keys(checked).filter(function (id) {
+          return checked[id];
+        });
+        if (!ids.length) {
+          ids = listed
+            .filter(function (row) {
+              return row.status !== 'done';
+            })
+            .slice(0, 15)
+            .map(function (row) {
+              return row.id;
+            });
+        }
+        if (!ids.length) {
+          notify('没有待处理消息了');
+          return;
+        }
+        setAiOpen(true);
+        setBatch({ status: 'running', items: [], error: '' });
+        api('/feishu/triage/batch', { ids: ids.slice(0, 15), preset: preset })
+          .then(function (result) {
+            if (!alive.current) return;
+            if (!result || !result.ok) {
+              setBatch({ status: 'error', items: [], error: (result && result.error) || '批量处理失败' });
+              return;
+            }
+            setBatch({ status: 'ready', items: result.items || [], error: '' });
+            load(true);
+          })
+          .catch(function (error) {
+            if (!alive.current) return;
+            setBatch({ status: 'error', items: [], error: String(error && error.message ? error.message : error) });
+          });
+      };
+
+      var confirmQueue = function (item, action) {
+        api('/feishu/triage/queue', { id: item.id, action: action, candidate: item.triage && item.triage.todo })
+          .then(function () {
+            setBatch(function (prev) {
+              return {
+                status: prev.status,
+                error: prev.error,
+                items: prev.items.map(function (row) {
+                  return row.id === item.id || row.messageId === item.messageId ? Object.assign({}, row, { queuedAction: action }) : row;
+                }),
+              };
+            });
+            load(true);
+            props.reload && props.reload();
+          })
+          .catch(function (error) {
+            notify(String(error && error.message ? error.message : error));
+          });
+      };
+
+      // ------------------------------------------------------------- 键盘
+      var onKey = function (event) {
+        var target = event.target || {};
+        var tag = String(target.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+          if (event.key === 'Escape' && target.blur) target.blur();
+          return;
+        }
+        var index = listed.findIndex(function (row) {
+          return row.id === (current && current.id);
+        });
+        var step = function (delta) {
+          var next = listed[index + delta];
+          if (next) {
+            setSelectedId(next.id);
+            openRow(next);
+          }
+        };
+        var key = event.key;
+        if (key === 'j' || key === 'ArrowDown') {
+          event.preventDefault();
+          step(1);
+        } else if (key === 'k' || key === 'ArrowUp') {
+          event.preventDefault();
+          step(-1);
+        } else if (key === 'Enter') {
+          event.preventDefault();
+          if (current) openRow(current);
+        } else if (key === 'e') {
+          event.preventDefault();
+          if (Object.keys(checked).filter(function (id) { return checked[id]; }).length > 1) {
+            var ids = Object.keys(checked).filter(function (id) { return checked[id]; });
+            mark(ids, { status: 'done' }, { status: 'todo' }, '已批量处理 ' + ids.length + ' 条');
+            setChecked({});
+          } else {
+            doneAndNext(current);
+          }
+        } else if (key === 'u') {
+          event.preventDefault();
+          if (current) mark(current.id, { status: 'todo' }, { status: 'done' }, '已恢复为待处理');
+        } else if (key === 'a') {
+          event.preventDefault();
+          if (current) runTriage(current);
+        } else if (key === 'o') {
+          event.preventDefault();
+          if (current && current.link) openUrl(current.link);
+        } else if (key === 'x') {
+          event.preventDefault();
+          if (current)
+            setChecked(function (prev) {
+              var next = Object.assign({}, prev);
+              var on = !prev[current.id];
+              (current.dupIds || [current.id]).forEach(function (id) {
+                next[id] = on;
+              });
+              return next;
+            });
+        } else if (key === '/') {
+          event.preventDefault();
+          var input = treeSearchRef.current && treeSearchRef.current.querySelector('input');
+          if (input) input.focus();
+        } else if (key === 'Escape') {
+          setChecked({});
+          setMulti(false);
+        }
+      };
+
+      // ------------------------------------------------------------- 渲染
+      var header = h(
+        'div',
+        { style: { display: 'flex', alignItems: 'center', gap: 8, paddingBottom: 8, borderBottom: '1px solid ' + DC.soft } },
+        h('span', { style: { fontSize: 12.5, fontWeight: 600 } }, '飞书消息'),
+        h(FeishuStatusChip, { enabled: config.enabled, status: status, lastPollAt: status.lastPollAt, nextPollAt: status.nextPollAt }),
+        autoInfo && autoInfo.enabled
+          ? h(
+              'span',
+              {
+                title: 'AI 自动分析：每采集到新消息就分析并生成待办',
+                style: {
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 10.5,
+                  color: autoInfo.pending ? DC.accent : DC.dimmer,
+                  background: autoInfo.pending ? DC.accentSoft : DC.soft,
+                  borderRadius: 999,
+                  padding: '2px 8px',
+                },
+              },
+              h('span', {
+                style: {
+                  width: 6,
+                  height: 6,
+                  borderRadius: 999,
+                  background: autoInfo.running ? DC.accent : autoInfo.pending ? DC.accent : DC.ok,
+                },
+              }),
+              autoInfo.running
+                ? 'AI 分析中…'
+                : autoInfo.pending
+                  ? 'AI 待分析 ' + autoInfo.pending
+                  : 'AI 已同步 · ' + (autoInfo.analyzed || 0),
+            )
+          : null,
+        h('div', { style: { flex: 1 } }),
+        h(GhostButton, { onClick: refresh, title: '立刻拉一次' }, '同步'),
+        h(GhostButton, { onClick: function () { setSettingsOpen(!settingsOpen); } }, settingsOpen ? '收起设置' : '设置'),
+      );
+
+      var statusError = status.error && status.error.kind ? status.error : null;
+      var errorBanner = statusError
+        ? h(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 11.5,
+                color: DC.error,
+                background: 'rgba(214,69,69,0.10)',
+                border: '1px solid rgba(214,69,69,0.28)',
+                borderRadius: 8,
+                padding: '6px 10px',
+                marginTop: 8,
+              },
+            },
+            h('span', { style: { flex: 1 } }, statusError.message || '采集失败'),
+            statusError.applyUrl
+              ? h(
+                  'button',
+                  {
+                    onClick: function () { openUrl(statusError.applyUrl); },
+                    style: { fontSize: 11, color: DC.error, background: 'transparent', border: '1px solid rgba(214,69,69,0.4)', borderRadius: 6, padding: '2px 8px', cursor: 'pointer' },
+                  },
+                  '去申请权限',
+                )
+              : null,
+          )
+        : null;
+
+      var settings = settingsOpen
+        ? h(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 14,
+                padding: '8px 10px',
+                marginTop: 8,
+                border: '1px solid ' + DC.soft,
+                borderRadius: 8,
+                background: DC.card,
+                fontSize: 11.5,
+                color: DC.dimmer,
+              },
+            },
+            h(
+              'label',
+              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+              '轮询间隔（分钟）',
+              h(TextInput, {
+                value: pollDraft,
+                onChange: function (value) { setPollDraft(value); },
+                style: { width: 56 },
+              }),
+            ),
+            h(
+              'label',
+              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+              '首次回填（小时）',
+              h(TextInput, {
+                value: backfillDraft,
+                onChange: function (value) { setBackfillDraft(value); },
+                style: { width: 56 },
+              }),
+            ),
+            h(
+              'label',
+              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+              '群消息只看 @我/@机器人',
+              h(FeishuToggle, {
+                on: !!config.matchMe,
+                onChange: function (next) {
+                  api('/feishu/config', { matchMe: next }).then(function () { load(true); });
+                },
+              }),
+            ),
+            h(
+              'label',
+              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+              '新消息自动分析',
+              h(FeishuToggle, {
+                on: config.autoTriage !== false,
+                onChange: function (next) {
+                  api('/feishu/config', { autoTriage: next }).then(function () {
+                    load(true);
+                    notify(next ? '已开启：新消息入库即 AI 分析' : '已关闭自动分析');
+                  });
+                },
+              }),
+            ),
+            h(
+              'label',
+              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+              '自动生成待办',
+              h(FeishuToggle, {
+                on: config.autoTodo !== false,
+                onChange: function (next) {
+                  api('/feishu/config', { autoTodo: next }).then(function () { load(true); });
+                },
+              }),
+            ),
+            h(
+              'label',
+              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+              '补析业务线（存量消息）',
+              h(
+                GhostButton,
+                {
+                  title: '对最近没有业务线标记的消息跑一轮轻量 AI 归类',
+                  onClick: function () {
+                    api('/feishu/biz/backfill', { limit: 24 }).then(function (r) {
+                      notify(r && r.ok ? '已开始补析 ' + (r.started || 0) + ' 条，稍后刷新可见' : (r && r.error) || '补析没启动');
+                    });
+                  },
+                },
+                '跑一轮',
+              ),
+            ),
+            h(
+              'label',
+              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+              '补拉历史消息（分类上下文）',
+              h(
+                GhostButton,
+                {
+                  title: '把各会话更早的消息（含群聊与我自己发的）拉回来，给 AI 分类/判意图当上下文；入库即已读，不进未读和待处理',
+                  onClick: function () {
+                    api('/feishu/history', { pages: 10 }).then(function (r) {
+                      notify(r && r.ok ? '历史补拉已开始，后台逐会话翻页，稍后刷新可见' : (r && r.error) || '历史补拉没启动');
+                    });
+                  },
+                },
+                '每会话拉 10 页',
+              ),
+            ),
+            h(
+              'label',
+              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+              '补被引用原消息（话题上下文）',
+              h(
+                GhostButton,
+                {
+                  title: '群里回复/话题类消息常只有一句"看下这个"，把它们引用的原消息拉回来当上下文，并把受影响的旧分析作废重跑',
+                  onClick: function () {
+                    api('/feishu/thread/repair', {}).then(function (r) {
+                      notify(r && r.ok ? '已补 ' + r.added + ' 条原消息，' + r.reanalyze + ' 条旧分析将重跑' : (r && r.error) || '补拉没启动');
+                      if (r && r.ok && props.reload) props.reload();
+                    });
+                  },
+                },
+                '跑一轮',
+              ),
+            ),
+            h(
+              'label',
+              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+              '周报 digest（周五自动）',
+              h(
+                GhostButton,
+                {
+                  title: 'AI 按业务线汇总本周消息、关键问题与完成待办，写进笔记；每周五 17 点后采集时也会自动跑',
+                  onClick: function () {
+                    api('/feishu/digest', {}).then(function (r) {
+                      notify(r && r.ok ? '周报已写进笔记：' + r.note : (r && r.error) || '周报没生成');
+                      if (r && r.ok && props.reload) props.reload();
+                    });
+                  },
+                },
+                '现在生成',
+              ),
+            ),
+            h(
+              'label',
+              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+              'AI 默认预设',
+              h(
+                'select',
+                {
+                  value: preset,
+                  onChange: function (event) {
+                    var value = event.target.value;
+                    setPreset(value);
+                    api('/feishu/config', { triagePreset: value }).then(function () {
+                      notify('分析预设已切换：' + value);
+                      load();
+                    });
+                  },
+                  style: { fontSize: 11.5, background: DC.card2, color: DC.text, border: '1px solid ' + DC.border, borderRadius: 6, padding: '2px 6px' },
+                },
+                presets.map(function (item) {
+                  return h('option', { key: item.id, value: item.id }, item.name || item.id);
+                }),
+                presets.length ? null : h('option', { value: 'standard' }, 'standard'),
+              ),
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', paddingTop: 4, borderTop: '1px solid ' + DC.soft, marginTop: 4 } },
+              h(GhostButton, {
+                title: '保存轮询间隔与首次回填时长',
+                onClick: function () {
+                  api('/feishu/config', { pollMinutes: Math.max(1, Math.min(1440, Number(pollDraft) || 5)), backfillHours: Math.max(1, Math.min(720, Number(backfillDraft) || 24)) }).then(function (r) {
+                    notify(r && r.ok ? '采集设置已保存' : (r && r.error) || '保存失败');
+                    load(true);
+                  });
+                },
+              }, '保存设置'),
+              h(GhostButton, { onClick: function () { setSettingsOpen(false); } }, '收起设置'),
+              h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '改完点「保存设置」才生效'),
+            ),
+            errorBanner,
+          )
+        : null;
+
+      var viewPills = h(
+        'div',
+        { style: { display: 'flex', gap: 4, flex: '0 0 auto' } },
+        [
+          ['queue', '待处理 ' + counts.queue],
+          ['all', '全部 ' + counts.all],
+          ['unread', '未读 ' + counts.unread],
+        ].map(function (item) {
+          var active = view === item[0];
+          return h(
+            'button',
+            {
+              key: item[0],
+              onClick: function () { setView(item[0]); },
+              style: {
+                flex: '0 0 auto',
+                fontSize: 11,
+                padding: '3px 9px',
+                whiteSpace: 'nowrap',
+                borderRadius: 6,
+                cursor: 'pointer',
+                border: '1px solid ' + (active ? DC.accent + '55' : DC.soft),
+                background: active ? DC.accentSoft : 'transparent',
+                color: active ? DC.accent : DC.dimmer,
+              },
+            },
+            item[1],
+          );
+        }),
+      );
+
+      var toggleExp = function (key) {
+        setTreeExp(function (prev) {
+          var next = Object.assign({}, prev);
+          next[key] = !prev[key];
+          return next;
+        });
+      };
+
+      var selKey = !sel || sel.t === 'root' ? 'root' : sel.t === 'cat' ? 'cat:' + sel.k : sel.t === 'biz' ? 'biz:' + sel.k : 'chat:' + sel.k + ':' + sel.cid;
+
+      var treeRow = function (opts) {
+        var active = opts.key === selKey;
+        return h(
+          'div',
+          {
+            key: opts.key,
+            onClick: opts.onSelect || null,
+            title: opts.title || undefined,
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              height: opts.height,
+              padding: '0 8px',
+              marginLeft: opts.indent || 0,
+              marginRight: 4,
+              borderRadius: 8,
+              cursor: 'pointer',
+              background: active ? DC.accentSoft : 'transparent',
+              color: active ? DC.accent : DC.dim,
+              fontWeight: active ? 600 : 400,
+              fontSize: opts.fontSize || 12.4,
+            },
+          },
+          opts.chevron
+            ? h(
+                'button',
+                {
+                  onClick: function (ev) {
+                    ev.stopPropagation();
+                    opts.onToggle();
+                  },
+                  style: { width: 14, height: 14, flex: '0 0 auto', border: 'none', background: 'transparent', color: DC.dimmer, cursor: 'pointer', fontSize: 9, padding: 0 },
+                },
+                opts.open ? '▾' : '▸',
+              )
+            : h('span', { style: { width: 14, flex: '0 0 auto' } }),
+          opts.icon || null,
+          h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, opts.label),
+          opts.count !== undefined ? h('span', { style: { fontSize: 10, color: active ? DC.accent : DC.dimmer, opacity: 0.85, flex: '0 0 auto' } }, String(opts.count)) : null,
+        );
+      };
+
+      var chatNodes = (function () {
+        var map = {};
+        enriched.forEach(function (row) {
+          if (row.hist) return;
+          var c = map[row.chatId] || (map[row.chatId] = { chatId: row.chatId, name: row.chatName || row.chatId, type: row.chatType || 'p2p', n: 0, unread: 0, last: 0 });
+          c.n += 1;
+          if (!row.read && row.status !== 'done' && !isMeRow(row, meId)) c.unread += 1;
+          if (row.time > c.last) c.last = row.time;
+        });
+        return Object.keys(map)
+          .map(function (k) { return map[k]; })
+          .sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'zh-CN'); });
+      })();
+
+      var tree = h(
+        'div',
+        { style: { width: 300, flex: '0 0 auto', display: 'flex', flexDirection: 'column', borderRight: '1px solid ' + DC.soft, background: DC.card, minHeight: 0 } },
+        props.navNode || null,
+        h(
+          'div',
+          { ref: treeSearchRef, style: { display: 'flex', alignItems: 'center', gap: 6, padding: '12px 12px 8px' } },
+          h(IconSearch, { size: 12, color: DC.dimmer }),
+          h(TextInput, {
+            value: query,
+            placeholder: '搜消息、会话…（/ 聚焦）',
+            onChange: function (value) { setQuery(value); },
+            style: { flex: 1, fontSize: 11.5 },
+          }),
+        ),
+        h(
+          'div',
+          { style: { flex: 1, overflowY: 'auto', padding: '0 8px 16px' } },
+          treeRow({
+            key: 'root',
+            height: 36,
+            indent: 0,
+            chevron: true,
+            open: !!treeExp.root,
+            onToggle: function () { toggleExp('root'); },
+            onSelect: function () { setSel({ t: 'root' }); },
+            label: '总消息',
+            count: treeBase.length,
+            fontSize: 12.2,
+          }),
+          treeExp.root
+            ? h(
+                'div',
+                { style: { marginLeft: 10, borderLeft: '1px solid ' + DC.soft, paddingLeft: 4, display: 'flex', flexDirection: 'column' } },
+                treeCats.map(function (cn) {
+                  var ekey = 'cat:' + cn.key;
+                  return h(
+                    'div',
+                    { key: cn.key, style: { display: 'flex', flexDirection: 'column' } },
+                    treeRow({
+                      key: 'cat:' + cn.key,
+                      height: 36,
+                      indent: 6,
+                      chevron: true,
+                      open: !!treeExp[ekey],
+                      onToggle: function () { toggleExp(ekey); },
+                      onSelect: function () { setSel({ t: 'cat', k: cn.key }); },
+                      icon: h('span', { style: { width: 7, height: 7, borderRadius: 999, background: catColor(cn.key), flex: '0 0 auto' } }),
+                      label: categoryLabel(cn.key),
+                      count: cn.n,
+                    }),
+                    treeExp[ekey]
+                      ? h(
+                          'div',
+                          { style: { marginLeft: 16, borderLeft: '1px solid ' + DC.soft, paddingLeft: 4, display: 'flex', flexDirection: 'column' } },
+                          ['group', 'p2p'].map(function (gk) {
+                            var chats = cn.groups[gk];
+                            if (!chats.length) return null;
+                            var gkey = ekey + ':' + gk;
+                            return h(
+                              'div',
+                              { key: gk, style: { display: 'flex', flexDirection: 'column' } },
+                              treeRow({
+                                key: gkey,
+                                height: 28,
+                                indent: 6,
+                                chevron: true,
+                                open: !!treeExp[gkey],
+                                onToggle: function () { toggleExp(gkey); },
+                                label: gk === 'group' ? '群聊' : '私聊',
+                                count: chats.reduce(function (s, c) { return s + c.n; }, 0),
+                                fontSize: 10.4,
+                              }),
+                              treeExp[gkey]
+                                ? h(
+                                    'div',
+                                    { style: { display: 'flex', flexDirection: 'column' } },
+                                    chats.map(function (c) {
+                                      return treeRow({
+                                        key: 'chat:' + cn.key + ':' + c.chatId,
+                                        height: 32,
+                                        indent: 18,
+                                        icon: h('span', { style: { fontSize: 10, color: DC.dimmer, flex: '0 0 auto' } }, c.type === 'p2p' ? '私' : '#'),
+                                        label: c.name,
+                                        count: c.n,
+                                        title: c.name,
+                                        onSelect: function () { setSel({ t: 'chat', k: cn.key, cid: c.chatId }); },
+                                      });
+                                    }),
+                                  )
+                                : null,
+                            );
+                          }),
+                        )
+                      : null,
+                  );
+                }),
+              )
+            : null,
+          treeBiz.length
+            ? h(
+                'div',
+                { style: { marginTop: 12, display: 'flex', flexDirection: 'column' } },
+                h('div', { style: { height: 30, display: 'flex', alignItems: 'center', padding: '0 8px', fontSize: 11.5, letterSpacing: 0.6, color: DC.dimmer } }, '按业务线'),
+                treeBiz.map(function (b) {
+                  return treeRow({
+                    key: 'biz:' + b.key,
+                    height: 32,
+                    indent: 6,
+                    icon: h('span', { style: { width: 7, height: 7, borderRadius: 2, background: DC.accent, flex: '0 0 auto', opacity: 0.7 } }),
+                    label: b.label,
+                    count: b.n,
+                    onSelect: function () { setSel({ t: 'biz', k: b.key }); },
+                  });
+                }),
+              )
+            : null,
+          h(
+            'div',
+            { style: { marginTop: 12, display: 'flex', flexDirection: 'column' } },
+            h('div', { style: { height: 30, display: 'flex', alignItems: 'center', padding: '0 8px', fontSize: 11.5, letterSpacing: 0.6, color: DC.dimmer } }, '按会话'),
+            chatNodes.map(function (c) {
+              return treeRow({
+                key: 'chatall:' + c.chatId,
+                height: 32,
+                indent: 6,
+                icon: h('span', { style: { fontSize: 10, color: DC.dimmer, flex: '0 0 auto' } }, c.type === 'p2p' ? '私' : '#'),
+                label: c.name,
+                count: c.n,
+                title: c.name + (c.unread ? '（未读 ' + c.unread + '）' : ''),
+                onSelect: function () { setSel({ t: 'chat', k: '*', cid: c.chatId }); },
+              });
+            }),
+          ),
+          archCount
+            ? treeRow({
+                key: 'arch',
+                height: 32,
+                indent: 0,
+                icon: h('span', { style: { fontSize: 10, color: DC.dimmer, flex: '0 0 auto' } }, '🗄'),
+                label: '已归档',
+                count: archCount,
+                title: '通知同步类、已读超 7 天的消息自动收在这里',
+                onSelect: function () { setSel({ t: 'arch' }); },
+              })
+            : null,
+        ),
+      );
+
+      var listHead = h(
+        'div',
+        { style: { display: 'flex', alignItems: 'center', gap: 8, rowGap: 6, flexWrap: 'wrap', padding: '10px 10px 6px' } },
+        viewPills,
+        h('div', { style: { flex: 1 } }),
+        h(
+          GhostButton,
+          { onClick: function () { setListMode(listMode === 'msg' ? 'chat' : 'msg'); }, title: '逐条消息 / 按会话聚合两种列表' },
+          listMode === 'msg' ? '按会话' : '逐条',
+        ),
+        h(
+          'select',
+          {
+            value: sort,
+            onChange: function (ev) { setSort(ev.target.value); },
+            title: '排序',
+            style: { fontSize: 10.8, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 6, padding: '2px 6px', cursor: 'pointer' },
+          },
+          h('option', { value: 'desc' }, '新→旧'),
+          h('option', { value: 'asc' }, '旧→新'),
+        ),
+        h(GhostButton, { onClick: startBatch, title: 'AI 处理全部待处理' }, 'AI 全处理'),
+      );
+
+      var batchBar = multi || Object.keys(checked).some(function (id) { return checked[id]; })
+        ? h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.8, color: DC.dimmer, paddingBottom: 6 } },
+            h('span', null, '已选 ' + Object.keys(checked).filter(function (id) { return checked[id]; }).length + ' 条'),
+            h(GhostButton, { onClick: function () { var ids = Object.keys(checked).filter(function (id) { return checked[id]; }); mark(ids, { status: 'done' }, { status: 'todo' }, '已批量处理 ' + ids.length + ' 条'); setChecked({}); } }, '批量已处理（e）'),
+            h(GhostButton, { onClick: startBatch }, '批量 AI 分诊'),
+            h(GhostButton, { onClick: function () { setChecked({}); } }, '清空'),
+          )
+        : null;
+
+      // ------------------------------------------------------- 今日焦点卡（前三条、可收缩、数据由上层传入）+ 会话聚合
+      var focusCard = h(FocusCard, {
+        rows: props.focusRows || [],
+        sums: sums,
+        meId: meId,
+        open: props.focusOpen,
+        onToggle: props.onFocusToggle,
+        onPick: function (row) {
+          setSel({ t: 'root' });
+          setView('all');
+          setListMode('msg');
+          setSelectedId(row.id);
+        },
+      });
+
+      var chatCards = [];
+      pagedCollapsed.forEach(function (row) {
+        var last = chatCards[chatCards.length - 1];
+        if (!last || last.chatId !== row.chatId) {
+          last = { chatId: row.chatId, name: row.chatName || row.chatId, type: row.chatType, rows: [] };
+          chatCards.push(last);
+        }
+        last.rows.push(row);
+      });
+      var chatCardsNode = chatCards.map(function (card) {
+        var open = !!openCards[card.chatId];
+        var pending = card.rows.filter(function (r) { return r.status !== 'done'; }).length;
+        var topSum = (sums[card.rows[0].id] || {}).s || card.rows[0].text || '';
+        return h(
+          'div',
+          { key: card.chatId, style: { margin: '6px 8px', borderRadius: 12, border: '1px solid ' + DC.soft, background: DC.card2, overflow: 'hidden' } },
+          h(
+            'div',
+            {
+              onClick: function () {
+                setOpenCards(function (prev) {
+                  var next = Object.assign({}, prev);
+                  next[card.chatId] = !open;
+                  return next;
+                });
+              },
+              style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', cursor: 'pointer' },
+            },
+            h('span', { style: { fontSize: 10, color: DC.dimmer, flex: '0 0 auto' } }, card.type === 'p2p' ? '私' : '#'),
+            h('span', { style: { fontWeight: 600, fontSize: 12, color: DC.text, flex: '0 1 auto', maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, card.name),
+            pending ? h('span', { style: { fontSize: 9.6, fontWeight: 700, color: DC.error, flex: '0 0 auto' } }, '未处理 ' + pending) : null,
+            h('span', { style: { flex: 1, minWidth: 0, fontSize: 11, color: DC.dimmer, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, String(topSum).slice(0, 60)),
+            h('span', { style: { fontSize: 10, color: DC.dimmer, flex: '0 0 auto' } }, card.rows.length + ' 条 ' + (open ? '▾' : '▸')),
+          ),
+          open
+            ? h(
+                'div',
+                { style: { borderTop: '1px solid ' + DC.soft } },
+                card.rows.map(function (row) {
+                  return h(FeishuRow, {
+                    key: row.id,
+                    row: row,
+                    meId: meId,
+                    botId: botId,
+                    sum: sums[row.id] || null,
+                    images: (row.media || [])
+                      .filter(function (m) { return m.kind === 'image'; })
+                      .slice(0, 3),
+                    onImage: openLightbox,
+                    selected: current && current.id === row.id,
+                    hovered: hoverId === row.id,
+                    checked: !!checked[row.id],
+                    onClick: function () { setSelectedId(row.id); openRow(row); },
+                    onHover: function () { setHoverId(row.id); },
+                    onHoverOut: function () { setHoverId(function (prev) { return prev === row.id ? '' : prev; }); },
+                    onToggleDone: toggleDone,
+                    onAsk: function (target) { setSelectedId(target.id); runTriage(target); },
+                    onOpen: function (target) { if (target.link) openUrl(target.link); },
+                  });
+                }),
+              )
+            : null,
+        );
+      });
+
+      var list = h(
+        'div',
+        { style: { width: 402, flex: '0 0 auto', display: 'flex', flexDirection: 'column', borderRight: '1px solid ' + DC.soft, minHeight: 0, background: DC.card } },
+        h('div', { style: { padding: '0 8px' } }, listHead, batchBar),
+        h(
+          'div',
+          { ref: listRef, style: { flex: 1, overflowY: 'auto', minHeight: 0, paddingBottom: 8 } },
+          listMode === 'chat' ? chatCardsNode : groups.map(function (group) {
+            return h(
+              'div',
+              { key: group.label },
+              h(
+                'div',
+                {
+                  style: {
+                    position: 'sticky',
+                    top: 0,
+                    zIndex: 2,
+                    padding: '9px 14px 5px',
+                    fontSize: 10.2,
+                    letterSpacing: 0.6,
+                    color: DC.dimmer,
+                    background: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.06))',
+                    backdropFilter: 'blur(8px)',
+                  },
+                },
+                group.label,
+                h('span', { style: { marginLeft: 6, opacity: 0.7 } }, String(group.rows.length)),
+              ),
+              group.rows.map(function (row) {
+                return h(FeishuRow, {
+                  key: row.id,
+                  row: row,
+                  meId: meId,
+                  botId: botId,
+                  sum: sums[row.id] || null,
+                  images: (row.media || [])
+                    .filter(function (m) { return m.kind === 'image'; })
+                    .slice(0, 3),
+                  onImage: openLightbox,
+                  selected: current && current.id === row.id,
+                  hovered: hoverId === row.id,
+                  checked: !!checked[row.id],
+                  onClick: function () { setSelectedId(row.id); openRow(row); },
+                  onHover: function () { setHoverId(row.id); },
+                  onHoverOut: function () { setHoverId(function (prev) { return prev === row.id ? '' : prev; }); },
+                  onToggleDone: toggleDone,
+                  onAsk: function (target) { setSelectedId(target.id); runTriage(target); },
+                  onOpen: function (target) { if (target.link) openUrl(target.link); },
+                });
+              }),
+            );
+          }),
+                    listed.length ? null : h(DarkEmptyState, { title: '这里空了', hint: view === 'queue' ? '待处理队列清空了，休息一下' : '换个筛选条件看看' }),
+        ),
+        h(Pager, { page: msgPageSafe, total: collapsed.length, size: 30, onPage: setMsgPage }),
+      );
+
+      // ------------------------------------------------------- L3 阅读窗
+      var neighbors = current
+        ? enriched
+            .filter(function (row) {
+              return row.chatId === current.chatId && row.id !== current.id;
+            })
+            .slice(0, 6)
+        : [];
+
+      var reader = h(
+        'div',
+        { style: { flex: '1 1 auto', display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, borderRight: '1px solid ' + DC.soft } },
+        current
+          ? h(
+              'div',
+              { style: { flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '16px 24px' } },
+              h(
+                'div',
+                { style: { maxWidth: 760, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 12 } },
+              h(
+                'div',
+                {
+                  style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '12px 16px',
+                    borderRadius: 12,
+                    background: DC.card,
+                    border: '1px solid ' + DC.soft,
+                  },
+                },
+                h(Avatar, { name: mainNameOf(current, meId), color: isMeRow(current, meId) ? DC.accent : catColor(current.category), size: 36 }),
+                h(
+                  'div',
+                  { style: { flex: 1, minWidth: 0 } },
+                  h(
+                    'div',
+                    { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', rowGap: 4 } },
+                    h('span', { style: { fontSize: 13, fontWeight: 650 } }, mainNameOf(current, meId)),
+                    isMeRow(current, meId) ? h(Pill, { text: '我发出', color: DC.accent }) : null,
+                    mentionsMe(current, meId, botId) ? h(Pill, { text: '@我', color: DC.error }) : null,
+                    h(Pill, { text: categoryLabel(current.category), color: catColor(current.category) }),
+                    h(Pill, { text: current.bizLabel || '通用', color: DC.dimmer }),
+                    current.chatType === 'group' ? h(Pill, { text: current.chatName || '群聊', color: DC.accent }) : null,
+                    h(Pill, { text: sceneOf(current, currentSum), color: DC.dimmer }),
+                    current.closedBy ? h(Pill, { text: '已回复', color: DC.ok }) : current.status === 'done' ? h(Pill, { text: '已处理', color: DC.ok }) : null,
+                  ),
+                  h(
+                    'div',
+                    { style: { fontSize: 10.6, color: DC.dimmer, marginTop: 2 } },
+                    (current.chatType === 'p2p' ? (isMeRow(current, meId) ? '私聊 · 我发给 ' : '私聊 · ') : '群聊 · ') +
+                      (current.chatName || current.chatId) +
+                      ' · ' +
+                      clockOf(current.time),
+                  ),
+                ),
+                current.link
+                  ? h(GhostButton, { onClick: function () { openUrl(current.link); }, title: '在飞书里打开这条原消息' }, '原消息 ↗')
+                  : null,
+                current.chatType !== 'p2p'
+                  ? h(
+                      GhostButton,
+                      { onClick: function () { toggleMembers(current.chatId); }, title: '查看群成员' },
+                      '成员' + ((members[current.chatId] || {}).count ? ' ' + members[current.chatId].count : '') + (membersOpen === current.chatId ? ' ▴' : ' ▾'),
+                    )
+                  : null,
+              ),
+              membersOpen && current && current.chatId === membersOpen
+                ? h(
+                    'div',
+                    { style: { background: DC.card, border: '1px solid ' + DC.soft, borderRadius: 12, padding: '10px 16px' } },
+                    (members[current.chatId] || {}).loading
+                      ? h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '成员加载中…')
+                      : (members[current.chatId] || {}).error
+                        ? h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '成员不可用：' + members[current.chatId].error)
+                        : h('div', { style: { fontSize: 11.8, lineHeight: 1.7, color: DC.dim } }, ((members[current.chatId] || {}).names || []).join('、') || '（空）'),
+                  )
+                : null,
+              currentSum && currentSum.s
+                ? h(
+                    'div',
+                    {
+                      onClick: function () { setAiOpen(true); },
+                      title: 'AI 分析结果，点击展开 AI 面板',
+                      style: {
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                        fontSize: 12,
+                        lineHeight: 1.5,
+                        color: DC.dim,
+                        background: DC.accentSoft,
+                        border: '1px solid ' + DC.accent + '33',
+                        borderRadius: 12,
+                        padding: '10px 14px',
+                        cursor: 'pointer',
+                        overflow: 'hidden',
+                      },
+                    },
+                    h(
+                      'div',
+                      { style: { display: 'flex', alignItems: 'flex-start', gap: 6, flexWrap: 'wrap' } },
+                      h('span', { style: { color: DC.accent, flex: '0 0 auto' } }, '✦'),
+                      h('span', { style: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' } }, currentSum.s),
+                      currentSum.u === 'P0' || currentSum.u === 'P1' ? h(Pill, { text: currentSum.u, color: currentSum.u === 'P0' ? DC.error : '#d99a2b' }) : null,
+                    ),
+                    h(
+                      'div',
+                      { style: { display: 'flex', alignItems: 'flex-start', gap: 6 } },
+                      h('span', { style: { flex: '0 0 auto', fontSize: 10.5, fontWeight: 700, color: DC.accent, letterSpacing: 0.4 } }, '你要做'),
+                      h(
+                        'span',
+                        { style: { flex: 1, minWidth: 0, fontSize: 12.2, color: DC.text, fontWeight: 600 } },
+                        currentSum.t ? currentSum.t : currentSum.r ? '可以直接回复：' + currentSum.r : '不用行动，知悉即可',
+                      ),
+                    ),
+                    h(
+                      'div',
+                      { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                      currentSum.c ? h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, categoryLabel(currentSum.c)) : null,
+                      currentSum.z ? h('span', { style: { fontSize: 10.5, color: DC.dimmer, flex: 1, minWidth: 0 } }, '判断依据：' + currentSum.z) : null,
+                      currentSum.t && (!current.todoCreated || !(props.todoByMessage && props.todoByMessage[current.id]))
+                        ? h(
+                            GhostButton,
+                            {
+                              onClick: function (ev) {
+                                ev.stopPropagation();
+                                var tri = cachedTriage(current);
+                                var candidate = (tri && tri.todo) || { title: currentSum.t, priority: currentSum.u || 'P2', due: '' };
+                                commitTodo(current, { todo: candidate });
+                              },
+                            },
+                            current.todoCreated ? '重新加入待办' : '转待办',
+                          )
+                        : null,
+                      current.todoCreated && props.todoByMessage && props.todoByMessage[current.id]
+                        ? h(
+                            GhostButton,
+                            {
+                              onClick: function (ev) {
+                                ev.stopPropagation();
+                                props.goTodo && props.goTodo(props.todoByMessage[current.id]);
+                              },
+                            },
+                            '查看待办 ↗',
+                          )
+                        : null,
+                    ),
+                    h(
+                      'div',
+                      { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+                      h('span', { style: { fontSize: 10, color: DC.dimmer } }, '判错了？'),
+                      CAT_ORDER.map(function (key) {
+                        var active = currentSum.c === key;
+                        return h(
+                          'button',
+                          {
+                            key: key,
+                            title: categoryLabel(key),
+                            onClick: function (ev) {
+                              ev.stopPropagation();
+                              if (active) return;
+                              api('/feishu/triage/correct', { messageId: current.id, category: key })
+                                .then(function () {
+                                  showToast('已记下纠正，之后同类消息会类比判断');
+                                  props.reload && props.reload();
+                                })
+                                .catch(function () {
+                                  showToast('纠正失败');
+                                });
+                            },
+                            style: {
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              cursor: 'pointer',
+                              border: '1px solid ' + (active ? DC.accent : DC.soft),
+                              background: active ? DC.accentSoft : 'transparent',
+                              borderRadius: 999,
+                              padding: '2px 8px',
+                              fontSize: 10,
+                              color: active ? DC.accent : DC.dimmer,
+                            },
+                          },
+                          h('span', { style: { width: 6, height: 6, borderRadius: 999, background: catColor(key), flex: '0 0 auto' } }),
+                          categoryLabel(key),
+                        );
+                      }),
+                    ),
+                  )
+                : current
+                  ? h(
+                      'div',
+                      {
+                        style: {
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          fontSize: 11.5,
+                          color: DC.dimmer,
+                          background: DC.card,
+                          border: '1px dashed ' + DC.soft,
+                          borderRadius: 12,
+                          padding: '8px 14px',
+                        },
+                      },
+                      h('span', { style: { flex: 1 } }, '这条还没 AI 分析'),
+                      h(
+                        GhostButton,
+                        {
+                          onClick: function () {
+                            setAiOpen(true);
+                            runTriage();
+                          },
+                        },
+                        '分析这条',
+                      ),
+                    )
+                  : null,
+              h(
+                'div',
+                {
+                  style: {
+                    fontSize: 13.6,
+                    lineHeight: 1.62,
+                    whiteSpace: 'pre-wrap',
+                    color: DC.text,
+                    background: DC.card,
+                    border: '1px solid ' + DC.soft,
+                    borderRadius: 12,
+                    padding: '14px 16px',
+                    boxShadow: '0 8px 24px rgba(0,0,0,0.06)',
+                  },
+                },
+                cleanPlaceholders(String(current.text || '')) || '（无正文）'
+                  .split(/\n{2,}/)
+                  .map(function (para, i, arr) {
+                    return h('div', { key: i, style: { whiteSpace: 'pre-wrap', marginBottom: i < arr.length - 1 ? 12 : 0 } }, para);
+                  }),
+              ),
+              (current.media && current.media.length)
+                ? h(
+                    'div',
+                    { style: { display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'flex-start' } },
+                    current.media.map(function (m, i) {
+                      var src = mediaUrlOf(current, m);
+                      if (m.kind === 'image') {
+                        return h(Thumb, { key: i, row: current, m: m, maxW: 160, maxH: 220, onOpen: function () { openLightbox(current, m); } });
+                      }
+                      return h(
+                        'div',
+                        { key: i, style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', background: DC.card, border: '1px solid ' + DC.soft, borderRadius: 10 } },
+                        h('span', { style: { fontSize: 16 } }, m.kind === 'audio' ? '🎙' : m.kind === 'video' ? '🎬' : '📎'),
+                        h(
+                          'span',
+                          { style: { flex: 1, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                          m.name || (m.kind === 'audio' ? '语音消息' : m.kind === 'video' ? '视频' : '文件'),
+                        ),
+                        h(GhostButton, { onClick: function () { openUrl(src + '&name=' + encodeURIComponent(m.name || 'feishu-file')); } }, '下载 ↗'),
+                      );
+                    }),
+                  )
+                : null,
+              h(
+                'div',
+                {
+                  style: {
+                    background: DC.card,
+                    border: '1px solid ' + DC.soft,
+                    borderRadius: 12,
+                    padding: '12px 16px',
+                  },
+                },
+                h(SectionTitle, { title: '同会话上下文', extra: h('span', { style: { fontSize: 10, color: DC.dimmer } }, '只读预览，回复请去飞书') }),
+                h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 300, overflowY: 'auto' } },
+                  neighbors.length
+                    ? neighbors.map(function (row) {
+                        return h(
+                          'div',
+                          {
+                            key: row.id,
+                            onClick: function () { openRow(row); },
+                            style: { fontSize: 12, lineHeight: 1.6, color: DC.dim, background: DC.card2, borderRadius: 8, padding: '10px 12px', cursor: 'pointer' },
+                          },
+                          h('span', { style: { color: DC.dimmer, marginRight: 6 } }, dayGap(row.time)),
+                          h(
+                            'span',
+                            { style: { fontWeight: 500, color: isMeRow(row, meId) ? DC.accent : undefined } },
+                            (isMeRow(row, meId) ? '我' : row.chatType === 'p2p' ? row.chatName || senderOf(row) : senderOf(row)) + '：',
+                          ),
+                          String(row.text || '').slice(0, 120),
+                          (row.media || []).some(function (m) { return m.kind === 'image'; })
+                            ? h(
+                                'div',
+                                { style: { display: 'flex', gap: 8, marginTop: 8 } },
+                                (row.media || [])
+                                  .filter(function (m) { return m.kind === 'image'; })
+                                  .slice(0, 3)
+                                  .map(function (m, mi) {
+                                    return h(Thumb, { key: mi, row: row, m: m, maxW: 56, maxH: 56, onOpen: function () { openLightbox(row, m); } });
+                                  }),
+                              )
+                            : null,
+                        );
+                      })
+                    : h('div', { style: { fontSize: 11, color: DC.dimmer } }, '这个会话暂时没有其他消息'),
+                ),
+              ),
+              ),
+            )
+          : h(DarkEmptyState, { title: '选一条消息', hint: 'j / k 上下移动，Enter 打开，e 处理掉' }),
+        current
+          ? h(
+              'div',
+              {
+                style: {
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '12px 16px',
+                  borderTop: '1px solid ' + DC.soft,
+                  background: DC.card,
+                },
+              },
+              h(GhostButton, { onClick: function () { doneAndNext(current); }, title: '已处理（e）' }, '已处理'),
+              h(GhostButton, { onClick: function () { runTriage(current); }, title: '交给 AI（a）' }, '交给 AI'),
+              h(GhostButton, { onClick: function () { if (current.link) openUrl(current.link); }, title: '打开飞书（o）' }, '打开飞书'),
+              h(GhostButton, { onClick: function () { var link = current.link || ''; if (link) navigator.clipboard && navigator.clipboard.writeText(link); showToast('链接已复制'); } }, '复制链接'),
+              h('div', { style: { flex: 1 } }),
+              h('span', { style: { fontSize: 10, color: DC.dimmer } }, 'j/k 移动 · e 处理 · u 撤回 · a 交 AI · o 打开 · x 多选'),
+            )
+          : null,
+      );
+
+      // ------------------------------------------------------- L4 AI 面板
+      var triage = current ? cachedTriage(current) : null;
+      var aiBody = null;
+      if (batch.status !== 'idle') {
+        aiBody = h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+            h('span', { style: { fontSize: 11.5, fontWeight: 600 } }, '批量分诊队列'),
+            h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, batch.status === 'running' ? '正在逐条分析…' : batch.items.length + ' 条建议'),
+            h('div', { style: { flex: 1 } }),
+            h(GhostButton, { onClick: function () { setBatch({ status: 'idle', items: [], error: '' }); } }, '收起'),
+          ),
+          batch.error ? h('div', { style: { fontSize: 11, color: DC.error } }, batch.error) : null,
+          batch.items.map(function (item) {
+            var t = (item && item.triage) || {};
+            return h(
+              'div',
+              { key: item.messageId || item.id, style: { border: '1px solid ' + DC.soft, borderRadius: 8, padding: '6px 8px', background: DC.card } },
+              h('div', { style: { fontSize: 11.5, fontWeight: 600, marginBottom: 2 } }, t.summary || item.error || '分析失败'),
+              h(
+                'div',
+                { style: { fontSize: 10.5, color: DC.dimmer, display: 'flex', gap: 6, alignItems: 'center' } },
+                h('span', { style: { color: catColor(t.category) } }, t.categoryLabel || ''),
+                h('span', null, t.urgency || ''),
+                t.todo ? h('span', { style: { color: DC.accent } }, '· 待办：' + t.todo.title) : null,
+              ),
+              item.queuedAction
+                ? h('div', { style: { fontSize: 10.5, color: DC.ok, marginTop: 4 } }, item.queuedAction === 'skip' ? '已跳过' : '已执行')
+                : h(
+                    'div',
+                    { style: { display: 'flex', gap: 4, marginTop: 6 } },
+                    h(GhostButton, { onClick: function () { confirmQueue(item, 'accept'); } }, '同意并处理'),
+                    t.todo ? h(GhostButton, { onClick: function () { confirmQueue(item, 'todo'); } }, '加入待办') : null,
+                    h(GhostButton, { onClick: function () { confirmQueue(item, 'skip'); } }, '跳过'),
+                  ),
+            );
+          }),
+        );
+      } else if (!current) {
+        aiBody = h(DarkEmptyState, { title: 'AI 助手', hint: '选中一条消息，我给它摘要、定级、起回复草稿' });
+      } else if (ai.status === 'running' && ai.messageId === current.id) {
+        aiBody = h(
+          'div',
+          { style: { fontSize: 11.5, color: DC.dimmer, display: 'flex', alignItems: 'center', gap: 6 } },
+          h('span', { style: { width: 8, height: 8, borderRadius: 999, background: DC.accent } }),
+          '正在分析这条消息…（约 20-40 秒）',
+        );
+      } else if (ai.status === 'error' && ai.messageId === current.id) {
+        aiBody = h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('div', { style: { fontSize: 11.5, color: DC.error } }, ai.error),
+          h(GhostButton, { onClick: function () { runTriage(current, true); } }, '重试'),
+        );
+      } else if (triage) {
+        aiBody = h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+            h('span', { style: { fontSize: 10, color: DC.dimmer, border: '1px solid ' + DC.soft, borderRadius: 4, padding: '0 4px' } }, 'AI 生成'),
+            h('span', { style: { fontSize: 10.5, color: catColor(triage.category) } }, triage.categoryLabel),
+            h('span', { style: { fontSize: 10.5, color: URGENCY_COLORS[triage.urgency] || DC.dimmer } }, triage.urgency),
+            h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, triage.ruledBy === 'rule' ? '· 命中规则' : ''),
+          ),
+          h('div', { style: { fontSize: 13, fontWeight: 600, lineHeight: 1.45 } }, triage.summary || '（无摘要）'),
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'flex-start', gap: 6, border: '1px solid ' + DC.soft, borderRadius: 8, padding: 8, background: DC.card } },
+            h('span', { style: { flex: '0 0 auto', fontSize: 10.5, fontWeight: 700, color: DC.accent, letterSpacing: 0.4 } }, '你要做'),
+            h(
+              'span',
+              { style: { flex: 1, minWidth: 0, fontSize: 12, fontWeight: 600, lineHeight: 1.5 } },
+              (currentSum && currentSum.t) ||
+                (triage.todo ? String(triage.todo.title || '') : '') ||
+                (triage.reply ? '可以直接回复：' + triage.reply : '不用行动，知悉即可'),
+            ),
+          ),
+          triage.reason ? h('div', { style: { fontSize: 11, color: DC.dimmer } }, '判断依据：' + triage.reason) : null,
+          triage.reply
+            ? h(
+                'div',
+                { style: { border: '1px solid ' + DC.soft, borderRadius: 8, padding: 8, background: DC.card } },
+                h('div', { style: { fontSize: 10.5, color: DC.dimmer, marginBottom: 4 } }, '建议回复'),
+                h('div', { style: { fontSize: 12, lineHeight: 1.55, whiteSpace: 'pre-wrap' } }, triage.reply),
+                h(
+                  'div',
+                  { style: { display: 'flex', gap: 4, marginTop: 6 } },
+                  h(GhostButton, { onClick: function () { navigator.clipboard && navigator.clipboard.writeText(triage.reply); showToast('回复已复制'); } }, '复制'),
+                  h(GhostButton, { onClick: function () { api('/feishu/draft/create', { messageId: current.id, text: triage.reply, preset: preset }).then(function (result) { if (result && result.ok) { setDraftCount(function (n) { return n + 1; }); showToast('已存入草稿箱'); } else { showToast((result && result.error) || '存草稿失败'); } }).catch(function (error) { showToast(String(error && error.message ? error.message : error)); }); } }, '存草稿'),
+                  h(GhostButton, { onClick: function () { var link = current.link || ''; if (link) openUrl(link); } }, '去飞书发'),
+                ),
+              )
+            : null,
+          triage.todo
+            ? h(
+                'div',
+                { style: { border: '1px solid ' + DC.accent + '44', borderRadius: 8, padding: 8, background: DC.accentSoft } },
+                h('div', { style: { fontSize: 10.5, color: DC.dimmer, marginBottom: 4 } }, '建议待办'),
+                h('div', { style: { fontSize: 12, fontWeight: 600 } }, triage.todo.title),
+                h(
+                  'div',
+                  { style: { fontSize: 10.5, color: DC.dimmer, display: 'flex', gap: 8, marginTop: 2 } },
+                  h('span', null, triage.todo.priority),
+                  triage.todo.due ? h('span', null, '截止 ' + triage.todo.due) : null,
+                  triage.todo.type ? h('span', null, triage.todo.type) : null,
+                ),
+                current.todoCreated
+                  ? h('div', { style: { fontSize: 10.5, color: DC.ok, marginTop: 6 } }, '已加入待办')
+                  : h(
+                      'div',
+                      { style: { display: 'flex', gap: 4, marginTop: 6 } },
+                      h(GhostButton, { onClick: function () { commitTodo(current, triage); } }, '加入待办'),
+                      h(GhostButton, {
+                        onClick: function () {
+                          if (ignoreArm !== current.id) {
+                            setIgnoreArm(current.id);
+                            setTimeout(function () {
+                              setIgnoreArm(function (prev) {
+                                return prev === current.id ? '' : prev;
+                              });
+                            }, 3000);
+                            return;
+                          }
+                          setIgnoreArm('');
+                          api('/rules/add', { kind: 'todo-ignore', match: triage.summary }).then(function () {
+                            showToast('已记下：同类消息不再建待办');
+                          });
+                        },
+                      }, ignoreArm === current.id ? '再点一次确认' : '以后忽略同类'),
+                    ),
+              )
+            : null,
+          h(
+            'div',
+            { style: { display: 'flex', gap: 4, flexWrap: 'wrap' } },
+            h(GhostButton, { onClick: function () { runTriage(current, true); } }, '重新分析'),
+            h(
+              GhostButton,
+              {
+                title: '把当前分类存成关键词规则，之后含这段文字的消息直接按此分类',
+                onClick: function () {
+                  var cat = (currentSum && currentSum.c) || triage.category || 'other';
+                  var snippet = String(current.text || '').slice(0, 20);
+                  if (!snippet) {
+                    showToast('这条消息没有可提取的关键词');
+                    return;
+                  }
+                  api('/rules/add', { kind: 'category', match: snippet, value: cat }).then(function () {
+                    showToast('已存为分类规则：「' + snippet + '」→ ' + categoryLabel(cat));
+                  });
+                },
+              },
+              '存为关键词规则',
+            ),
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 10, color: DC.dimmer } }, '判错了？'),
+            CAT_ORDER.map(function (key) {
+              var active = ((currentSum && currentSum.c) || triage.category) === key;
+              return h(
+                'button',
+                {
+                  key: key,
+                  title: categoryLabel(key),
+                  onClick: function () {
+                    if (active) return;
+                    api('/feishu/triage/correct', { messageId: current.id, category: key }).then(function () {
+                      showToast('已记下纠正，之后同类消息会类比判断');
+                      props.reload && props.reload();
+                    });
+                  },
+                  style: {
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    cursor: 'pointer',
+                    border: '1px solid ' + (active ? DC.accent : DC.soft),
+                    background: active ? DC.accentSoft : 'transparent',
+                    borderRadius: 999,
+                    padding: '2px 8px',
+                    fontSize: 10,
+                    color: active ? DC.accent : DC.dimmer,
+                  },
+                },
+                h('span', { style: { width: 6, height: 6, borderRadius: 999, background: catColor(key), flex: '0 0 auto' } }),
+                categoryLabel(key),
+              );
+            }),
+          ),
+        );
+      } else {
+        aiBody = h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+          h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '还没分析这条消息。AI 会给摘要、定级、回复草稿，并判断有没有要你做的事。'),
+          h(GhostButton, { onClick: function () { runTriage(current); } }, '分析这条（a）'),
+          h('div', { style: { fontSize: 10, color: DC.dimmer } }, '当前预设：' + preset),
+        );
+      }
+
+      var aiPanel = h(
+        'div',
+        { style: { flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' } },
+        h(
+          'div',
+          {
+            style: {
+              flex: 1,
+              display: 'flex',
+              flexDirection: 'column',
+              minHeight: 0,
+              borderRadius: 14,
+              background: DC.card,
+              border: '1px solid ' + DC.soft,
+              boxShadow: '0 10px 30px rgba(0,0,0,0.07)',
+              overflow: 'hidden',
+            },
+          },
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 6, padding: '10px 12px', borderBottom: '1px solid ' + DC.soft } },
+            h(Avatar, { name: 'AI', color: DC.accent, size: 24 }),
+            h('span', { style: { fontSize: 12, fontWeight: 650 } }, 'AI 助手'),
+            h(Pill, { text: 'AI 生成', color: DC.dimmer }),
+            h('div', { style: { flex: 1 } }),
+            autoInfo && autoInfo.running ? h('span', { style: { fontSize: 10, color: DC.accent } }, '分析中') : null,
+            h(GhostButton, { onClick: function () { setDraftsOpen(true); }, title: 'AI 回复草稿箱' }, '草稿' + (draftCount ? ' ' + draftCount : '')),
+            h(GhostButton, { onClick: startBatch }, '批量'),
+            h(GhostButton, { onClick: function () { setAiOpen(false); }, title: '收起 AI 面板' }, '收起'),
+          ),
+          h('div', { style: { flex: 1, overflowY: 'auto', padding: '10px 12px', minHeight: 0 } }, aiBody),
+        ),
+      );
+
+      var aiStrip = h(
+        'div',
+        {
+          onClick: function () { setAiOpen(true); },
+          title: '展开 AI 助手',
+          style: {
+            flex: '0 0 auto',
+            width: 36,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 8,
+            padding: '14px 0',
+            cursor: 'pointer',
+            borderLeft: '1px solid ' + DC.soft,
+            background: DC.card,
+            color: DC.dimmer,
+          },
+        },
+        h(Avatar, { name: 'AI', color: DC.accent, size: 22 }),
+        h('span', { style: { writingMode: 'vertical-rl', fontSize: 10.5, letterSpacing: 3 } }, 'AI 助手'),
+        batch.items && batch.items.length
+          ? h('span', { style: { fontSize: 10, color: DC.accent } }, String(batch.items.length))
+          : null,
+        autoInfo && autoInfo.running
+          ? h('span', { style: { width: 6, height: 6, borderRadius: 999, background: DC.accent } })
+          : null,
+      );
+
+      return h(
+        'div',
+        {
+          tabIndex: 0,
+          onKeyDown: onKey,
+          style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 540, outline: 'none' },
+        },
+        settings,
+        h(
+          'div',
+          {
+            style: {
+              flex: 1,
+              display: 'flex',
+              minHeight: 0,
+              marginTop: 8,
+              border: '1px solid ' + DC.soft,
+              borderRadius: 14,
+              overflow: 'hidden',
+              background: DC.page,
+              boxShadow: '0 12px 34px rgba(0,0,0,0.06)',
+            },
+          },
+          tree,
+          h(
+            'div',
+            { style: { flex: '1 1 auto', display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 } },
+            focusCard,
+            h(
+              'div',
+              { style: { flex: 1, display: 'flex', minHeight: 0 } },
+              list,
+              h(
+                'div',
+                { style: { position: 'relative', flex: '1 1 auto', display: 'flex', minWidth: 0, minHeight: 0 } },
+            reader,
+            aiOpen
+              ? h(
+                  'div',
+                  {
+                    style: {
+                      position: 'absolute',
+                      top: 6,
+                      right: 6,
+                      bottom: 6,
+                      width: 348,
+                      zIndex: 8,
+                      display: 'flex',
+                      borderRadius: 14,
+                      boxShadow: '0 18px 50px rgba(0,0,0,0.35)',
+                    },
+                  },
+                  aiPanel,
+                )
+              : aiStrip,
+              ),
+            ),
+          ),
+        ),
+        toast
+          ? h(
+              'div',
+              {
+                style: {
+                  position: 'fixed',
+                  right: 24,
+                  bottom: 22,
+                  zIndex: 60,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  fontSize: 11.5,
+                  color: DC.text,
+                  background: DC.card2,
+                  border: '1px solid ' + DC.border,
+                  borderRadius: 8,
+                  padding: '7px 12px',
+                  boxShadow: '0 6px 20px rgba(0,0,0,0.28)',
+                },
+              },
+              toast.text,
+              toast.undo
+                ? h(
+                    'button',
+                    {
+                      onClick: function () {
+                        toast.undo();
+                        setToast(null);
+                      },
+                      style: { fontSize: 11, color: DC.accent, background: 'transparent', border: 'none', cursor: 'pointer' },
+                    },
+                    '撤销',
+                  )
+                : null,
+            )
+          : null,
+        draftsOpen
+          ? h(
+              'div',
+              {
+                onClick: function () { setDraftsOpen(false); },
+                style: { position: 'fixed', inset: 0, zIndex: 55, background: 'rgba(0,0,0,0.42)', display: 'flex', justifyContent: 'flex-end' },
+              },
+              h(
+                'div',
+                {
+                  onClick: function (event) { event.stopPropagation(); },
+                  style: { width: 560, height: '100%', overflowY: 'auto', background: DC.card2, borderLeft: '1px solid ' + DC.border, padding: 14 },
+                },
+                h(FeishuDrafts, { presets: presets, notify: notify, onCount: setDraftCount }),
+              ),
+            )
+          : null,
+        lightbox
+          ? h(Lightbox, {
+              items: lightbox.items,
+              index: lightbox.index,
+              onIndex: function (next) {
+                setLightbox(function (prev) {
+                  return prev ? Object.assign({}, prev, { index: next }) : prev;
+                });
+              },
+              onClose: function () { setLightbox(null); },
+            })
+          : null,
+      );
+    }
+
+    /**
+     * 草稿面板：AI 跑完的结果到这里，人可以先改再发。
+     * 发送 = 以机器人身份把内容作为话题回复发回原会话。
+     */
+    function FeishuDrafts(props) {
+      var [state, setState] = useState({ status: 'loading', drafts: [], error: '' });
+      var [edits, setEdits] = useState({});
+      var [busy, setBusy] = useState('');
+      var alive = useRef(true);
+
+      var load = function () {
+        return api('/feishu/drafts')
+          .then(function (payload) {
+            if (!alive.current) return;
+            var drafts = (payload && payload.drafts) || [];
+            setState({ status: 'ready', drafts: drafts, error: '' });
+            if (props.onCount) {
+              props.onCount(
+                drafts.filter(function (row) {
+                  return row.status === 'pending' || row.status === 'running' || row.liveStatus === 'running';
+                }).length,
+              );
+            }
+          })
+          .catch(function (error) {
+            if (!alive.current) return;
+            setState({ status: 'error', drafts: [], error: String(error && error.message ? error.message : error) });
+          });
+      };
+
+      var running = state.drafts.some(function (row) {
+        return row.status === 'running' || row.liveStatus === 'running';
+      });
+
+      useEffect(
+        function () {
+          alive.current = true;
+          load();
+          var timer = setInterval(load, running ? 4000 : 30000);
+          return function () {
+            alive.current = false;
+            clearInterval(timer);
+          };
+        },
+        [running],
+      );
+
+      var textOf = function (draft) {
+        if (Object.prototype.hasOwnProperty.call(edits, draft.id)) return edits[draft.id];
+        if (draft.text) return draft.text;
+        return draft.liveText || '';
+      };
+
+      var send = function (draft) {
+        setBusy(draft.id);
+        return api('/feishu/draft/send', { id: draft.id, text: textOf(draft) })
+          .then(function (result) {
+            setBusy('');
+            if (!result || !result.ok) {
+              props.notify((result && result.error) || '发送失败');
+              return;
+            }
+            props.notify('已发到 ' + (draft.chatName || '原会话'));
+            load();
+          })
+          .catch(function (error) {
+            setBusy('');
+            props.notify(String(error && error.message ? error.message : error));
+          });
+      };
+
+      var discard = function (draft) {
+        setBusy(draft.id);
+        return api('/feishu/draft/discard', { id: draft.id })
+          .then(function () {
+            setBusy('');
+            load();
+          })
+          .catch(function (error) {
+            setBusy('');
+            props.notify(String(error && error.message ? error.message : error));
+          });
+      };
+
+      var save = function (draft) {
+        setBusy(draft.id);
+        return api('/feishu/draft/save', { id: draft.id, text: textOf(draft) })
+          .then(function () {
+            setBusy('');
+            props.notify('草稿已保存');
+          })
+          .catch(function (error) {
+            setBusy('');
+            props.notify(String(error && error.message ? error.message : error));
+          });
+      };
+
+      if (state.status === 'error') {
+        return h(DarkEmptyState, { title: '草稿读不出来', hint: state.error });
+      }
+
+      var rows = state.drafts.filter(function (row) {
+        return row.status !== 'discarded';
+      });
+
+      if (!rows.length) {
+        return h(DarkEmptyState, {
+          title: '还没有草稿',
+          hint: '去「收集箱」挑一条消息，点「交给 AI 处理」，选好预设；处理完结果会出现在这里，你改完再点发送。',
+        });
+      }
+
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 9 } },
+        rows.slice(0, 60).map(function (draft) {
+          var isRunning = draft.status === 'running' || draft.liveStatus === 'running';
+          var failed = draft.status === 'error' || draft.liveStatus === 'error';
+          var sent = draft.status === 'sent';
+          var tagColor = draft.category === 'bug' ? DC.error : draft.category === 'ask' ? DC.accent : DC.dimmer;
+          var value = textOf(draft);
+          return h(
+            'div',
+            {
+              key: draft.id,
+              style: {
+                display: 'flex',
+                flexDirection: 'column',
+                border: '1px solid ' + (sent ? DC.soft : DC.border),
+                borderRadius: 11,
+                background: DC.card,
+                opacity: sent || failed ? 0.7 : 1,
+                overflow: 'hidden',
+              },
+            },
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', fontSize: 11, padding: '8px 11px 0', color: DC.dim } },
+              h(
+                'span',
+                {
+                  style: {
+                    fontSize: 10.5,
+                    color: tagColor,
+                    border: '1px solid ' + DC.soft,
+                    borderRadius: 999,
+                    padding: '1px 8px',
+                  },
+                },
+                categoryLabel(draft.category),
+              ),
+              h(
+                'span',
+                { style: { fontWeight: 600, color: DC.text } },
+                (draft.number ? '#' + draft.number + ' ' : '') + (draft.title || '草稿').slice(0, 70),
+              ),
+              h('span', { style: { flex: '1 1 auto' } }),
+              h('span', { style: { color: DC.dimmer } }, draft.chatName || ''),
+              sent ? h('span', { style: { color: DC.ok } }, '已发送') : null,
+              isRunning ? h('span', { style: { color: DC.accent } }, 'AI 处理中…') : null,
+              failed ? h('span', { style: { color: DC.error } }, '失败') : null,
+              h('span', { style: { color: DC.dimmer } }, clockOf(draft.createdAt)),
+            ),
+            failed
+              ? h('div', { style: { padding: '5px 11px 0', fontSize: 11.5, color: DC.error, lineHeight: 1.7 } }, draft.error || '处理失败')
+              : null,
+            draft.question
+              ? h(
+                  'div',
+                  {
+                    style: {
+                      margin: '6px 11px 0',
+                      padding: '6px 9px',
+                      borderLeft: '2px solid ' + DC.soft,
+                      fontSize: 11.5,
+                      color: DC.dimmer,
+                      lineHeight: 1.7,
+                      whiteSpace: 'pre-wrap',
+                      maxHeight: 92,
+                      overflow: 'auto',
+                    },
+                  },
+                  draft.question,
+                )
+              : null,
+            isRunning
+              ? h(
+                  'div',
+                  { style: { padding: '7px 11px 9px', fontSize: 11.5, color: DC.dim, lineHeight: 1.75, whiteSpace: 'pre-wrap' } },
+                  value || '正在等 AI 出结果…',
+                )
+              : h('textarea', {
+                  value: value,
+                  placeholder: sent ? '' : 'AI 的答复会出现在这里，可以直接改',
+                  readOnly: sent,
+                  rows: Math.min(12, Math.max(4, Math.ceil((value || '').length / 90))),
+                  onChange: function (event) {
+                    var next = event.target.value;
+                    setEdits(function (prev) {
+                      var patch = Object.assign({}, prev);
+                      patch[draft.id] = next;
+                      return patch;
+                    });
+                  },
+                  style: {
+                    margin: '7px 11px 0',
+                    border: '1px solid ' + DC.soft,
+                    borderRadius: 8,
+                    background: DC.card2,
+                    color: DC.text,
+                    fontFamily: 'inherit',
+                    fontSize: 12,
+                    lineHeight: 1.75,
+                    padding: '8px 10px',
+                    resize: 'vertical',
+                    whiteSpace: 'pre-wrap',
+                  },
+                }),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 6, padding: '8px 11px', flexWrap: 'wrap' } },
+              draft.link
+                ? h(
+                    'button',
+                    {
+                      onClick: function () {
+                        openUrl(draft.link);
+                      },
+                      style: {
+                        border: 'none',
+                        background: 'transparent',
+                        color: DC.accent,
+                        cursor: 'pointer',
+                        fontSize: 11.5,
+                        padding: '2px 4px',
+                        borderRadius: 6,
+                      },
+                    },
+                    '打开原消息 ↗',
+                  )
+                : null,
+              h('span', { style: { flex: '1 1 auto' } }),
+              sent
+                ? null
+                : h(
+                    GhostButton,
+                    {
+                      disabled: busy === draft.id,
+                      onClick: function () {
+                        return discard(draft);
+                      },
+                    },
+                    '忽略',
+                  ),
+              sent
+                ? null
+                : h(
+                    GhostButton,
+                    {
+                      disabled: busy === draft.id || isRunning || !value.trim(),
+                      onClick: function () {
+                        return save(draft);
+                      },
+                    },
+                    '保存草稿',
+                  ),
+              sent
+                ? null
+                : h(
+                    GhostButton,
+                    {
+                      active: true,
+                      disabled: busy === draft.id || isRunning || !value.trim(),
+                      onClick: function () {
+                        return send(draft);
+                      },
+                      title: '以机器人身份发回原会话（群里会作为话题回复）',
+                    },
+                    busy === draft.id ? '发送中…' : '发送到飞书',
+                  ),
+            ),
+          );
+        }),
+      );
+    }
+    /**
+     * 用谁的飞书身份读消息：
+     * - 机器人身份：只能看见机器人进的群 + 和机器人的私聊；
+     * - 我的身份：机器人这个 app 以你本人授权一次，就能列你全部会话、读全部群与私聊。
+     */
+    function FeishuIdentity(props) {
+      var data = props.data || {};
+      var config = data.config || {};
+      var user = data.user || {};
+      var [link, setLink] = useState('');
+      var [code, setCode] = useState('');
+      var [busy, setBusy] = useState('');
+      var [note, setNote] = useState('');
+      var alive = useRef(true);
+
+      useEffect(
+        function () {
+          alive.current = true;
+          if (user.pending && user.pending.url && !link) {
+            setLink(user.pending.url);
+            setCode(user.pending.userCode || '');
+          }
+          return function () {
+            alive.current = false;
+          };
+        },
+        [],
+      );
+
+      var quietPoll = function () {
+        return api('/feishu/login/poll', {})
+          .then(function (result) {
+            if (!alive.current) return;
+            if (result && result.ok) {
+              setLink('');
+              setCode('');
+              setBusy('');
+              setNote('已登录：' + ((result.me && result.me.name) || '') + '（采集已切到你的身份）');
+              if (props.onLogin) props.onLogin();
+              return;
+            }
+            if (result && !result.pending && result.error) {
+              setLink('');
+              setCode('');
+              setBusy('');
+              setNote(result.error);
+            }
+          })
+          .catch(function () {});
+      };
+
+      // 有未完成的授权就每 5 秒自己查一次：授权一完成立即切换，不用再点按钮
+      useEffect(
+        function () {
+          if (!link) return undefined;
+          var timer = setInterval(function () {
+            quietPoll();
+          }, 5000);
+          return function () {
+            clearInterval(timer);
+          };
+        },
+        [link],
+      );
+
+      var start = function () {
+        setBusy('start');
+        setNote('');
+        return api('/feishu/login/start', {})
+          .then(function (result) {
+            if (!alive.current) return;
+            setBusy('');
+            if (!result || !result.ok) {
+              setNote((result && result.error) || '发起登录失败');
+              return;
+            }
+            setLink(result.url || '');
+            setCode(result.userCode || '');
+            setNote('在浏览器打开链接、手机确认授权，然后回来点「我已完成授权」');
+          })
+          .catch(function (error) {
+            setBusy('');
+            setNote(String(error && error.message ? error.message : error));
+          });
+      };
+
+      var poll = function () {
+        setBusy('poll');
+        return api('/feishu/login/poll', {})
+          .then(function (result) {
+            if (!alive.current) return;
+            setBusy('');
+            if (result && result.ok) {
+              setLink('');
+              setCode('');
+              setNote('已登录：' + ((result.me && result.me.name) || '') + '（采集已切到你的身份）');
+              if (props.onLogin) props.onLogin();
+              return;
+            }
+            if (result && result.pending) {
+              setNote('还在等授权，确认完再点一次');
+              return;
+            }
+            setNote((result && result.error) || '登录失败');
+          })
+          .catch(function (error) {
+            setBusy('');
+            setNote(String(error && error.message ? error.message : error));
+          });
+      };
+
+      var logout = function () {
+        setBusy('logout');
+        return api('/feishu/logout', {})
+          .then(function () {
+            if (!alive.current) return;
+            setBusy('');
+            setLink('');
+            setCode('');
+            setNote('已退出，改用机器人身份');
+            if (props.onLogin) props.onLogin();
+          })
+          .catch(function (error) {
+            setBusy('');
+            setNote(String(error && error.message ? error.message : error));
+          });
+      };
+
+      var pick = function (scope) {
+        if (config.scope === scope) return;
+        return props.saveConfig({ scope: scope });
+      };
+
+      var tab = function (scope, label, hint) {
+        var active = (config.scope || 'bot') === scope;
+        return h(
+          'button',
+          {
+            key: scope,
+            title: hint,
+            onClick: function () {
+              return pick(scope);
+            },
+            style: {
+              border: '1px solid ' + (active ? DC.soft : 'transparent'),
+              background: active ? DC.accentSoft : 'transparent',
+              color: active ? DC.accent : DC.dimmer,
+              borderRadius: 999,
+              fontFamily: 'inherit',
+              fontSize: 11.5,
+              padding: '3px 11px',
+              cursor: 'pointer',
+            },
+          },
+          label,
+        );
+      };
+
+      return h(
+        'div',
+        {
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 9,
+            flexWrap: 'wrap',
+            border: '1px solid ' + DC.soft,
+            borderRadius: 10,
+            background: DC.card,
+            padding: '9px 11px',
+            fontSize: 11.5,
+            color: DC.dim,
+          },
+        },
+        h('span', null, '读谁的会话'),
+        tab('bot', '机器人身份', '只能看见机器人进的群、以及别人私聊机器人'),
+        tab('user', '我的身份', '以你本人授权一次，可读你全部会话与群；需要你在飞书里确认'),
+        user.logged
+          ? h(
+              'span',
+              { style: { display: 'flex', alignItems: 'center', gap: 6, color: DC.ok } },
+              '已登录 ' + (user.name || user.openId || ''),
+              h(
+                GhostButton,
+                {
+                  disabled: busy === 'logout',
+                  onClick: function () {
+                    return logout();
+                  },
+                },
+                '退出',
+              ),
+            )
+          : (config.scope || 'bot') === 'user'
+            ? h(
+                GhostButton,
+                {
+                  active: true,
+                  disabled: busy === 'start',
+                  onClick: function () {
+                    return start();
+                  },
+                },
+                busy === 'start' ? '正在要链接…' : '用我的飞书身份登录',
+              )
+            : null,
+        link
+          ? h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', flex: '1 1 100%' } },
+              h(
+                'button',
+                {
+                  onClick: function () {
+                    openUrl(link);
+                  },
+                  style: {
+                    border: '1px solid ' + DC.soft,
+                    background: DC.accentSoft,
+                    color: DC.accent,
+                    borderRadius: 8,
+                    padding: '3px 10px',
+                    fontSize: 11,
+                    fontFamily: 'inherit',
+                    cursor: 'pointer',
+                    maxWidth: 420,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  },
+                  title: link,
+                },
+                '打开授权页面',
+              ),
+              h('span', { style: { color: DC.dimmer } }, '或手动打开：' + link.slice(0, 72) + '…'),
+              code ? h('span', { style: { color: DC.dimmer } }, '短码 ' + code) : null,
+              h(
+                GhostButton,
+                {
+                  active: true,
+                  disabled: busy === 'poll',
+                  onClick: function () {
+                    return poll();
+                  },
+                },
+                busy === 'poll' ? '检查中…' : '我已完成授权',
+              ),
+            )
+          : null,
+        note ? h('div', { style: { flex: '1 1 100%', fontSize: 11, color: DC.dimmer, lineHeight: 1.7 } }, note) : null,
+      );
+    }
+
+    function ListRow(props) {
+      return h(
+        'button',
+        {
+          onClick: props.onClick,
+          title: props.title,
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            width: '100%',
+            textAlign: 'left',
+            background: 'transparent',
+            border: 'none',
+            borderRadius: 7,
+            padding: '5px 6px',
+            cursor: 'pointer',
+            color: DC.text,
+            opacity: props.dim ? 0.55 : 1,
+          },
+          onMouseEnter: function (event) {
+            event.currentTarget.style.background = DC.hover;
+          },
+          onMouseLeave: function (event) {
+            event.currentTarget.style.background = 'transparent';
+          },
+        },
+        h(
+          'span',
+          { style: { width: 4, height: 4, borderRadius: 999, background: DC.edge, flex: '0 0 auto' } },
+        ),
+        h(
+          'span',
+          {
+            style: {
+              fontSize: 12,
+              flex: '1 1 auto',
+              minWidth: 0,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            },
+          },
+          props.title,
+        ),
+        props.hint
+          ? h(
+              'span',
+              {
+                style: {
+                  fontSize: 10,
+                  color: DC.dimmer,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  flex: '0 1 auto',
+                  marginLeft: 'auto',
+                  minWidth: 0,
+                  maxWidth: '46%',
+                },
+              },
+              props.hint,
+            )
+          : null,
+        props.right
+          ? h('span', { style: { fontSize: 10.5, color: DC.dimmer, whiteSpace: 'nowrap', flex: '0 0 auto' } }, props.right)
+          : null,
+      );
+    }
+
+    /** 卡片底部那种「＋ 写点什么，回车保存」的一行输入。 */
+    function QuickAdd(props) {
+      var [value, setValue] = useState('');
+      var submit = function () {
+        var text = value.trim();
+        if (!text) return;
+        props.onSubmit(text);
+        setValue('');
+      };
+      return h(
+        'div',
+        {
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            border: '1px dashed ' + DC.soft,
+            borderRadius: 8,
+            padding: '4px 8px',
+            background: DC.card2,
+          },
+        },
+        h('span', { style: { fontSize: 13, color: DC.dimmer, lineHeight: 1 } }, '+'),
+        h('input', {
+          value: value,
+          placeholder: props.placeholder || '写点什么，回车保存',
+          onChange: function (event) {
+            setValue(event.target.value);
+          },
+          onKeyDown: function (event) {
+            if (event.key === 'Enter') submit();
+          },
+          style: {
+            flex: '1 1 auto',
+            minWidth: 0,
+            border: 'none',
+            outline: 'none',
+            background: 'transparent',
+            fontSize: 12,
+            color: DC.text,
+            padding: '3px 0',
+          },
+        }),
+      );
+    }
+
+    function greetingText() {
+      var hour = new Date().getHours();
+      if (hour < 6) return '夜深了';
+      if (hour < 11) return '早上好';
+      if (hour < 14) return '中午好';
+      if (hour < 18) return '下午好';
+      return '晚上好';
+    }
+
+    function dateText() {
+      var now = new Date();
+      var week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()];
+      return now.getMonth() + 1 + ' 月 ' + now.getDate() + ' 日 ' + week;
+    }
+
+    // -------------------------------------------------------------- 我的待办
+    //
+    // 待办是飞书分诊的下游：AI 提取的候选取用户确认后才落到这里，
+    // 每条都带出处，可一键回到原消息。
+
+    var TODO_VIEWS = [
+      ['today', '今天'],
+      ['overdue', '逾期'],
+      ['week', '本周'],
+      ['all', '全部'],
+      ['done', '已完成'],
+    ];
+
+    function dueLabel(due) {
+      if (!due) return { text: '无期限', color: DC.dimmer };
+      var today = new Date().toISOString().slice(0, 10);
+      if (due < today) return { text: '逾期 ' + due, color: DC.error };
+      if (due === today) return { text: '今天到期', color: '#d99a2b' };
+      return { text: due, color: DC.dimmer };
+    }
+
+    function TodoLine(props) {
+      var item = props.item;
+      var due = dueLabel(item.due);
+      var done = item.status === 'done' || item.done;
+      var priority = item.priority || '';
+      var sumLine = String(item.summary || (item.source && item.source.quote) || '').trim();
+      var [hover, setHover] = useState(false);
+      var [confirmDel, setConfirmDel] = useState(false);
+      var delTimer = useRef(null);
+      useEffect(function () {
+        return function () {
+          if (delTimer.current) clearTimeout(delTimer.current);
+        };
+      }, []);
+      var askDelete = function () {
+        if (confirmDel) {
+          if (delTimer.current) clearTimeout(delTimer.current);
+          setConfirmDel(false);
+          props.onDelete(item);
+          return;
+        }
+        setConfirmDel(true);
+        delTimer.current = setTimeout(function () { setConfirmDel(false); }, 3000);
+      };
+      return h(
+        'div',
+        {
+          onClick: function (ev) {
+            if (!props.onSelect) return;
+            if (ev.target && ev.target.closest && ev.target.closest('input,select,button')) return;
+            props.onSelect();
+          },
+          onMouseEnter: function () { setHover(true); },
+          onMouseLeave: function () { setHover(false); },
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '10px 12px 10px 18px',
+            borderBottom: '1px solid ' + DC.soft,
+            opacity: done ? 0.55 : 1,
+            position: 'relative',
+            cursor: props.onSelect ? 'pointer' : 'default',
+            background: props.selected ? DC.accentSoft : hover ? DC.hover : 'transparent',
+            transition: 'background 120ms ease',
+          },
+        },
+        h('span', { style: { position: 'absolute', left: 8, top: 12, bottom: 12, width: 2, borderRadius: 2, background: catColor(item.cat || 'other') } }),
+        h('input', {
+          type: 'checkbox',
+          checked: !!done,
+          onChange: function () { props.onStatus(item, done ? 'todo' : 'done'); },
+          title: done ? '标记为未完成' : '标记为完成',
+          style: { cursor: 'pointer', accentColor: DC.accent },
+        }),
+        priority === 'P0' || priority === 'P1'
+          ? h('span', {
+              title: '优先级 ' + priority,
+              style: {
+                fontSize: 10,
+                fontWeight: 700,
+                color: URGENCY_COLORS[priority] || DC.dimmer,
+                border: '1px solid ' + (URGENCY_COLORS[priority] || DC.dimmer) + '55',
+                borderRadius: 4,
+                padding: '0 4px',
+                flex: '0 0 auto',
+                fontVariantNumeric: 'tabular-nums',
+              },
+            }, priority)
+          : null,
+        h(
+          'div',
+          { style: { flex: 1, minWidth: 0 } },
+          h(
+            'div',
+            {
+              style: {
+                fontSize: 12.6,
+                textDecoration: done ? 'line-through' : 'none',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              },
+            },
+            item.text || '（无标题）',
+          ),
+          sumLine && sumLine !== item.text
+            ? h('div', { style: { fontSize: 11, color: DC.dimmer, marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, sumLine)
+            : null,
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 10.5, color: DC.dimmer, marginTop: 1 } },
+            item.cat
+              ? h('span', { style: { color: catColor(item.cat || 'other') } }, categoryLabel(item.cat))
+              : null,
+            item.bizLabel ? h('span', null, item.bizLabel) : null,
+            item.status === 'doing'
+              ? h('span', { style: { color: DC.accent } }, '进行中')
+              : null,
+            item.bump > 0
+              ? h(
+                  'span',
+                  {
+                    title: '同一事项被重复提交 ' + (item.bump + 1) + ' 次，已合并并提升优先级',
+                    style: { color: DC.error, border: '1px solid ' + DC.error + '66', borderRadius: 4, padding: '0 4px', fontWeight: 700 },
+                  },
+                  '加急 ×' + (item.bump + 1),
+                )
+              : null,
+            item.source && item.source.chatName
+              ? h(
+                  'span',
+                  {
+                    title: '跳回飞书消息定位这条',
+                    onClick: function () {
+                      if (item.source.messageId && props.onOpenMessage) props.onOpenMessage(item.source.messageId);
+                      else if (item.source.link) openUrl(item.source.link);
+                    },
+                    style: { cursor: item.source.link ? 'pointer' : 'default', color: item.source.link ? DC.accent : DC.dimmer },
+                  },
+                  '来源：' + item.source.chatName,
+                )
+              : null,
+          ),
+        ),
+        h('span', { style: { fontSize: 10.5, color: due.color, flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' } }, due.text),
+        h(
+          'span',
+          {
+            style: {
+              flex: '0 0 auto',
+              opacity: hover || confirmDel ? 1 : 0,
+              pointerEvents: hover || confirmDel ? 'auto' : 'none',
+              transition: 'opacity 120ms ease',
+            },
+          },
+          h(GhostButton, {
+            tone: 'danger',
+            active: confirmDel,
+            onClick: askDelete,
+            title: confirmDel ? '再点一次确认删除' : '删除',
+          }, confirmDel ? '确认删除' : '×'),
+        ),
+      );
+    }
+
+    function Pager(props) {
+      var total = props.total || 0;
+      var size = props.size || 30;
+      var pages = Math.max(1, Math.ceil(total / size));
+      if (total <= size) return null;
+      var cur = Math.min(props.page || 0, pages - 1);
+      return h(
+        'div',
+        { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderTop: '1px solid ' + DC.soft, flex: '0 0 auto' } },
+        h(GhostButton, { onClick: function () { props.onPage(Math.max(0, cur - 1)); } }, '上一页'),
+        h('span', { style: { fontSize: 11.5, color: DC.dim } }, (cur + 1) + ' / ' + pages + ' 页 · 共 ' + total + ' 条'),
+        h(GhostButton, { onClick: function () { props.onPage(Math.min(pages - 1, cur + 1)); } }, '下一页'),
+      );
+    }
+
+    function TodosView(props) {
+      var todos = (props.data && props.data.todos) || [];
+      var [view, setView] = useState('all');
+      var [mode, setMode] = useState('list');
+      var [syncDone, setSyncDone] = useState(function () {
+        try {
+          return localStorage.getItem('aiw.todo.syncdone.v1') !== '0';
+        } catch (error) {
+          return true;
+        }
+      });
+      var [draft, setDraft] = useState('');
+      var [catF, setCatF] = useState('');
+      var [bizF, setBizF] = useState('');
+      var [todoPage, setTodoPage] = useState(0);
+      useEffect(function () { setTodoPage(0); }, [view, catF, bizF, mode]);
+      var [selTodo, setSelTodo] = useState('');
+      var [fsCache, setFsCache] = useState(null);
+      var [secOpen, setSecOpen] = useState(loadTodoSecState());
+      var alive = useRef(true);
+      var fsCacheAt = useRef(0);
+
+      useEffect(function () {
+        alive.current = true;
+        return function () { alive.current = false; };
+      }, []);
+
+      useEffect(function () {
+        try {
+          localStorage.setItem('aiw.todo.sec.v1', JSON.stringify(secOpen));
+        } catch (error) {}
+      }, [secOpen]);
+
+      useEffect(function () {
+        try {
+          localStorage.setItem('aiw.todo.syncdone.v1', syncDone ? '1' : '0');
+        } catch (error) {}
+      }, [syncDone]);
+
+      useEffect(
+        function () {
+          if (props.init && props.init.id) setSelTodo(props.init.id);
+        },
+        [props.init],
+      );
+
+      useEffect(
+        function () {
+          if (!selTodo) return;
+          // 上下文缓存 60 秒过期：切换待办时若已过期则重新拉取，避免永不刷新
+          if (fsCache && Date.now() - fsCacheAt.current < 60000) return;
+          api('/feishu/state')
+            .then(function (json) {
+              if (alive.current) {
+                fsCacheAt.current = Date.now();
+                setFsCache(json);
+              }
+            })
+            .catch(function () {});
+        },
+        [selTodo],
+      );
+
+      // 单条接口写回：不再整表 PUT，避免与宿主自动分诊流水线并发时互相覆盖丢数据
+      var afterWrite = function (result) {
+        if (result && result.ok === false) {
+          props.notify && props.notify(result.error || '操作失败');
+          return false;
+        }
+        if (props.reload) props.reload();
+        return true;
+      };
+      var writeError = function (error) {
+        props.notify && props.notify(String(error && error.message ? error.message : error));
+      };
+
+      var setStatus = function (item, status) {
+        // 完成时同步把源消息标成已处理（可关），由服务端 syncMessage 统一处理
+        api('/todos/update', { id: item.id, status: status, syncMessage: status === 'done' && syncDone })
+          .then(afterWrite)
+          .catch(writeError);
+      };
+
+      var remove = function (item) {
+        api('/todos/delete', { id: item.id })
+          .then(function (result) {
+            if (afterWrite(result) && item.source && item.source.messageId) {
+              // 删掉自动建的待办 = 一次纠正信号：告诉分析器这类消息别再建待办
+              api('/feishu/triage/correct', { messageId: item.source.messageId, dropTodo: true, todoTitle: item.text || '' }).catch(function () {});
+            }
+          })
+          .catch(writeError);
+      };
+
+      var add = function () {
+        var text = draft.trim();
+        if (!text) return;
+        setDraft('');
+        api('/todos/create', { text: text }).then(afterWrite).catch(writeError);
+      };
+
+      var today = new Date().toISOString().slice(0, 10);
+      var weekEnd = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+      var open = todos.filter(function (row) {
+        return row.status !== 'done' && row.status !== 'cancelled' && !row.done;
+      });
+      // 已完成的待办不消失，只是换个状态待在列表末尾（用户明确要求）
+      var done = todos
+        .filter(function (row) {
+          return row.status === 'done' || row.done;
+        })
+        .sort(function (a, b) {
+          return String(b.completedAt || b.updatedAt || '').localeCompare(String(a.completedAt || a.updatedAt || ''));
+        });
+      var cancelled = todos.filter(function (row) {
+        return row.status === 'cancelled';
+      });
+
+      var filtered = open.filter(function (row) {
+        if (view === 'done') return false;
+        if (view === 'today') return row.due && row.due <= today;
+        if (view === 'overdue') return row.due && row.due < today;
+        if (view === 'week') return row.due && row.due <= weekEnd;
+        return true;
+      });
+      if (view === 'all') filtered = filtered.concat(done);
+      if (view === 'done') filtered = done.concat(cancelled);
+      if (catF) filtered = filtered.filter(function (row) { return (row.cat || 'other') === catF; });
+      if (bizF) filtered = filtered.filter(function (row) { return (row.bizLabel || '通用') === bizF; });
+      var todoPages = Math.max(1, Math.ceil(filtered.length / 30));
+      var todoPageSafe = Math.min(todoPage, todoPages - 1);
+      var pagedFiltered = filtered.slice(todoPageSafe * 30, todoPageSafe * 30 + 30);
+
+      var todoCatCounts = {};
+      todos.forEach(function (row) {
+        var k = row.cat || 'other';
+        todoCatCounts[k] = (todoCatCounts[k] || 0) + 1;
+      });
+      var todoBizCounts = {};
+      todos.forEach(function (row) {
+        var k = row.bizLabel || '通用';
+        todoBizCounts[k] = (todoBizCounts[k] || 0) + 1;
+      });
+
+      var dedupeBusy = useRef(false);
+      var dedupeRun = function () {
+        if (dedupeBusy.current) return;
+        dedupeBusy.current = true;
+        props.notify && props.notify('AI 正在分析重复待办…');
+        api('/todos/dedupe', {})
+          .then(function (json) {
+            dedupeBusy.current = false;
+            if (json && json.ok) props.notify && props.notify(json.merged ? '已合并 ' + json.merged + ' 组同事项待办，优先级已提升' : '没发现同事项待办');
+            else props.notify && props.notify('合并失败：' + String((json && json.error) || '未知错误'));
+            if (props.reload) props.reload();
+          })
+          .catch(function (error) {
+            dedupeBusy.current = false;
+            props.notify && props.notify(String((error && error.message) || error));
+          });
+      };
+
+      var countOf = function (key) {
+        if (key === 'today') return open.filter(function (row) { return row.due && row.due <= today; }).length;
+        if (key === 'overdue') return open.filter(function (row) { return row.due && row.due < today; }).length;
+        if (key === 'week') return open.filter(function (row) { return row.due && row.due <= weekEnd; }).length;
+        if (key === 'done') return done.length;
+        return open.length;
+      };
+
+      var secHead = function (key, label, extra) {
+        var isOpen = !!secOpen[key];
+        return h(
+          'button',
+          {
+            onClick: function () {
+              var nx = Object.assign({}, secOpen);
+              nx[key] = !isOpen;
+              setSecOpen(nx);
+            },
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              width: '100%',
+              height: 32,
+              padding: '0 8px',
+              marginTop: 12,
+              background: 'transparent',
+              border: 'none',
+              cursor: 'pointer',
+              color: DC.dimmer,
+              fontSize: 11.5,
+              letterSpacing: 0.6,
+            },
+          },
+          h(IconChevron, { open: isOpen, size: 11, color: DC.dimmer }),
+          h('span', { style: { flex: 1, textAlign: 'left' } }, label),
+          extra ? h('span', { style: { fontSize: 10, opacity: 0.85 } }, String(extra)) : null,
+        );
+      };
+
+      // 处理完的待办不消失：其他视图底部给一条「已完成 N 条，点这里看」的入口
+      var doneFooter =
+        mode === 'list' && view !== 'all' && view !== 'done' && done.length
+          ? h(
+              'div',
+              {
+                onClick: function () {
+                  setView('done');
+                },
+                style: {
+                  marginTop: 8,
+                  padding: '7px 10px',
+                  borderRadius: 8,
+                  background: DC.card,
+                  border: '1px dashed ' + DC.soft,
+                  fontSize: 11,
+                  color: DC.dim,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  gap: 6,
+                  alignItems: 'center',
+                },
+              },
+              h('span', { style: { color: DC.ok } }, '✓'),
+              h('span', null, '已完成 ' + done.length + ' 条'),
+              h('span', { style: { color: DC.dimmer } }, '· 只是状态变了，记录都在这，点这里查看'),
+            )
+          : null;
+
+      var boardColumns = [        ['todo', '待处理'],
+        ['doing', '进行中'],
+        ['done', '已完成'],
+      ];
+
+      var listBody =
+        mode === 'list'
+          ? h(
+              'div',
+              { style: { border: '1px solid ' + DC.soft, borderRadius: 10, overflow: 'hidden' } },
+              pagedFiltered.length
+                ? (function () {
+                    // 和消息同一套分类：外层消息分类（色点+名称），内层再按日期分组。
+                    var dateGroups = function (rows) {
+                      var groups = [];
+                      var indexOf = {};
+                      for (var gi = 0; gi < rows.length; gi++) {
+                        var row = rows[gi];
+                        var rowDone = row.status === 'done' || row.done;
+                        var stamp = stampOf(rowDone ? row.completedAt || row.updatedAt : row.createdAt);
+                        var label = dateGroupLabel(stamp);
+                        if (indexOf[label] === undefined) {
+                          indexOf[label] = groups.length;
+                          groups.push({ label: label, rows: [] });
+                        }
+                        groups[indexOf[label]].rows.push(row);
+                      }
+                      return groups.map(function (group) {
+                        return h(
+                          'div',
+                          { key: group.label },
+                          h(
+                            'div',
+                            {
+                              style: {
+                                padding: '6px 10px 3px',
+                                fontSize: 9.8,
+                                letterSpacing: 0.5,
+                                color: DC.dimmer,
+                                display: 'flex',
+                                gap: 6,
+                                alignItems: 'center',
+                              },
+                            },
+                            h('span', { style: { fontWeight: 600 } }, group.label),
+                            h('span', null, group.rows.length + ' 条'),
+                          ),
+                          group.rows.map(function (item) {
+                            return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id });
+                          }),
+                        );
+                      });
+                    };
+                    var catGroups = [];
+                    CAT_ORDER.forEach(function (ck) {
+                      var rows = pagedFiltered.filter(function (row) {
+                        return (row.cat || 'other') === ck;
+                      });
+                      if (rows.length) catGroups.push({ key: ck, rows: rows });
+                    });
+                    if (!catGroups.length) return dateGroups(pagedFiltered);
+                    return catGroups.map(function (cg) {
+                      return h(
+                        'div',
+                        { key: cg.key },
+                        h(
+                          'div',
+                          {
+                            style: {
+                              padding: '8px 10px 5px',
+                              fontSize: 10.4,
+                              letterSpacing: 0.5,
+                              color: DC.dim,
+                              background: DC.soft,
+                              display: 'flex',
+                              gap: 6,
+                              alignItems: 'center',
+                            },
+                          },
+                          h('span', { style: { width: 7, height: 7, borderRadius: 999, background: catColor(cg.key) } }),
+                          h('span', { style: { fontWeight: 700 } }, categoryLabel(cg.key)),
+                          h('span', { style: { color: DC.dimmer } }, cg.rows.length + ' 条'),
+                        ),
+                        dateGroups(cg.rows),
+                      );
+                    });
+                  })()
+                : h('div', { style: { padding: 16, fontSize: 11.5, color: DC.dimmer } }, '这个视图里没有待办'),
+              doneFooter,
+            )
+          : h(
+              'div',
+              { style: { display: 'flex', gap: 10, alignItems: 'flex-start' } },
+              boardColumns.map(function (column) {
+                var items = todos.filter(function (row) {
+                  var s = row.done ? 'done' : row.status || 'todo';
+                  return s === column[0];
+                });
+                return h(
+                  'div',
+                  { key: column[0], style: { flex: 1, minWidth: 0, background: DC.card, border: '1px solid ' + DC.soft, borderRadius: 10, padding: 8 } },
+                  h(
+                    'div',
+                    { style: { fontSize: 11, color: DC.dimmer, display: 'flex', gap: 6, marginBottom: 6 } },
+                    h('span', null, column[1]),
+                    h('span', { style: { opacity: 0.7 } }, String(items.length)),
+                  ),
+                  items.length
+                    ? items.map(function (item) {
+                        return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id });
+                      })
+                    : h('div', { style: { fontSize: 10.5, color: DC.dimmer, padding: 4 } }, '空'),
+                );
+              }),
+            );
+
+      var dsec = function (label, node) {
+        return h('div', { style: { marginTop: 12 } }, h('div', { style: { fontSize: 10.2, color: DC.dimmer, letterSpacing: 0.6, marginBottom: 4 } }, label), node);
+      };
+      var detailPanel = (function () {
+        var item = null;
+        todos.forEach(function (r) {
+          if (r.id === selTodo) item = r;
+        });
+        if (!item) return null;
+        var ctx = [];
+        if (fsCache && item.source && item.source.messageId) {
+          var msgs = (fsCache.messages || []).filter(function (m) { return m.chatId === item.source.chatId; });
+          var idx = -1;
+          msgs.forEach(function (m, i) {
+            if (m.id === item.source.messageId) idx = i;
+          });
+          if (idx >= 0) ctx = msgs.slice(Math.max(0, idx - 3), idx + 4);
+        }
+        var due2 = dueLabel(item.due);
+        return h(
+          'div',
+          { style: { width: 380, flex: '0 0 auto', border: '1px solid ' + DC.soft, borderRadius: 12, background: DC.card, padding: '14px 16px', overflowY: 'auto', minHeight: 0 } },
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'flex-start', gap: 8 } },
+            h('span', { style: { width: 3, alignSelf: 'stretch', borderRadius: 2, background: catColor(item.cat || 'other'), flex: '0 0 auto' } }),
+            h('div', { style: { flex: 1, minWidth: 0, fontSize: 13.4, fontWeight: 650, color: DC.text } }, item.text || '（无标题）'),
+            h(GhostButton, { onClick: function () { setSelTodo(''); } }, '关闭'),
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 } },
+            h(Pill, { text: categoryLabel(item.cat || 'other'), color: catColor(item.cat || 'other') }),
+            h(Pill, { text: item.bizLabel || '通用', color: DC.dimmer }),
+            item.priority ? h(Pill, { text: item.priority, color: item.priority === 'P0' ? DC.error : '#d99a2b' }) : null,
+            due2.text ? h(Pill, { text: due2.text, color: due2.color }) : null,
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10, paddingTop: 10, borderTop: '1px solid ' + DC.soft } },
+            h(
+              'div',
+              { style: { display: 'flex', gap: 4 } },
+              ['todo', 'doing', 'done', 'cancelled'].map(function (st) {
+                var active = (item.status || (item.done ? 'done' : 'todo')) === st;
+                var label = st === 'todo' ? '待处理' : st === 'doing' ? '进行中' : st === 'done' ? '已完成' : '已取消';
+                return h('button', {
+                  key: st,
+                  onClick: function () { setStatus(item, st); },
+                  style: {
+                    flex: 1,
+                    fontSize: 11,
+                    padding: '4px 0',
+                    borderRadius: 6,
+                    border: '1px solid ' + (active ? DC.accent : DC.soft),
+                    background: active ? DC.accentSoft : 'transparent',
+                    color: active ? DC.accent : DC.dim,
+                    cursor: 'pointer',
+                    transition: 'background 120ms ease, color 120ms ease',
+                  },
+                }, label);
+              }),
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 11, color: DC.dimmer } }, '优先级'),
+              h('select', {
+                value: item.priority || 'P2',
+                onChange: function (e) { api('/todos/update', { id: item.id, priority: e.target.value }).then(afterWrite).catch(writeError); },
+                style: { fontSize: 11, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.soft, borderRadius: 6, padding: '2px 4px', cursor: 'pointer' },
+              }, h('option', { value: 'P0' }, 'P0'), h('option', { value: 'P1' }, 'P1'), h('option', { value: 'P2' }, 'P2')),
+              h('span', { style: { fontSize: 11, color: DC.dimmer, marginLeft: 4 } }, '截止'),
+              h('input', {
+                type: 'date',
+                value: item.due || '',
+                onChange: function (e) { api('/todos/update', { id: item.id, due: e.target.value }).then(afterWrite).catch(writeError); },
+                style: { fontSize: 11, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.soft, borderRadius: 6, padding: '2px 4px', colorScheme: 'dark' },
+              }),
+            ),
+            h(GhostButton, { tone: 'danger', onClick: function () { remove(item); setSelTodo(''); }, title: '删除这条待办' }, '删除待办'),
+          ),
+          item.summary ? dsec('AI 摘要', h('div', { style: { fontSize: 12, color: DC.dim, lineHeight: 1.6 } }, item.summary)) : null,
+          item.reason ? dsec('判断依据', h('div', { style: { fontSize: 11.6, color: DC.dimmer, lineHeight: 1.6 } }, item.reason)) : null,
+          item.reply ? dsec('建议回复', h('div', { style: { fontSize: 12, color: DC.dim, lineHeight: 1.6 } }, item.reply)) : null,
+          item.source && item.source.quote
+            ? dsec(
+                '来源消息',
+                h(
+                  'div',
+                  null,
+                  h('div', { style: { fontSize: 12, color: DC.dim, lineHeight: 1.6, background: DC.card2, borderRadius: 8, padding: '8px 10px' } }, item.source.quote),
+                  h(
+                    'div',
+                    { style: { display: 'flex', gap: 8, marginTop: 6, fontSize: 10.5, color: DC.dimmer, flexWrap: 'wrap', alignItems: 'center' } },
+                    item.source.senderName ? h('span', null, item.source.senderName) : null,
+                    item.source.chatName ? h('span', null, item.source.chatName) : null,
+                    item.source.time ? h('span', null, new Date(item.source.time).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })) : null,
+                    item.source.messageId && props.onOpenMessage
+                      ? h(GhostButton, { onClick: function () { props.onOpenMessage(item.source.messageId); } }, '定位消息')
+                      : null,
+                    item.source.link ? h(GhostButton, { onClick: function () { openUrl(item.source.link); } }, '打开飞书 ↗') : null,
+                  ),
+                ),
+              )
+            : null,
+          (item.sources || []).length
+            ? dsec(
+                '其他来源（同事项合并 ' + item.sources.length + ' 条）',
+                h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
+                  item.sources.map(function (s, i) {
+                    return h(
+                      'div',
+                      { key: i, style: { fontSize: 11.6, color: DC.dim, background: DC.card2, borderRadius: 8, padding: '6px 9px', lineHeight: 1.5, display: 'flex', gap: 6, alignItems: 'center' } },
+                      h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, (s.senderName || '？') + '：' + String(s.quote || '').slice(0, 80)),
+                      s.messageId && props.onOpenMessage ? h(GhostButton, { onClick: function () { props.onOpenMessage(s.messageId); } }, '定位') : null,
+                    );
+                  }),
+                ),
+              )
+            : null,
+          ctx.length
+            ? dsec(
+                '同会话上下文',
+                h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
+                  ctx.map(function (m) {
+                    return h(
+                      'div',
+                      { key: m.id, style: { fontSize: 11.6, color: m.id === item.source.messageId ? DC.accent : DC.dim, background: DC.card2, borderRadius: 8, padding: '6px 9px', lineHeight: 1.5 } },
+                      h('span', { style: { color: DC.dimmer } }, (m.senderName || '？') + '：'),
+                      String(m.text || '').slice(0, 120),
+                    );
+                  }),
+                ),
+              )
+            : null,
+        );
+      })();
+
+      return h(
+        'div',
+        { style: { display: 'flex', minHeight: 0, flex: 1 } },
+        h(
+          'div',
+          { style: { width: 300, flex: '0 0 auto', borderRight: '1px solid ' + DC.soft, background: DC.card, display: 'flex', flexDirection: 'column', minHeight: 0 } },
+          props.navNode || null,
+          h(
+            'div',
+            { style: { flex: 1, overflowY: 'auto', padding: '4px 8px 16px', borderTop: '1px solid ' + DC.soft } },
+            secHead('cat', '分类', open.length),
+            secOpen.cat
+              ? CAT_ORDER.map(function (ck) {
+                  var n = todoCatCounts[ck] || 0;
+                  var active = catF === ck;
+                  var idle = !n && !active;
+                  return h(
+                    'button',
+                    {
+                      key: ck,
+                      onClick: function () { setCatF(active ? '' : ck); },
+                      style: {
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        width: '100%',
+                        height: 32,
+                        padding: '0 10px 0 22px',
+                        borderRadius: 8,
+                        cursor: 'pointer',
+                        border: '1px solid ' + (active ? catColor(ck) + '66' : 'transparent'),
+                        background: active ? catColor(ck) + '18' : 'transparent',
+                        color: active ? catColor(ck) : idle ? DC.dimmer : DC.dim,
+                        opacity: idle ? 0.62 : 1,
+                        fontSize: 12.5,
+                        textAlign: 'left',
+                      },
+                    },
+                    h('span', { style: { width: 7, height: 7, borderRadius: 999, background: catColor(ck), flex: '0 0 auto' } }),
+                    h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, categoryLabel(ck)),
+                    h('span', { style: { fontSize: 11, color: DC.dimmer } }, String(n)),
+                  );
+                })
+              : null,
+            secHead('biz', '业务线', Object.keys(todoBizCounts).length),
+            secOpen.biz
+              ? Object.keys(todoBizCounts)
+                  .sort(function (a, b) { return String(a).localeCompare(String(b), 'zh-CN'); })
+                  .map(function (bk) {
+                    var active = bizF === bk;
+                    var bn = todoBizCounts[bk] || 0;
+                    var idle2 = !bn && !active;
+                    return h(
+                      'button',
+                      {
+                        key: bk,
+                        onClick: function () { setBizF(active ? '' : bk); },
+                        style: {
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          width: '100%',
+                          height: 30,
+                          padding: '0 10px 0 22px',
+                          borderRadius: 8,
+                          cursor: 'pointer',
+                          border: '1px solid ' + (active ? DC.accent + '66' : 'transparent'),
+                          background: active ? DC.accentSoft : 'transparent',
+                          color: active ? DC.accent : idle2 ? DC.dimmer : DC.dim,
+                          opacity: idle2 ? 0.62 : 1,
+                          fontSize: 12.2,
+                          textAlign: 'left',
+                        },
+                      },
+                      h('span', { style: { width: 7, height: 7, borderRadius: 2, background: DC.accent, opacity: 0.7, flex: '0 0 auto' } }),
+                      h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, bk),
+                      h('span', { style: { fontSize: 11, color: DC.dimmer } }, String(bn)),
+                    );
+                  })
+              : null,
+          ),
+        ),
+        h(
+          'div',
+          { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0, padding: '4px 0 0 14px' } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', rowGap: 6 } },
+          TODO_VIEWS.map(function (item) {
+            var active2 = view === item[0];
+            var n2 = countOf(item[0]);
+            return h(
+              'button',
+              {
+                key: item[0],
+                onClick: function () { setView(item[0]); },
+                style: {
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 12,
+                  padding: '5px 12px',
+                  borderRadius: 999,
+                  cursor: 'pointer',
+                  border: '1px solid ' + (active2 ? DC.accent + '66' : DC.soft),
+                  background: active2 ? DC.accentSoft : 'transparent',
+                  color: active2 ? DC.accent : DC.dim,
+                },
+              },
+              item[1],
+              h('span', { style: { fontSize: 10.5, color: active2 ? DC.accent : DC.dimmer } }, String(n2)),
+            );
+          }),
+          h('div', { style: { flex: 1 } }),
+          h(GhostButton, { onClick: dedupeRun, title: 'AI 分析未完成待办，同事项合并成一条并加急' }, '合并重复待办'),
+          h(GhostButton, { onClick: function () { setMode(mode === 'list' ? 'board' : 'list'); } }, mode === 'list' ? '看板视图' : '列表视图'),
+          h(
+            'label',
+            { style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 10.5, color: DC.dimmer } },
+            h('input', {
+              type: 'checkbox',
+              checked: syncDone,
+              onChange: function () { setSyncDone(!syncDone); },
+            }),
+            '完成时同步飞书消息',
+          ),
+        ),
+        !open.length
+          ? todos.length
+            ? h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 10, border: '1px dashed ' + DC.soft, fontSize: 11.5, color: DC.dim } },
+                h('span', { style: { color: DC.accent } }, '✓'),
+                '没有未完成的待办 · 下面 ' + done.length + ' 条已完成记录',
+                view !== 'done' ? h(GhostButton, { onClick: function () { setView('done'); } }, '只看已完成') : null,
+              )
+            : h(DarkEmptyState, { title: '待办清空了', hint: '飞书消息里 AI 提取的待办会出现在这里' })
+          : null,
+        h(
+          'div',
+          { style: { display: 'flex', gap: 14, minHeight: 0, flex: 1, alignItems: 'flex-start' } },
+          h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10 } },
+        listBody,
+        h(Pager, { page: todoPageSafe, total: filtered.length, size: 30, onPage: setTodoPage }),
+        h(
+          'div',
+          { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+          h(TextInput, {
+            value: draft,
+            placeholder: '加一条待办，回车保存',
+            onChange: function (value) { setDraft(value); },
+            onKeyDown: function (event) {
+              if (event.key === 'Enter') add();
+            },
+            style: { flex: 1 },
+          }),
+          h(GhostButton, { onClick: add }, '添加'),
+        ),
+        ),
+        detailPanel,
+        ),
+        ),
+      );
+    }
+
+    // -------------------------------------------------------------- 我的笔记
+
+    function NotesView(props) {
+      var notes = props.data.notes || [];
+      var [picked, setPicked] = useState(null);
+      var [draftName, setDraftName] = useState('');
+      var [content, setContent] = useState('');
+      var [loaded, setLoaded] = useState(false);
+
+      useEffect(
+        function () {
+          if (props.pendingNote) {
+            open(props.pendingNote);
+            if (props.onConsumedPending) props.onConsumedPending();
+          }
+        },
+        [props.pendingNote],
+      );
+
+      var open = function (name) {
+        api('/notes/get?name=' + encodeURIComponent(name))
+          .then(function (json) {
+            setPicked(json.name);
+            setDraftName(json.name);
+            setContent(json.content || '');
+            setLoaded(true);
+          })
+          .catch(function (error) {
+            props.notify(error.message);
+          });
+      };
+
+      var startNew = function () {
+        setPicked('new');
+        setDraftName('');
+        setContent('');
+        setLoaded(true);
+      };
+
+      var save = function () {
+        if (!draftName.trim()) {
+          props.notify('给笔记起个名字');
+          return;
+        }
+        api('/notes/save', { name: draftName, content: content })
+          .then(function (json) {
+            setPicked(json.name);
+            props.reload();
+            props.notify('存好了');
+          })
+          .catch(function (error) {
+            props.notify(error.message);
+          });
+      };
+
+      var remove = function (name) {
+        api('/notes/delete', { name: name })
+          .then(function () {
+            if (picked === name) {
+              setPicked(null);
+              setLoaded(false);
+            }
+            props.reload();
+          })
+          .catch(function (error) {
+            props.notify(error.message);
+          });
+      };
+
+      return h(
+        'div',
+        { style: { display: 'grid', gridTemplateColumns: 'minmax(200px, 260px) minmax(0, 1fr)', gap: 12, alignItems: 'start' } },
+        h(
+          Card,
+          {
+            title: '笔记',
+            icon: h(IconNote, { size: 13 }),
+            extra: h(GhostButton, { onClick: startNew }, '+ 写一篇'),
+          },
+          notes.length
+            ? h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: 1, maxHeight: 460, overflow: 'auto' } },
+                notes.map(function (note) {
+                  return h(ListRow, {
+                    key: note.name,
+                    title: note.name,
+                    right: dayLabel(note.updatedAt),
+                    onClick: function () {
+                      open(note.name);
+                    },
+                  });
+                }),
+              )
+            : h('div', { style: { fontSize: 12, color: DC.dimmer } }, '还一篇都没有'),
+        ),
+        loaded
+          ? h(
+              Card,
+              {
+                title: '编辑',
+                icon: h(IconNote, { size: 13 }),
+                extra: h(
+                  'div',
+                  { style: { display: 'flex', gap: 6 } },
+                  picked && picked !== 'new' ? h(GhostButton, { onClick: function () { remove(picked); }, tone: 'danger' }, '删掉') : null,
+                  h(GhostButton, { onClick: save, active: true }, '保存'),
+                ),
+              },
+              h(TextInput, {
+                value: draftName,
+                placeholder: '笔记标题，会变成文件名',
+                onChange: setDraftName,
+                style: { width: '100%' },
+              }),
+              h('textarea', {
+                value: content,
+                onChange: function (event) {
+                  setContent(event.target.value);
+                },
+                placeholder: '随便写。Markdown 格式，存在 ~/.dsh/ai-workbench/notes/ 下面。',
+                spellCheck: false,
+                style: {
+                  width: '100%',
+                  minHeight: 380,
+                  resize: 'vertical',
+                  fontSize: 12.5,
+                  lineHeight: 1.6,
+                  color: DC.text,
+                  background: DC.card2,
+                  border: '1px solid ' + DC.soft,
+                  borderRadius: 8,
+                  padding: 10,
+                  outline: 'none',
+                  fontFamily: 'inherit',
+                  boxSizing: 'border-box',
+                },
+              }),
+            )
+          : h(DarkEmptyState, { title: '左边选一篇，或者右上角写一篇', hint: 'AI 踩过的坑、跑通的命令、结论，都值得记一笔' }),
+      );
+    }
+
+    // -------------------------------------------------------------- 会话记录
+
+    function SessionsView(props) {
+      var sessions = props.sessions || [];
+      var [keyword, setKeyword] = useState('');
+      var [picked, setPicked] = useState(null);
+
+      // 有些会话的标题是提示词本身（You are a … / 你是一个…），混在列表里很吵，默认收起来。
+      var isBoilerplate = function (row) {
+        var title = String(row.displayTitle || row.title || '').trim();
+        return /^(you are (a|an)\b|act as\b|你是一个|你是一位|你是|扮演)/i.test(title);
+      };
+      var [hideBoiler, setHideBoiler] = useState(true);
+      var boilerCount = sessions.filter(isBoilerplate).length;
+      var shown = sessions.filter(function (row) {
+        if (hideBoiler && isBoilerplate(row)) return false;
+        if (!keyword.trim()) return true;
+        var text = [row.displayTitle, row.title, row.cwd].join(' ').toLowerCase();
+        return text.indexOf(keyword.trim().toLowerCase()) >= 0;
+      });
+
+      // 时间维度分组：今天 / 昨天 / N 天前 / 月日，组内按更新时间倒序。
+      var sorted = shown.slice().sort(function (a, b) {
+        return stampOf(b.updatedAt) - stampOf(a.updatedAt);
+      });
+      var groupList = [];
+      var groupIndex = {};
+      for (var i = 0; i < sorted.length; i++) {
+        var key = dateGroupLabel(stampOf(sorted[i].updatedAt));
+        if (groupIndex[key] === undefined) {
+          groupIndex[key] = groupList.length;
+          groupList.push({ label: key, rows: [] });
+        }
+        groupList[groupIndex[key]].rows.push(sorted[i]);
+      }
+      var active = picked || (shown.length ? shown[0].id : null);
+      var activeRow = null;
+      for (var m = 0; m < shown.length; m++) {
+        if (shown[m].id === active) activeRow = shown[m];
+      }
+      var activeCwd = (activeRow && activeRow.cwd) || '';
+
+      return h(
+        'div',
+        { style: { display: 'grid', gridTemplateColumns: 'minmax(240px, 320px) minmax(0, 1fr)', gap: 12, alignItems: 'start' } },
+        h(
+          Card,
+          {
+            title: '所有工作区的对话',
+            icon: h(IconChat, { size: 13 }),
+            extra: h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+              h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, shown.length),
+              boilerCount
+                ? h(
+                    GhostButton,
+                    {
+                      onClick: function () {
+                        setHideBoiler(!hideBoiler);
+                      },
+                      title: '标题是提示词本身的会话（模板/子任务）',
+                    },
+                    hideBoiler ? '模板 ' + boilerCount : '隐藏模板',
+                  )
+                : null,
+            ),
+          },
+          h(TextInput, { value: keyword, placeholder: '搜对话标题或文件夹', onChange: setKeyword }),
+          h(
+            'div',
+            { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+            groupList.map(function (group) {
+              return h(
+                'div',
+                { key: group.label, style: { display: 'flex', flexDirection: 'column', gap: 1 } },
+                h(
+                  'div',
+                  {
+                    style: {
+                      fontSize: 10.5,
+                      color: DC.dimmer,
+                      padding: '2px 4px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                    },
+                  },
+                  h('span', { style: { fontWeight: 600, color: DC.dim } }, group.label),
+                  h('span', {}, group.rows.length),
+                ),
+                group.rows.slice(0, 12).map(function (row) {
+                  var selected = row.id === active;
+                  return h(
+                    'button',
+                    {
+                      key: row.id,
+                      onClick: function () {
+                        setPicked(row.id);
+                      },
+                      style: {
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        textAlign: 'left',
+                        background: selected ? DC.accentSoft : 'transparent',
+                        border: 'none',
+                        borderRadius: 7,
+                        padding: '4px 7px',
+                        cursor: 'pointer',
+                        color: selected ? DC.accent : DC.text,
+                      },
+                    },
+                    h(
+                      'span',
+                      {
+                        style: {
+                          fontSize: 12,
+                          flex: '1 1 auto',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          fontWeight: selected ? 600 : 400,
+                        },
+                      },
+                      row.displayTitle || row.title || '没有标题',
+                    ),
+                    h('span', { style: { fontSize: 10, color: DC.dimmer, whiteSpace: 'nowrap', maxWidth: 90, overflow: 'hidden', textOverflow: 'ellipsis' } }, shortPath(row.cwd)),
+                    h('span', { style: { fontSize: 10, color: DC.dimmer, whiteSpace: 'nowrap' } }, clockOf(row.updatedAt)),
+                  );
+                }),
+                group.rows.length > 12
+                  ? h('div', { style: { fontSize: 10, color: DC.dimmer, padding: '2px 7px' } }, '还有 ' + (group.rows.length - 12) + ' 条 · 用上面搜索找')
+                  : null,
+              );
+            }),
+          ),
+        ),
+        active ? h(SessionDigest, { sessionId: active, cwd: activeCwd, onOpenSession: props.openSession }) : h(DarkEmptyState, { title: '没有匹配的对话', hint: '换个关键词试试' }),
+      );
+    }
+
+    function shortPath(path) {
+      if (!path) return '';
+      var parts = String(path).split(/[\\/]+/).filter(Boolean);
+      if (parts.length <= 2) return path;
+      return '…' + parts.slice(-2).join('/');
+    }
+
+    /** 一段对话的「干了啥」摘要；和会话里的工作台 tab 用同一套归纳逻辑。 */
+    /** 对话事件源：用外壳 uiConversation 绑定拿对话快照；任何一环缺失都退化为空源，绝不抛错。 */
+    function useSessionFeed(sessionId) {
+      return useMemo(
+        function () {
+          try {
+            var sessions = RUNTIME && RUNTIME.sessions;
+            var uiConversation = RUNTIME && RUNTIME.uiConversation;
+            if (!sessionId || !sessions || typeof sessions.binding !== 'function' || !uiConversation || typeof uiConversation.binding !== 'function') {
+              return { source: SILENT, status: 'empty' };
+            }
+            var binding = sessions.binding(sessionId);
+            if (!binding) return { source: SILENT, status: 'empty' };
+            var conversation = uiConversation.binding(binding);
+            var snapshot = conversation && conversation.snapshot;
+            if (!snapshot || typeof snapshot.subscribe !== 'function' || typeof snapshot.getSnapshot !== 'function') {
+              return { source: SILENT, status: 'empty' };
+            }
+            var cached;
+            var wrapped = {
+              subscribe: function (listener) {
+                return snapshot.subscribe(function () {
+                  cached = undefined;
+                  listener();
+                });
+              },
+              getSnapshot: function () {
+                if (cached === undefined) cached = snapshot.getSnapshot();
+                return cached;
+              },
+            };
+            return { source: wrapped, status: 'ok' };
+          } catch (error) {
+            return { source: SILENT, status: 'empty' };
+          }
+        },
+        [sessionId],
+      );
+    }
+
+    function SessionDigest(props) {
+      var feed = useSessionFeed(props.sessionId);
+      var snapshot = useSource(feed.source);
+      var liveNodes = (snapshot && snapshot.eventNodes) || [];
+      // 外壳只对「当前打开的会话」给实时快照；历史会话回落到宿主归档馈源 /session/events。
+      var [archive, setArchive] = useState(null);
+      useEffect(
+        function () {
+          if (liveNodes.length || !props.sessionId) return undefined;
+          var alive = true;
+          api('/session/events?sessionId=' + encodeURIComponent(props.sessionId))
+            .then(function (res) {
+              if (!alive) return;
+              setArchive(res && res.ok && Array.isArray(res.nodes) ? res.nodes : []);
+            })
+            .catch(function () {
+              if (alive) setArchive([]);
+            });
+          return function () {
+            alive = false;
+          };
+        },
+        [props.sessionId, liveNodes.length],
+      );
+      var allNodes = liveNodes.length ? liveNodes : archive || [];
+      var cappedNodes = allNodes.length > 800;
+      var nodes = cappedNodes ? allNodes.slice(-800) : allNodes;
+
+      var turns = useMemo(
+        function () {
+          return buildTurns(nodes);
+        },
+        [nodes],
+      );
+
+      var dead = useMemo(
+        function () {
+          return deletedBasenames(turns);
+        },
+        [turns],
+      );
+
+      var stat = useMemo(
+        function () {
+          return summarize(turns, dead);
+        },
+        [turns, dead],
+      );
+
+      var [analysis, setAnalysis] = useState(null);
+      var [analyzing, setAnalyzing] = useState(false);
+      var [analysisErr, setAnalysisErr] = useState('');
+      var runAnalysis = function () {
+        if (analyzing) return;
+        setAnalyzing(true);
+        setAnalysisErr('');
+        var transcript = turns.map(function (t) {
+          var u = String(t.prompt || '').trim();
+          var a = (t.texts || []).join(' ').trim();
+          return (u ? '【用户】' + u : '') + (a ? '\n【助手】' + a.slice(0, 1500) : '');
+        }).filter(Boolean).join('\n\n').slice(0, 24000);
+        api('/session/analyze', { sessionId: props.sessionId, transcript: transcript, eventCount: allNodes.length })
+          .then(function (r) {
+            if (r && r.ok) setAnalysis(r.analysis);
+            else setAnalysisErr((r && r.error) || '归纳失败');
+          })
+          .catch(function (e) { setAnalysisErr(String((e && e.message) || e)); })
+          .finally(function () { setAnalyzing(false); });
+      };
+
+      if (feed.status === 'error') {
+        return h(DarkEmptyState, { title: '这段对话读不出来', hint: String(feed.error || '') });
+      }
+      if (!nodes.length) {
+        return h(DarkEmptyState, { title: '这段对话还没有记录', hint: '可能是空对话，或者记录还没加载出来' });
+      }
+
+      var cwd = props.cwd || '';
+      var points = function (turn) {
+        try {
+          return featurePoints(turn) || [];
+        } catch (error) {
+          return [];
+        }
+      };
+
+      var featureCount = 0;
+      for (var fc = 0; fc < turns.length; fc += 1) {
+        featureCount += points(turns[fc]).length;
+      }
+
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 12.5, color: DC.text, fontWeight: 600 } }, stat.turns + ' 轮 · 做了 ' + featureCount + ' 件事'),
+          cappedNodes ? h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '对话太长 · 只看最近 800 条记录') : null,
+          h('span', { style: { fontSize: 11, color: DC.dimmer } }, stat.changedCount ? '动了 ' + stat.changedCount + ' 个文件' : '没改文件'),
+          stat.failed ? h('span', { style: { fontSize: 11, color: DC.error } }, '失败 ' + stat.failed + ' 次') : null,
+          h('span', { style: { flex: '1 1 auto' } }),
+          h(
+            GhostButton,
+            { onClick: runAnalysis, title: 'AI 归纳这个会话：类型 / 总结 / 申请清单 / 进展 / 业务线' },
+            analyzing ? '归纳中…' : analysis ? '重新归纳' : 'AI 归纳',
+          ),
+          props.onOpenSession
+            ? h(
+                GhostButton,
+                {
+                  onClick: function () {
+                    props.onOpenSession(props.sessionId);
+                  },
+                },
+                '打开这个对话',
+              )
+            : null,
+        ),
+        analysis
+          ? h(
+              'div',
+              { style: { background: DC.accentSoft, border: '1px solid ' + DC.soft, borderRadius: 12, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 } },
+              h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' } },
+                h(Pill, { text: analysis.type || '其他', color: DC.accent }),
+                h(Pill, { text: analysis.biz || '通用', color: DC.dimmer }),
+                analysis.outcome ? h('span', { style: { fontSize: 11, color: DC.dim } }, analysis.outcome) : null,
+              ),
+              analysis.summary ? h('div', { style: { fontSize: 12, color: DC.text, lineHeight: 1.6 } }, analysis.summary) : null,
+              analysis.requests && analysis.requests.length
+                ? h(
+                    'div',
+                    { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+                    h('div', { style: { fontSize: 10.5, color: DC.dimmer, fontWeight: 600 } }, '本会话的申请 / 请求（' + analysis.requests.length + '）'),
+                    analysis.requests.map(function (req, i) {
+                      return h('div', { key: 'req-' + i, style: { fontSize: 11.5, color: DC.dim, lineHeight: 1.5 } }, '· ' + req);
+                    }),
+                  )
+                : null,
+            )
+          : null,
+        analysisErr ? h('div', { style: { fontSize: 11, color: DC.error } }, analysisErr) : null,
+        h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+          turns.slice(-6).map(function (turn) {
+            return h(
+              'div',
+              {
+                key: 'digest-' + turn.index,
+                style: {
+                  background: DC.card,
+                  border: '1px solid ' + DC.soft,
+                  borderRadius: 12,
+                  padding: '9px 11px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                },
+              },
+              h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: 7 } },
+                h(
+                  'span',
+                  {
+                    style: {
+                      fontSize: 10,
+                      color: DC.accent,
+                      background: DC.accentSoft,
+                      borderRadius: 999,
+                      padding: '1px 7px',
+                      fontWeight: 600,
+                    },
+                  },
+                  '第 ' + turn.index + ' 轮',
+                ),
+                h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, clockOf(turn.start)),
+              ),
+              turn.prompt
+                ? h(
+                    'div',
+                    {
+                      style: {
+                        fontSize: 11.5,
+                        color: DC.dim,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      },
+                      title: turn.prompt,
+                    },
+                    '你说：' + clip(String(turn.prompt).replace(/\s+/g, ' ').trim(), 60),
+                  )
+                : null,
+              points(turn).length
+                ? h(
+                    'div',
+                    { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+                    points(turn).map(function (line, i) {
+                      return h(
+                        'div',
+                        { key: 'p' + i, style: { display: 'flex', gap: 6, fontSize: 11.5, color: DC.dim, lineHeight: 1.55 } },
+                        h(
+                          'span',
+                          {
+                            style: {
+                              flex: '0 0 auto',
+                              width: 14,
+                              height: 14,
+                              marginTop: 2,
+                              borderRadius: 999,
+                              background: DC.accentSoft,
+                              color: DC.accent,
+                              fontSize: 9,
+                              fontWeight: 700,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            },
+                          },
+                          String(i + 1),
+                        ),
+                        h('span', { style: { minWidth: 0, wordBreak: 'break-word', overflowWrap: 'anywhere', color: DC.text } }, line),
+                      );
+                    }),
+                  )
+                : h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '这一轮只是在回答问题'),
+            );
+          }),
+        ),
+      );
+    }
+
+    // -------------------------------------------------------------- 密码保险箱
+
+    function VaultView(props) {
+      var vault = (props.data && props.data.vault) || { exists: false, unlocked: false, count: 0 };
+      var [password, setPassword] = useState('');
+      var [items, setItems] = useState(null);
+      var [busy, setBusy] = useState(false);
+      var [error, setError] = useState('');
+      var [reveal, setReveal] = useState({});
+      var [draft, setDraft] = useState({ name: '', account: '', password: '', url: '', note: '' });
+
+      var unlock = function () {
+        if (!password) {
+          setError('先输主密码');
+          return;
+        }
+        setBusy(true);
+        setError('');
+        api('/vault/unlock', { password: password })
+          .then(function (json) {
+            setItems(json.items || []);
+            setPassword('');
+            props.reload();
+          })
+          .catch(function (err) {
+            setError(err.message);
+          })
+          .then(function () {
+            setBusy(false);
+          });
+      };
+
+      var persist = function (next) {
+        api('/vault/items', { items: next })
+          .then(function () {
+            setItems(next);
+            props.reload();
+          })
+          .catch(function (err) {
+            setError(err.message);
+          });
+      };
+
+      var addItem = function () {
+        if (!draft.name.trim()) {
+          setError('至少给个名字');
+          return;
+        }
+        persist((items || []).concat([Object.assign({}, draft, { id: String(Date.now()) })]));
+        setDraft({ name: '', account: '', password: '', url: '', note: '' });
+        setError('');
+      };
+
+      var removeItem = function (item) {
+        persist(
+          (items || []).filter(function (row) {
+            return row.id !== item.id;
+          }),
+        );
+      };
+
+      var copy = function (text) {
+        try {
+          navigator.clipboard.writeText(text);
+          props.notify('复制好了');
+        } catch (err) {
+          props.notify('复制失败：' + err.message);
+        }
+      };
+
+      if (!vault.unlocked) {
+        return h(
+          'div',
+          { style: { maxWidth: 560 } },
+          h(
+            Card,
+            {
+              title: '密码保险箱',
+              icon: h(IconLock, { size: 13 }),
+            },
+            h(
+              'div',
+              { style: { fontSize: 12, color: DC.dim, lineHeight: 1.6 } },
+              vault.exists
+                ? '输入主密码解锁。主密码不会存进任何文件，只用来算出解密密钥。'
+                : '第一次用：现在设一个主密码，以后就用它解锁。忘了谁也找不回，记在脑子里。',
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+              h(TextInput, {
+                value: password,
+                type: 'password',
+                placeholder: '主密码',
+                onChange: setPassword,
+                onKeyDown: function (event) {
+                  if (event.key === 'Enter') unlock();
+                },
+                style: { width: 220 },
+              }),
+              h(GhostButton, { onClick: unlock, disabled: busy, active: true }, busy ? '处理中…' : vault.exists ? '解锁' : '创建并解锁'),
+            ),
+            error ? h('span', { style: { fontSize: 11.5, color: DC.error } }, error) : null,
+          ),
+        );
+      }
+
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 720 } },
+        h(
+          Card,
+          {
+            title: '账号密码',
+            icon: h(IconLock, { size: 13 }),
+            extra: h(
+              'span',
+              { style: { display: 'inline-flex', alignItems: 'center', gap: 8 } },
+              h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, (items || []).length + ' 条 · DSH 重启后自动上锁'),
+              h(
+                GhostButton,
+                {
+                  onClick: function () {
+                    api('/vault/lock', {})
+                      .then(function () {
+                        setItems(null);
+                        props.reload();
+                      })
+                      .catch(function (err) {
+                        setError(err.message);
+                      });
+                  },
+                },
+                '锁上',
+              ),
+            ),
+          },
+          (items || []).length
+            ? h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+                items.map(function (item) {
+                  var open = !!reveal[item.id];
+                  return h(
+                    'div',
+                    {
+                      key: item.id,
+                      style: {
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        border: '1px solid ' + DC.soft,
+                        background: DC.card2,
+                        borderRadius: 8,
+                        padding: '6px 8px',
+                        flexWrap: 'wrap',
+                      },
+                    },
+                    h(
+                      'div',
+                      { style: { flex: '1 1 180px', minWidth: 0 } },
+                      h('div', { style: { fontSize: 12.5, fontWeight: 600, color: DC.text } }, item.name),
+                      h(
+                        'div',
+                        { style: { fontSize: 11, color: DC.dimmer, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                        (item.account ? item.account + ' · ' : '') + (item.url || item.note || ''),
+                      ),
+                    ),
+                    h(
+                      'code',
+                      {
+                        style: {
+                          fontSize: 11.5,
+                          color: DC.text,
+                          background: DC.card,
+                          border: '1px solid ' + DC.soft,
+                          borderRadius: 6,
+                          padding: '2px 7px',
+                          minWidth: 110,
+                          textAlign: 'center',
+                        },
+                      },
+                      open ? item.password : '••••••••',
+                    ),
+                    h(GhostButton, { onClick: function () { setReveal(Object.assign({}, reveal, { [item.id]: !open })); } }, open ? '藏起来' : '看一下'),
+                    h(GhostButton, { onClick: function () { copy(item.password || ''); } }, '复制'),
+                    h(GhostButton, { onClick: function () { removeItem(item); }, tone: 'danger' }, '删'),
+                  );
+                }),
+              )
+            : h('div', { style: { fontSize: 12, color: DC.dimmer } }, '还一条都没有'),
+          h(
+            'div',
+            { style: { display: 'flex', flexDirection: 'column', gap: 6, borderTop: '1px solid ' + DC.soft, paddingTop: 8 } },
+            h(
+              'div',
+              { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+              h(TextInput, {
+                value: draft.name,
+                placeholder: '这是哪个系统',
+                onChange: function (value) {
+                  setDraft(Object.assign({}, draft, { name: value }));
+                },
+                style: { width: 150 },
+              }),
+              h(TextInput, {
+                value: draft.account,
+                placeholder: '账号',
+                onChange: function (value) {
+                  setDraft(Object.assign({}, draft, { account: value }));
+                },
+                style: { width: 150 },
+              }),
+              h(TextInput, {
+                value: draft.password,
+                placeholder: '密码',
+                onChange: function (value) {
+                  setDraft(Object.assign({}, draft, { password: value }));
+                },
+                style: { width: 150 },
+              }),
+              h(TextInput, {
+                value: draft.url,
+                placeholder: '登录地址（可不填）',
+                onChange: function (value) {
+                  setDraft(Object.assign({}, draft, { url: value }));
+                },
+                style: { flex: '1 1 180px' },
+              }),
+              h(GhostButton, { onClick: addItem, active: true }, '存进去'),
+            ),
+            error ? h('span', { style: { fontSize: 11.5, color: DC.error } }, error) : null,
+          ),
+        ),
+      );
+    }
+
+    function Placeholder(props) {
+      return h(
+        Card,
+        { title: props.title, icon: h(IconGrid, { size: 13 }) },
+        h('div', { style: { fontSize: 12, color: DC.dimmer, lineHeight: 1.7 } }, props.body || '还没做，先占个位置。'),
+      );
+    }
+
+    /** 全局搜索：本地数据都已经在手上，先做关键词过滤，够用。 */
+    function SearchView(props) {
+      var [localKeyword, setLocalKeyword] = useState('');
+      var controlled = typeof props.query === 'string';
+      var keyword = controlled ? props.query : localKeyword;
+      var setKeyword = controlled ? props.onQuery || function () {} : setLocalKeyword;
+      var data = props.data || {};
+      var todos = data.todos || [];
+      var notes = data.notes || [];
+      var sessions = props.sessions || [];
+      var feishu = (data.feishu && data.feishu.recent) || [];
+      var needle = keyword.trim().toLowerCase();
+
+      var hit = function (text) {
+        return String(text || '').toLowerCase().indexOf(needle) >= 0;
+      };
+
+      var feishuHits = needle
+        ? feishu.filter(function (row) {
+            return hit(row.text) || hit(row.chatName) || hit(row.senderName);
+          })
+        : [];
+      var sessionHits = needle
+        ? sessions.filter(function (row) {
+            return hit(row.displayTitle) || hit(row.title) || hit(row.cwd);
+          })
+        : [];
+      var todoHits = needle
+        ? todos.filter(function (row) {
+            return hit(row.text);
+          })
+        : [];
+      var noteHits = needle
+        ? notes.filter(function (row) {
+            return hit(row.name) || hit(row.title);
+          })
+        : [];
+
+      var empty = !feishuHits.length && !sessionHits.length && !todoHits.length && !noteHits.length;
+
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 860 } },
+        controlled
+          ? null
+          : h(TextInput, {
+              value: keyword,
+              placeholder: '搜飞书消息、对话、待办、笔记…',
+              onChange: setKeyword,
+              style: { width: '100%', fontSize: 13, padding: '8px 10px' },
+            }),
+        needle
+          ? h(
+              'div',
+              { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+              feishuHits.length
+                ? h(
+                    Card,
+                    {
+                      title: '飞书消息',
+                      icon: h(IconFeishu, { size: 13 }),
+                      extra: h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, String(feishuHits.length)),
+                    },
+                    feishuHits.slice(0, 10).map(function (row) {
+                      return h(ListRow, {
+                        key: row.id,
+                        title: (row.chatName || '飞书') + ' · ' + String(row.text || '').slice(0, 40),
+                        hint: categoryLabel(row.category),
+                        right: clockOf(row.time),
+                        onClick: function () {
+                          if (props.go) props.go('feishu');
+                        },
+                      });
+                    }),
+                  )
+                : null,
+              sessionHits.length
+                ? h(
+                    Card,
+                    {
+                      title: '对话',
+                      icon: h(IconChat, { size: 13 }),
+                      extra: h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, String(sessionHits.length)),
+                    },
+                    sessionHits.slice(0, 8).map(function (row) {
+                      return h(ListRow, {
+                        key: row.id,
+                        title: row.displayTitle || row.title || '没有标题',
+                        hint: shortPath(row.cwd || ''),
+                        right: clockOf(row.updatedAt),
+                        onClick: function () {
+                          props.openSession(row.id);
+                        },
+                      });
+                    }),
+                  )
+                : null,
+              todoHits.length
+                ? h(
+                    Card,
+                    {
+                      title: '待办',
+                      icon: h(IconCheck, { size: 13 }),
+                      extra: h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, String(todoHits.length)),
+                    },
+                    todoHits.slice(0, 8).map(function (row) {
+                      return h(ListRow, {
+                        key: row.id,
+                        title: row.text,
+                        hint: row.done ? '已做完' : '没做完',
+                        dim: !!row.done,
+                        onClick: function () {
+                          if (props.go) props.go('todos');
+                        },
+                      });
+                    }),
+                  )
+                : null,
+              noteHits.length
+                ? h(
+                    Card,
+                    {
+                      title: '笔记',
+                      icon: h(IconNote, { size: 13 }),
+                      extra: h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, String(noteHits.length)),
+                    },
+                    noteHits.slice(0, 8).map(function (row) {
+                      return h(ListRow, {
+                        key: row.name,
+                        title: row.name,
+                        onClick: function () {
+                          if (props.openNote) props.openNote(row.name);
+                        },
+                      });
+                    }),
+                  )
+                : null,
+              empty ? h(DarkEmptyState, { title: '没搜到', hint: '换个词试试' }) : null,
+            )
+          : h(DarkEmptyState, { title: '想找什么？', hint: '上面那条搜索框输入关键字，回车就出结果' }),
+      );
+    }
+    // -------------------------------------------------------------- 页面外壳
+
+    // 渲染出错时把现场送到宿主日志（~/.dsh/ai-workbench/client-errors.log）
+    var lastReport = 0;
+    function reportClientError(error, where) {
+      var now = Date.now();
+      if (now - lastReport < 1500) return;
+      lastReport = now;
+      try {
+        var payload = {
+          message: (where ? '[' + where + '] ' : '') + String((error && error.message) || error || ''),
+          stack: String((error && error.stack) || ''),
+        };
+        if (typeof fetch !== 'function') return;
+        fetch('/ai-workbench/api/client-error', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        }).catch(function () {});
+      } catch (ignored) {}
+    }
+
+    // 某个标签渲染炸了别把整个面板炸黑，就地显示错误
+    var TabBoundary = (function () {
+      function Boundary(props) {
+        react.Component.call(this, props);
+        this.state = { error: null };
+      }
+      Boundary.prototype = Object.create(react.Component.prototype);
+      Boundary.prototype.constructor = Boundary;
+      Boundary.getDerivedStateFromError = function (error) {
+        return { error: error };
+      };
+      Boundary.prototype.componentDidCatch = function (error, info) {
+        try {
+          console.error('[ai-workbench] render error', error, info);
+          reportClientError(error, this.props.tab);
+        } catch (ignored) {}
+      };
+      Boundary.prototype.componentDidUpdate = function (prev) {
+        if (prev.tab !== this.props.tab && this.state.error) this.setState({ error: null });
+      };
+      Boundary.prototype.render = function () {
+        if (this.state.error) {
+          var message = String((this.state.error && this.state.error.message) || this.state.error || '未知错误');
+          return h(
+            'div',
+            { style: { padding: '18px 4px', fontSize: 12, color: DC.error, lineHeight: 1.7 } },
+            '这个标签页渲染出错了：',
+            h(
+              'div',
+              { style: { marginTop: 6, color: DC.dim, fontFamily: 'ui-monospace, monospace', whiteSpace: 'pre-wrap' } },
+              message.slice(0, 600),
+            ),
+          );
+        }
+        return this.props.children;
+      };
+      return Boundary;
+    })();
+
+    function WorkbenchHome(props) {
+      var [focusSearch, setFocusSearch] = useState(false);
+      var searchRef = useRef(null);
+      useEffect(function () {
+        var onKey = function (event) {
+          var key = String(event.key || '').toLowerCase();
+          if (!(event.ctrlKey || event.metaKey) || key !== 'k') return;
+          if (!searchRef.current) return;
+          event.preventDefault();
+          searchRef.current.focus();
+          searchRef.current.select();
+        };
+        window.addEventListener('keydown', onKey, true);
+        return function () {
+          window.removeEventListener('keydown', onKey, true);
+        };
+      }, []);
+      var [tab, setTab] = useState('feishu');
+      var [toast, setToast] = useState('');
+      var [search, setSearch] = useState('');
+      var [collapsed, setCollapsed] = useState(false);
+      var [feishuInit, setFeishuInit] = useState({ nonce: 0 });
+      var [todoInit, setTodoInit] = useState(null);
+      var [autoShell, setAutoShell] = useState(null);
+      useEffect(function () {
+        var alive = true;
+        var loadAutoShell = function () {
+          api('/feishu/auto').then(function (payload) {
+            if (alive && payload && payload.ok) setAutoShell(payload.auto || null);
+          }).catch(function () {});
+        };
+        loadAutoShell();
+        var autoShellTimer = setInterval(loadAutoShell, 12000);
+        return function () { alive = false; clearInterval(autoShellTimer); };
+      }, []);
+      var [focusOpenState, setFocusOpenState] = useState(function () {
+        try {
+          return localStorage.getItem('aiw.focus.open') !== '0';
+        } catch (err) {
+          return true;
+        }
+      });
+      var toggleFocusOpen = function () {
+        setFocusOpenState(function (prev) {
+          var next = !prev;
+          try {
+            localStorage.setItem('aiw.focus.open', next ? '1' : '0');
+          } catch (err) {}
+          return next;
+        });
+      };
+      var data = useWorkbenchData();
+
+      var list = useSource((RUNTIME.sessions && RUNTIME.sessions.list) || EMPTY_SOURCE);
+      var workspaceSource = useSource((RUNTIME.workspaces && RUNTIME.workspaces.list) || EMPTY_SOURCE);
+
+      var sessions = useMemo(
+        function () {
+          var ids = list && list.ids ? list.ids : [];
+          var byId = (list && list.byId) || {};
+          var rows = [];
+          for (var i = 0; i < ids.length; i++) {
+            var row = byId[ids[i]];
+            if (!row) continue;
+            if (row.blank) continue;
+            if (row.origin === 'subagent') continue;
+            rows.push(row);
+          }
+          rows.sort(function (a, b) {
+            return (b.updatedAt || 0) - (a.updatedAt || 0);
+          });
+          return rows;
+        },
+        [list],
+      );
+
+      var workspaces = (workspaceSource && workspaceSource.items) || [];
+
+      var notify = function (message) {
+        setToast(message || '');
+        if (message) {
+          setTimeout(function () {
+            setToast('');
+          }, 2600);
+        }
+      };
+
+      var openSession = function (sessionId) {
+        try {
+          if (RUNTIME.uiWorkspace && RUNTIME.uiWorkspace.openSession) RUNTIME.uiWorkspace.openSession(sessionId);
+          if (RUNTIME.layout && RUNTIME.layout.selectPanel) RUNTIME.layout.selectPanel(null);
+        } catch (error) {
+          notify('打不开这个对话：' + (error && error.message ? error.message : error));
+        }
+      };
+
+      var [pendingNote, setPendingNote] = useState(null);
+
+      var openNote = function (name) {
+        setTab('notes');
+        setSearch('');
+        setPendingNote(name);
+      };
+
+      var addTodo = function (text) {
+        api('/todos/create', { text: text })
+          .then(function (result) {
+            if (result && result.ok === false) notify(result.error || '添加失败');
+            else data.reload();
+          })
+          .catch(function (error) { notify(error.message); });
+      };
+
+      var toggleTodo = function (item) {
+        api('/todos/update', { id: item.id, status: item.done ? 'todo' : 'done' })
+          .then(function (result) {
+            if (result && result.ok === false) notify(result.error || '更新失败');
+            else data.reload();
+          })
+          .catch(function (error) { notify(error.message); });
+      };
+
+      var deleteTodo = function (item) {
+        api('/todos/delete', { id: item.id })
+          .then(function (result) {
+            if (result && result.ok === false) notify(result.error || '删除失败');
+            else data.reload();
+          })
+          .catch(function (error) { notify(error.message); });
+        var srcId = item && item.source && item.source.messageId;
+        if (srcId) {
+          // 删掉自动建的待办 = 一次纠正信号：告诉分析器这类消息别再建待办
+          api('/feishu/triage/correct', { messageId: srcId, dropTodo: true, todoTitle: item.text || '' }).catch(function () {});
+        }
+      };
+
+      var S = data.state.data || {};
+      var fsum = S.feishu || {};
+      var todoRows = S.todos || [];
+      var openTodoCount = todoRows.filter(function (row) {
+        return !row.done && row.status !== 'done' && row.status !== 'cancelled';
+      }).length;
+      var todoByMessage = {};
+      todoRows.forEach(function (row) {
+        if (row.source && row.source.messageId) todoByMessage[row.source.messageId] = row.id;
+        (row.sources || []).forEach(function (s) {
+          if (s && s.messageId && !todoByMessage[s.messageId]) todoByMessage[s.messageId] = row.id;
+        });
+      });
+
+      var NAV_ICONS = { home: IconGrid, feishu: IconFeishu, sessions: IconChat, todos: IconCheck, notes: IconNote, vault: IconLock, search: IconSearch };
+      var NAV_ORDER = ['feishu', 'todos', 'home', 'sessions', 'notes', 'vault', 'search'];
+      var makeNavRows = function (compact) {
+        return NAV_ORDER.map(function (id) {
+        var item = null;
+        MODULES.forEach(function (row) {
+          if (row.id === id) item = row;
+        });
+        if (!item) return null;
+        var Icon = NAV_ICONS[id] || IconGrid;
+        var active = tab === id;
+        var badge = id === 'feishu' ? fsum.unread || 0 : id === 'todos' ? openTodoCount : 0;
+        var badgeColor = id === 'todos' ? DC.accent : DC.error;
+        return h(
+          'button',
+          {
+            key: id,
+            onClick: function () {
+              setTab(id);
+            },
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: compact ? 9 : 11,
+              width: '100%',
+              padding: compact ? '7px 10px' : '10px 12px',
+              borderRadius: 10,
+              cursor: 'pointer',
+              border: '1px solid ' + (active ? DC.accent + '44' : 'transparent'),
+              background: active ? DC.accentSoft : 'transparent',
+              color: active ? DC.accent : DC.dim,
+              fontSize: compact ? 13 : 13.2,
+              fontWeight: active ? 640 : 500,
+              textAlign: 'left',
+            },
+          },
+          h(Icon, { size: compact ? 15 : 16, color: active ? DC.accent : DC.dimmer }),
+          h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.name),
+          badge
+            ? h(
+                'span',
+                {
+                  style: {
+                    fontSize: 10.5,
+                    lineHeight: '16px',
+                    minWidth: 16,
+                    padding: '0 5px',
+                    borderRadius: 999,
+                    background: badgeColor,
+                    color: '#fff',
+                    textAlign: 'center',
+                    boxSizing: 'border-box',
+                  },
+                },
+                badge > 99 ? '99+' : String(badge),
+              )
+            : null,
+        );
+        });
+      };
+      var navRows = makeNavRows(false);
+
+      var mergedNav = h(
+        'div',
+        { style: { flex: '0 0 auto', padding: '10px 10px 8px', borderBottom: '1px solid ' + DC.soft } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '0 4px 8px' } },
+          h(
+            'span',
+            { style: { width: 26, height: 26, borderRadius: 8, background: DC.accentSoft, color: DC.accent, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: '0 0 auto' } },
+            h(IconGrid, { size: 14, color: DC.accent }),
+          ),
+          h(
+            'div',
+            { style: { flex: 1, minWidth: 0 } },
+            h('div', { style: { fontSize: 13, fontWeight: 700, color: DC.text } }, '工作台'),
+            h('div', { style: { fontSize: 10.5, color: DC.dimmer } }, fsum.enabled ? '飞书采集中' : '飞书采集未开启'),
+          ),
+        ),
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } }, makeNavRows(true)),
+      );
+
+      var focusRows = (function () {
+        var F = S.feishu || {};
+        var recent = F.recent || [];
+        var fMeId = (F.me || {}).openId || '';
+        var fBotId = (F.bot || {}).openId || '';
+        var allSums = S.summaries || {};
+        var dayStart = new Date();
+        dayStart.setHours(0, 0, 0, 0);
+        var seen = {};
+        return recent
+          .filter(function (row) {
+            if (row.hist || row.status === 'done') return false;
+            if ((row.time || 0) < dayStart.getTime()) return false;
+            var u = (allSums[row.id] || {}).u || '';
+            return u === 'P0' || u === 'P1' || mentionsMe(row, fMeId, fBotId);
+          })
+          .filter(function (row) {
+            var key = row.senderId + '|' + ((allSums[row.id] || {}).s || row.text || '');
+            if (seen[key]) return false;
+            seen[key] = true;
+            return true;
+          })
+          .slice(0, 3);
+      })();
+      var body = null;
+      if (data.state.status === 'error') {
+        body = h(DarkEmptyState, {
+          title: '工作台的数据读不出来',
+          hint: data.state.error + '。本机接口要重启一次 DSH 才会生效；如果不是这个原因，把这句话发给我看看。',
+        });
+      } else if (!data.state.data) {
+        body = h('div', { style: { fontSize: 12, color: DC.dimmer, padding: 10 } }, '正在读本地数据…');
+      } else if (tab === 'home') {
+        body = h(HomeView, {
+          collapsed: collapsed,
+          data: data.state.data,
+          sessions: sessions,
+          workspaces: workspaces,
+          go: setTab,
+          openSession: openSession,
+          openNote: openNote,
+          addTodo: addTodo,
+          toggleTodo: toggleTodo,
+        });
+      } else if (tab === 'feishu') {
+        body = h(FeishuView, { notify: notify, reload: data.reload, init: feishuInit, go: setTab, navNode: mergedNav, todoByMessage: todoByMessage, goTodo: goTodo, focusRows: focusRows, focusOpen: focusOpenState, onFocusToggle: toggleFocusOpen });
+      } else if (tab === 'sessions') {
+        body = h(SessionsView, { sessions: sessions, openSession: openSession });
+      } else if (tab === 'todos') {
+        body = h(TodosView, { data: data.state.data, addTodo: addTodo, toggleTodo: toggleTodo, deleteTodo: deleteTodo, reload: data.reload, notify: notify, onOpenMessage: function (id) { goFeishu({ messageId: id }); }, navNode: mergedNav, init: todoInit, focusRows: focusRows, focusOpen: focusOpenState, onFocusToggle: toggleFocusOpen });
+      } else if (tab === 'notes') {
+        body = h(NotesView, {
+          data: data.state.data,
+          reload: data.reload,
+          notify: notify,
+          pendingNote: pendingNote,
+          onConsumedPending: function () {
+            setPendingNote(null);
+          },
+        });
+      } else if (tab === 'vault') {
+        body = h(VaultView, { data: data.state.data, reload: data.reload, notify: notify });
+      } else if (tab === 'search') {
+        body = h(SearchView, {
+          data: data.state.data,
+          sessions: sessions,
+          query: search,
+          onQuery: setSearch,
+          go: setTab,
+          openSession: openSession,
+          openNote: openNote,
+        });
+      }
+
+
+      var goTodo = function (id) {
+        setTodoInit({ id: id, nonce: Date.now() });
+        setTab('todos');
+      };
+
+      var goFeishu = function (patch) {
+        setFeishuInit(Object.assign({}, patch, { nonce: Date.now() }));
+        setTab('feishu');
+      };
+
+
+      var leftRail = h(
+        'div',
+        {
+          style: {
+            width: 252,
+            flex: '0 0 auto',
+            borderRight: '1px solid ' + DC.soft,
+            background: DC.card,
+            padding: '16px 12px 20px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+            minHeight: 0,
+          },
+        },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '2px 6px 14px' } },
+          h(
+            'span',
+            {
+              style: {
+                width: 32,
+                height: 32,
+                borderRadius: 10,
+                background: DC.accentSoft,
+                color: DC.accent,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flex: '0 0 auto',
+              },
+            },
+            h(IconGrid, { size: 16, color: DC.accent }),
+          ),
+          h(
+            'div',
+            { style: { flex: 1, minWidth: 0 } },
+            h('div', { style: { fontSize: 14.5, fontWeight: 700, color: DC.text } }, '工作台'),
+            h('div', { style: { fontSize: 10.5, color: DC.dimmer, marginTop: 1 } }, fsum.enabled ? '飞书采集中' : '飞书采集未开启'),
+          ),
+        ),
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, padding: '0 2px' } }, navRows),
+      );
+
+      return h(
+        TabBoundary,
+        { tab: 'shell:' + tab },
+        h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', color: DC.text, boxSizing: 'border-box' } },
+          h(
+            'div',
+            { style: { padding: '12px 16px 0' } },
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'nowrap', height: 42, overflow: 'hidden' } },
+              h(
+                'div',
+                {
+                  style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    flex: '1 1 auto',
+                    maxWidth: 680,
+                    height: 42,
+                    padding: '0 14px',
+                    borderRadius: 999,
+                    background: DC.card,
+                    border: '1px solid ' + (focusSearch ? DC.accent : DC.border),
+                    boxShadow: focusSearch ? '0 0 0 3px ' + DC.accentSoft : '0 4px 14px rgba(47,125,209,0.08)',
+                    transition: 'border-color .15s ease, box-shadow .15s ease',
+                  },
+                },
+                h(IconSearch, { size: 15, color: focusSearch ? DC.accent : DC.dim }),
+                h('input', {
+                  ref: searchRef,
+                  value: search,
+                  placeholder: '搜飞书消息、对话、待办、笔记…',
+                  onChange: function (event) {
+                    setSearch(event.target.value);
+                  },
+                  onFocus: function () {
+                    setFocusSearch(true);
+                  },
+                  onBlur: function () {
+                    setFocusSearch(false);
+                  },
+                  onKeyDown: function (event) {
+                    if (event.key === 'Escape') {
+                      setSearch('');
+                      event.currentTarget.blur();
+                      return;
+                    }
+                    if (event.key === 'Enter' && search.trim()) {
+                      setTab('search');
+                      event.currentTarget.blur();
+                    }
+                  },
+                  style: {
+                    flex: '1 1 auto',
+                    minWidth: 0,
+                    border: 'none',
+                    outline: 'none',
+                    background: 'transparent',
+                    fontSize: 13,
+                    color: DC.text,
+                  },
+                }),
+                search
+                  ? h(
+                      'button',
+                      {
+                        onClick: function () {
+                          setSearch('');
+                        },
+                        style: { border: 'none', background: 'transparent', color: DC.dimmer, cursor: 'pointer', fontSize: 11.5 },
+                      },
+                      '清空',
+                    )
+                  : h('span', { style: { fontSize: 10.5, color: DC.dimmer, whiteSpace: 'nowrap' } }, 'Ctrl + K'),
+              ),
+              h(FeishuToggle, {
+                on: !!fsum.enabled,
+                label: '飞书采集',
+                title: '全局开关：开着就定时拉取飞书 @我 的群消息和私聊，任何标签页下都可切换',
+                onChange: function (next) {
+                  api('/feishu/config', { enabled: next }).then(function () {
+                    data.reload();
+                    notify(next ? '飞书采集已开' : '飞书采集已暂停');
+                  });
+                },
+              }),
+              h(FeishuStatusChip, {
+                enabled: !!fsum.enabled,
+                status: fsum.lastError ? { error: { kind: 'other', message: fsum.lastError } } : {},
+                lastPollAt: fsum.lastPollAt,
+                tooltip: '飞书采集状态',
+              }),
+              autoShell && autoShell.enabled
+                ? h(
+                    'span',
+                    {
+                      title: 'AI 自动分析：每采集到新消息就分析并生成待办',
+                      style: { display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 10.5, color: autoShell.pending ? DC.accent : DC.dimmer, background: autoShell.pending ? DC.accentSoft : DC.soft, borderRadius: 999, padding: '2px 8px', whiteSpace: 'nowrap' },
+                    },
+                    h('span', { style: { width: 6, height: 6, borderRadius: 999, background: autoShell.running ? DC.accent : autoShell.pending ? DC.accent : DC.ok } }),
+                    autoShell.running ? 'AI 分析中…' : autoShell.pending ? 'AI 待分析 ' + autoShell.pending : 'AI 已同步 · ' + (autoShell.analyzed || 0),
+                  )
+                : null,
+              h(GhostButton, {
+                onClick: function () {
+                  api('/feishu/refresh', {}).then(function () { data.reload(); notify('已同步'); }).catch(function (error) { notify(String(error && error.message ? error.message : error)); });
+                },
+                title: '立刻拉一次飞书消息',
+              }, '同步'),
+              h(GhostButton, { onClick: function () { goFeishu({ toggleSettings: true }); }, title: '飞书采集设置' }, '设置'),
+              toast ? h('span', { style: { fontSize: 11.5, color: DC.accent, whiteSpace: 'nowrap' } }, toast) : null,
+              h(GhostButton, { onClick: function () { setCollapsed(!collapsed); }, title: '把所有卡片收起或展开' }, collapsed ? '展开全部' : '收起全部'),
+              h(GhostButton, { onClick: data.reload }, '刷新'),
+            ),
+          ),
+          h(
+            'div',
+            { style: { flex: 1, minHeight: 0, display: 'flex', marginTop: 10 } },
+            tab === 'feishu' || tab === 'todos'
+              ? null
+              : h(
+                  'div',
+                  { style: { width: 300, flex: '0 0 auto', borderRight: '1px solid ' + DC.soft, background: DC.card, display: 'flex', flexDirection: 'column', minHeight: 0 } },
+                  mergedNav,
+                ),
+            h(
+              'div',
+              { style: { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', padding: '0 16px 16px 0', overflow: 'hidden' } },
+              h(TabBoundary, { tab: tab }, h('div', { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', paddingLeft: tab === 'feishu' || tab === 'todos' ? 0 : 16, paddingTop: tab === 'feishu' || tab === 'todos' ? 0 : 12, overflowY: tab === 'feishu' || tab === 'todos' ? 'hidden' : 'auto' } }, body)),
+            ),
+          ),
+        ),
+      );
+
+    }
+
+    /** 注册全局工作台：左上角侧栏图标 + 中间的主面板。 */
+    function applyWorkbenchHome(ctx) {
+      try {
+        ctx.slots.inject('main', function () {
+          return ctx.slots.register(
+            {
+              name: 'main',
+              key: WORKBENCH_PANEL_ID,
+              inject: function () {
+                return {};
+              },
+            },
+            WorkbenchHome,
+          );
+        });
+      } catch (error) {
+        console.error('[ai-workbench] 注册主面板失败：', error);
+      }
+
+      try {
+        ctx.slots.inject('sidebar.panellist', function () {
+          return ctx.slots.register(
+            {
+              name: 'sidebar.panellist',
+              id: WORKBENCH_PANEL_ID,
+              order: -100,
+              label: '工作台',
+            },
+            WorkbenchPanelIcon,
+          );
+        });
+      } catch (error) {
+        console.error('[ai-workbench] 注册侧栏入口失败：', error);
+      }
+    }
+
+    var WORKBENCH_PANEL_ID = 'ai-workbench';
+
+    /** 侧栏里的那一格图标。 */
+    function WorkbenchPanelIcon(props) {
+      var size = (props && props.size) || 18;
+      var active = !!(props && props.active);
+      var color = active ? COLORS.accent : COLORS.dim;
+      return h(
+        'svg',
+        {
+          width: size,
+          height: size,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: color,
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          style: { display: 'block' },
+        },
+        h('rect', { x: 3.2, y: 3.2, width: 7.4, height: 7.4, rx: 1.8 }),
+        h('rect', { x: 13.4, y: 3.2, width: 7.4, height: 7.4, rx: 1.8 }),
+        h('rect', { x: 3.2, y: 13.4, width: 7.4, height: 7.4, rx: 1.8 }),
+        h('rect', { x: 13.4, y: 13.4, width: 7.4, height: 7.4, rx: 1.8 }),
+      );
+    }
+
+    // ---------------------------------------------------------------- 注册
+
+    function apply(ctx) {
+      RUNTIME = ctx;
+      applyWorkbenchHome(ctx);
+      // 兜底：面板里任何未捕获的异常都记一笔，别再无声黑屏
+      try {
+        window.addEventListener('error', function (event) {
+          if (event && event.error) reportClientError(event.error, 'window');
+        });
+        window.addEventListener('unhandledrejection', function (event) {
+          if (event && event.reason) reportClientError(event.reason, 'promise');
+        });
+        // 宿主 React boundary 吞掉的错误只会 console.error，转发一份到我们的日志，黑屏不再无声
+        var nativeConsoleError = console.error.bind(console);
+        console.error = function () {
+          nativeConsoleError.apply(console, arguments);
+          try {
+            var err = null;
+            for (var i = 0; i < arguments.length; i++) {
+              var arg = arguments[i];
+              if (arg && typeof arg === 'object' && typeof arg.stack === 'string') {
+                err = arg;
+                break;
+              }
+            }
+            if (!err) {
+              var text = Array.prototype.map
+                .call(arguments, function (a) {
+                  try {
+                    if (typeof a === 'string') return a;
+                    if (a && a.message) return String(a.message);
+                    return JSON.stringify(a);
+                  } catch (e) {
+                    return String(a);
+                  }
+                })
+                .join(' ');
+              if (!/error|unmount|boundary/i.test(text)) return;
+              err = { message: text.slice(0, 500), stack: text.slice(0, 1200) };
+            }
+            reportClientError(err, 'console');
+          } catch (ignored) {}
+        };
+      } catch (ignored) {}
+    }
+
+    exports.apply = apply;
+    exports.inject = ['slots', 'sessions', 'uiConversation', 'workspaces', 'uiWorkspace', 'layout'];
+    exports.__internal = { buildTurns: buildTurns, describeAction: describeAction, summarize: summarize };
+    return module.exports;
+  },
+});
