@@ -1504,7 +1504,9 @@ window.__ModuleLoader__.load({
     // 「全部」入口的大屏：顶部状态条 → 六个统计磁贴 → 业务模块卡片网格 → 重要事项 / 闭环待处理。
     // 数据来自 /state（父级传入）+ 三个只读接口，进面板读一次，之后静默刷新。
 
-    var DASH_LOOP_STATES = ['notified', 'reviewing', 'clarifying', 'failed'];
+    // 闭环活跃态：和 ModuleView / 待办卡上的胶囊同一套（含 running），
+    // 否则大屏「闭环待处理」会比模块页少算正在跑的
+    var DASH_LOOP_STATES = ['notified', 'running', 'reviewing', 'clarifying', 'failed'];
 
     /** 大屏统计磁贴：一个大数字 + 一句小标签。 */
     function StatTile(props) {
@@ -1717,6 +1719,7 @@ window.__ModuleLoader__.load({
       }, []);
 
       var iso = new Date().toISOString().slice(0, 10);
+      // 和侧栏角标 / 待办「待处理」视图同一口径：done 标记优先，done/cancelled 终态排除
       var openTodos = todos.filter(function (row) {
         return row && !row.done && row.status !== 'done' && row.status !== 'cancelled';
       });
@@ -1772,9 +1775,33 @@ window.__ModuleLoader__.load({
           return key === id;
         }).length;
       };
+      // 事项归属：和宿主 listItems(module) 同一套规则（显式绑定 > 会话名关键词 > general，
+      // 落到 general 时再按 AI 判的业务线提升），模块卡上的「事项」才等于点进去的条数
+      var moduleOfItem = function (row) {
+        var chatId = String((row && row.chatId) || '');
+        var chatName = String((row && row.chatName) || '').toLowerCase();
+        var found = null;
+        modules.forEach(function (m) {
+          if (found || !m) return;
+          if ((m.chats || []).map(String).indexOf(chatId) >= 0) found = m;
+        });
+        if (!found && chatName) {
+          modules.forEach(function (m) {
+            if (found || !m) return;
+            if ((m.match || []).some(function (token) { return chatName.indexOf(String(token).toLowerCase()) >= 0; })) found = m;
+          });
+        }
+        var id = found ? found.id : 'general';
+        var biz = String((row && row.biz) || '');
+        if (id === 'general' && biz) {
+          var promoted = moduleById(biz);
+          if (promoted) id = promoted.id;
+        }
+        return id;
+      };
       var itemsOfModule = function (id) {
         return items.filter(function (row) {
-          return String((row && row.biz) || 'general') === id;
+          return moduleOfItem(row) === id;
         }).length;
       };
       var loopOfModule = function (id) {
@@ -3111,22 +3138,28 @@ window.__ModuleLoader__.load({
         last.rows.push(row);
       });
 
-      var counts = {
-        queue: enriched.filter(function (row) { return row.status !== 'done'; }).length,
-        unread: enriched.filter(function (row) { return !row.read && row.status !== 'done'; }).length,
-        all: enriched.length,
-      };
-
-      // 树侧栏数据源：搜索 + 状态视图先过滤，再按节点聚合
-      var treeBase = enriched.filter(function (row) {
-        if (row.hist && !query.trim()) return false; // 同上：历史消息只在搜索时进树计数
-        var q = matchesQuery(row);
-        if (isArchived(row) && !q) return false; // 归档消息 likewise，不进常规节点计数
-        return q && viewFilter(row);
+      // 计数池：和列表同一顺序先过「历史补拉只在搜索时出现 + 搜索词」，
+      // 归档单独成桶；三个下拉的每个数字都等于「点了它之后列表实际条数」
+      var countPool = enriched.filter(function (row) {
+        if (row.hist && !query.trim()) return false;
+        return matchesQuery(row);
       });
-      var archCount = enriched.filter(function (row) {
-        return isArchived(row) && matchesQuery(row) && viewFilter(row);
-      }).length;
+      var archPool = countPool.filter(function (row) { return isArchived(row); });
+      var mainPool = countPool.filter(function (row) { return !isArchived(row); });
+      // 状态视图计数：当前分类/会话选中时按该范围算；已归档模式下切视图会回到根
+      var viewScope = mainPool.filter(function (row) {
+        if (!sel || sel.t === 'root' || sel.t === 'arch') return true;
+        return selFilter(row);
+      });
+      var counts = {
+        queue: viewScope.filter(function (row) { return row.status !== 'done'; }).length,
+        unread: viewScope.filter(function (row) { return !row.read && row.status !== 'done'; }).length,
+        all: viewScope.length,
+      };
+      // 分类/会话下拉：和列表一样受搜索词 + 当前状态视图约束（选中分类会丢掉会话限定）
+      var catBase = mainPool.filter(function (row) { return viewFilter(row); });
+      // 点「已归档」会把状态视图重置成「全部」，所以这里按全部归档数算，不跟当前视图缩
+      var archCount = archPool.length;
 
       // 选中项：优先保持用户点的那条，否则落到列表第一条
       var current = collapsed.find(function (row) {
@@ -3684,11 +3717,11 @@ window.__ModuleLoader__.load({
           )
         : null;
 
-      // 会话下拉的数据源：按会话聚合条数（历史补拉的只在搜索时算）
+      // 会话下拉的数据源：和分类下拉同口径（搜索词 + 当前状态视图 + 排除归档），
+      // 点某个会话后列表条数就等于这里显示的数字
       var chatNodes = (function () {
         var map = {};
-        enriched.forEach(function (row) {
-          if (row.hist) return;
+        catBase.forEach(function (row) {
           var c = map[row.chatId] || (map[row.chatId] = { chatId: row.chatId, name: row.chatName || row.chatId, type: row.chatType || 'p2p', n: 0 });
           c.n += 1;
         });
@@ -3711,7 +3744,7 @@ window.__ModuleLoader__.load({
         flex: '0 0 auto',
       };
       var catOptions = CAT_ORDER.map(function (key) {
-        var n = treeBase.filter(function (row) { return (row.category || 'other') === key; }).length;
+        var n = catBase.filter(function (row) { return (row.category || 'other') === key; }).length;
         return { key: key, label: categoryLabel(key), n: n };
       });
       var catSelectValue = sel && sel.t === 'cat' ? sel.k : 'root';
@@ -3734,7 +3767,7 @@ window.__ModuleLoader__.load({
             },
             style: toolSelectStyle,
           },
-          h('option', { key: 'root', value: 'root' }, '总消息 ' + treeBase.length),
+          h('option', { key: 'root', value: 'root' }, '总消息 ' + catBase.length),
           catOptions.map(function (c) {
             return h('option', { key: c.key, value: c.key }, c.label + ' ' + c.n);
           }),
@@ -5359,7 +5392,9 @@ window.__ModuleLoader__.load({
     // 待办是飞书分诊的下游：AI 提取的候选取用户确认后才落到这里，
     // 每条都带出处，可一键回到原消息。
 
+    // 视图和侧栏角标同一口径：默认「待处理」= 未完成待办，和第一列角标、Dashboard 模块卡一致
     var TODO_VIEWS = [
+      ['todo', '待处理'],
       ['today', '今天'],
       ['overdue', '逾期'],
       ['week', '本周'],
@@ -5626,7 +5661,7 @@ window.__ModuleLoader__.load({
 
     function TodosView(props) {
       var todos = (props.data && props.data.todos) || [];
-      var [view, setView] = useState('all');
+      var [view, setView] = useState('todo');
       var [mode, setMode] = useState('list');
       var [syncDone, setSyncDone] = useState(function () {
         try {
@@ -5778,9 +5813,10 @@ window.__ModuleLoader__.load({
         return row.status !== 'done' && row.status !== 'cancelled' && !row.done;
       });
       // 已完成的待办不消失，只是换个状态待在列表末尾（用户明确要求）
+      // 和 open/cancelled 互斥：先完成又取消的记录只算「已取消」，不在已完成里重复出现
       var done = moduleRows
         .filter(function (row) {
-          return row.status === 'done' || row.done;
+          return (row.status === 'done' || row.done) && row.status !== 'cancelled';
         })
         .sort(function (a, b) {
           return String(b.completedAt || b.updatedAt || '').localeCompare(String(a.completedAt || a.updatedAt || ''));
@@ -5789,15 +5825,25 @@ window.__ModuleLoader__.load({
         return row.status === 'cancelled';
       });
 
-      var filtered = open.filter(function (row) {
-        if (view === 'done') return false;
-        if (view === 'today') return row.due && row.due <= today;
-        if (view === 'overdue') return row.due && row.due < today;
-        if (view === 'week') return row.due && row.due <= weekEnd;
-        return true;
-      });
-      if (view === 'all') filtered = filtered.concat(done);
-      if (view === 'done') filtered = done.concat(cancelled);
+      // 视图 → 基准行集合：标签计数、分类下拉计数、实际列表都从这里取，
+      // 保证「标签上的数字 = 这个视图实际显示的条数」（catF/bizF/query 过滤前）
+      var rowsForView = function (key) {
+        if (key === 'done') return done.concat(cancelled);
+        if (key === 'all') return open.concat(done);
+        if (key === 'today') {
+          return open.filter(function (row) { return row.due && row.due === today; });
+        }
+        if (key === 'overdue') {
+          return open.filter(function (row) { return row.due && row.due < today; });
+        }
+        if (key === 'week') {
+          // 严格晚于今天：今天已经在「今天」里，两者不重叠
+          return open.filter(function (row) { return row.due && row.due > today && row.due <= weekEnd; });
+        }
+        return open;
+      };
+      var viewRows = rowsForView(view);
+      var filtered = viewRows;
       if (catF) filtered = filtered.filter(function (row) { return (row.cat || 'other') === catF; });
       if (bizF) filtered = filtered.filter(function (row) { return (row.bizLabel || '通用') === bizF; });
       if (query.trim()) {
@@ -5813,14 +5859,16 @@ window.__ModuleLoader__.load({
       var todoPageSafe = Math.min(todoPage, todoPages - 1);
       var pagedFiltered = filtered.slice(todoPageSafe * 30, todoPageSafe * 30 + 30);
 
+      // 分类/业务线下拉计数按「当前视图基准行」统计，不再混入其他状态的待办；
+      // 「全部分类 N」也用同一个数，下拉永远和当前列表对得上
       var todoCatCounts = {};
-      moduleRows.forEach(function (row) {
+      viewRows.forEach(function (row) {
         var k = row.cat || 'other';
         todoCatCounts[k] = (todoCatCounts[k] || 0) + 1;
       });
       // 全局待办视图才需要业务线下拉；模块视图已被 moduleFilter 限定
       var todoBizCounts = {};
-      moduleRows.forEach(function (row) {
+      viewRows.forEach(function (row) {
         var k = row.bizLabel || '通用';
         todoBizCounts[k] = (todoBizCounts[k] || 0) + 1;
       });
@@ -5857,12 +5905,9 @@ window.__ModuleLoader__.load({
           });
       };
 
+      // 和 filtered 的第一段完全同源：同一个 rowsForView，数字不会和列表打架
       var countOf = function (key) {
-        if (key === 'today') return open.filter(function (row) { return row.due && row.due <= today; }).length;
-        if (key === 'overdue') return open.filter(function (row) { return row.due && row.due < today; }).length;
-        if (key === 'week') return open.filter(function (row) { return row.due && row.due <= weekEnd; }).length;
-        if (key === 'done') return done.length;
-        return open.length;
+        return rowsForView(key).length;
       };
 
       // 处理完的待办不消失：其他视图底部给一条「已完成 N 条，点这里看」的入口
@@ -5988,8 +6033,10 @@ window.__ModuleLoader__.load({
               'div',
               { style: { display: 'flex', gap: 10, alignItems: 'flex-start' } },
               boardColumns.map(function (column) {
-                var items = todos.filter(function (row) {
-                  var s = row.done ? 'done' : row.status || 'todo';
+                // 看板也是同一口径：先按模块过滤，再用和列表一致的 done 判定
+                var items = moduleRows.filter(function (row) {
+                  var isDone = (row.status === 'done' || row.done) && row.status !== 'cancelled';
+                  var s = isDone ? 'done' : row.status === 'cancelled' ? 'cancelled' : row.status || 'todo';
                   return s === column[0];
                 });
                 return h(
@@ -6170,7 +6217,7 @@ window.__ModuleLoader__.load({
               title: '按分类筛选待办',
               style: toolSelectStyle,
             },
-            h('option', { key: 'all', value: '' }, '全部分类 ' + open.length),
+            h('option', { key: 'all', value: '' }, '全部分类 ' + viewRows.length),
             CAT_ORDER.map(function (ck) {
               var n = todoCatCounts[ck] || 0;
               return h('option', { key: ck, value: ck }, categoryLabel(ck) + ' ' + n);
@@ -6185,9 +6232,9 @@ window.__ModuleLoader__.load({
                   title: '按业务线筛选待办',
                   style: toolSelectStyle,
                 },
-                h('option', { key: 'allbiz', value: '' }, '全部业务线'),
+                h('option', { key: 'allbiz', value: '' }, '全部业务线 ' + viewRows.length),
                 bizLabels.map(function (bk) {
-                  return h('option', { key: bk, value: bk }, bk);
+                  return h('option', { key: bk, value: bk }, bk + ' ' + (todoBizCounts[bk] || 0));
                 }),
               )
             : null,
