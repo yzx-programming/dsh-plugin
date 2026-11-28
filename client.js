@@ -8382,6 +8382,8 @@ window.__ModuleLoader__.load({
       });
       var [meta, setMeta] = useState({ chats: [], presets: [] });
       var [chatQuery, setChatQuery] = useState('');
+      // '' = 全部群；其余为飞书群标签（没打标签的群用「未分组」）
+      var [labelFilter, setLabelFilter] = useState('');
       var [manualChat, setManualChat] = useState('');
       var [advanced, setAdvanced] = useState(false);
       var [saving, setSaving] = useState(false);
@@ -8548,17 +8550,55 @@ window.__ModuleLoader__.load({
         chatIndex[row.chatId] = row;
       });
       var keyword = chatQuery.trim().toLowerCase();
-      var chatOptions = meta.chats.filter(function (row) {
-        if (!keyword) return true;
-        return String(row.name || '').toLowerCase().indexOf(keyword) >= 0 || String(row.chatId).toLowerCase().indexOf(keyword) >= 0;
+      var labelsOf = function (row) {
+        return Array.isArray(row && row.labels)
+          ? row.labels.map(function (value) { return String(value).trim(); }).filter(Boolean)
+          : [];
+      };
+      // 绑群只列群聊：私聊 p2p 走全局 AI 分诊（p2pRouting），不进业务模块的绑群候选
+      var groupChats = meta.chats.filter(function (row) {
+        return row && row.type === 'group';
       });
+      var chatOptions = groupChats.filter(function (row) {
+        if (!keyword) return true;
+        if (String(row.name || '').toLowerCase().indexOf(keyword) >= 0) return true;
+        if (String(row.chatId).toLowerCase().indexOf(keyword) >= 0) return true;
+        // 标签也参与搜索：输「QHR」能直接筛出打了该标签的群
+        return labelsOf(row).some(function (label) { return label.toLowerCase().indexOf(keyword) >= 0; });
+      });
+      // 标签胶囊：全部群标签去重汇总（保持出现顺序）；有群没打标签时补一枚「未分组」
+      var UNGROUPED_LABEL = '未分组';
+      var labelPalette = [];
+      var hasUngrouped = false;
+      groupChats.forEach(function (row) {
+        var labels = labelsOf(row);
+        if (!labels.length) hasUngrouped = true;
+        labels.forEach(function (label) {
+          if (labelPalette.indexOf(label) < 0) labelPalette.push(label);
+        });
+      });
+      if (hasUngrouped) labelPalette.push(UNGROUPED_LABEL);
+      // 选中的标签已不在列表里（刷新后标签被改）时不硬筛，回落成「全部」
+      var activeLabel = labelPalette.indexOf(labelFilter) >= 0 ? labelFilter : '';
+      var labelMatched = activeLabel
+        ? chatOptions.filter(function (row) {
+            var labels = labelsOf(row);
+            if (activeLabel === UNGROUPED_LABEL) return !labels.length;
+            return labels.indexOf(activeLabel) >= 0;
+          })
+        : chatOptions;
       // 已绑定但不在会话列表里的 chat_id 也列出来，免得看不见删不掉
       var extraChats = form.chats.filter(function (id) {
         return !chatIndex[id];
       });
+      var chatDisplayName = function (id) {
+        var row = chatIndex[id];
+        return (row && row.name) || String(id);
+      };
 
       var chatRow = function (row, selected, missing) {
         var cid = missing ? String(row) : row.chatId;
+        var rowLabels = missing ? [] : labelsOf(row).slice(0, 3);
         return h(
           'button',
           {
@@ -8566,6 +8606,7 @@ window.__ModuleLoader__.load({
             onClick: function () {
               toggleChat(cid);
             },
+            title: missing ? cid : rowLabels.length ? rowLabels.join('、') : '',
             style: {
               display: 'flex',
               alignItems: 'center',
@@ -8583,15 +8624,117 @@ window.__ModuleLoader__.load({
             },
           },
           h('span', { style: { width: 12, flex: '0 0 auto', fontSize: 10, color: selected ? DC.accent : DC.dimmer } }, selected ? '✓' : ''),
-          h('span', { style: { width: 22, flex: '0 0 auto', fontSize: 10, color: DC.dimmer } }, missing ? '?' : row.type === 'p2p' ? '私' : '#'),
+          h('span', { style: { width: 22, flex: '0 0 auto', fontSize: 10, color: DC.dimmer } }, missing ? '?' : '#'),
           h(
             'span',
             { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
             missing ? cid : row.name || cid,
           ),
+          rowLabels.map(function (label) {
+            return h(Pill, { key: 'lb:' + cid + ':' + label, text: label, color: DC.dimmer, size: 9.2 });
+          }),
           !missing && row.unread ? h('span', { style: { fontSize: 10, color: DC.error } }, String(row.unread)) : null,
         );
       };
+
+      // 常驻「已绑定」chips：不管搜索/标签筛选怎么变都看得见已选项，× 直接解绑
+      var boundChips = h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 11, fontWeight: 620, color: DC.dim } }, '已绑定 (' + form.chats.length + ')'),
+          form.chats.length
+            ? null
+            : h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '还没绑定群，下面按标签选'),
+        ),
+        form.chats.length
+          ? h(
+              'div',
+              { style: { display: 'flex', flexWrap: 'wrap', gap: 5 } },
+              form.chats.map(function (id) {
+                var missing = !chatIndex[id];
+                return h(
+                  'span',
+                  {
+                    key: 'bound:' + id,
+                    style: {
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      maxWidth: '100%',
+                      padding: '2px 4px 2px 8px',
+                      borderRadius: 999,
+                      fontSize: 10.8,
+                      lineHeight: '17px',
+                      color: DC.accent,
+                      background: DC.accentSoft,
+                      border: '1px solid ' + colorMix(DC.accent, 27),
+                    },
+                  },
+                  h(
+                    'span',
+                    { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: id },
+                    missing ? id : chatDisplayName(id),
+                  ),
+                  missing ? h(Pill, { text: '未采集', color: DC.warn, size: 9 }) : null,
+                  h(
+                    'button',
+                    {
+                      key: 'unbind:' + id,
+                      onClick: function () {
+                        toggleChat(id);
+                      },
+                      title: '取消绑定',
+                      style: {
+                        border: 'none',
+                        background: 'transparent',
+                        color: DC.accent,
+                        cursor: 'pointer',
+                        fontFamily: 'inherit',
+                        fontSize: 12,
+                        lineHeight: 1,
+                        padding: '1px 3px',
+                        borderRadius: 999,
+                      },
+                    },
+                    '×',
+                  ),
+                );
+              }),
+            )
+          : null,
+      );
+
+      // 标签胶囊筛选：点中再点一次取消，回到全部群
+      var labelBar = labelPalette.length
+        ? h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '群标签'),
+            h(
+              GhostButton,
+              { active: !activeLabel, onClick: function () { setLabelFilter(''); }, title: '显示全部群' },
+              '全部',
+            ),
+            labelPalette.map(function (label) {
+              var active = activeLabel === label;
+              return h(
+                GhostButton,
+                {
+                  key: 'label:' + label,
+                  active: active,
+                  onClick: function () {
+                    setLabelFilter(active ? '' : label);
+                  },
+                  title: '只看含「' + label + '」标签的群',
+                },
+                label,
+              );
+            }),
+          )
+        : null;
 
       return h(
         Card,
@@ -8628,22 +8771,33 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+            // general 是 catch-all：靠路由兜底收未分类消息，不需要也建议不绑群
+            form.id === 'general'
+              ? h('span', { style: { fontSize: 10.8, color: DC.dimmer, lineHeight: 1.7 } }, '通用收未分类消息，无需绑群：没被其他模块绑定/关键词命中的群消息会自动落到这里。')
+              : null,
             h(
               'div',
               { style: { display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 } },
-              h(TextInput, { value: chatQuery, placeholder: '搜会话名 / chat_id', onChange: setChatQuery, style: { flex: 1, minWidth: 0 } }),
+              h(TextInput, { value: chatQuery, placeholder: '搜群名 / chat_id / 标签', onChange: setChatQuery, style: { flex: 1, minWidth: 0 } }),
               h(GhostButton, { onClick: refreshChats, disabled: refreshing, title: '让宿主立刻采一轮飞书，新拉进机器人的群就会出现' }, refreshing ? '刷新中…' : '刷新'),
             ),
+            boundChips,
+            labelBar,
             h(
               'div',
               { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(220px, 100%), 1fr))', gap: 2, maxHeight: 220, overflowY: 'auto', border: '1px solid ' + DC.soft, borderRadius: 8, padding: 4 } },
               extraChats.map(function (id) {
                 return chatRow(id, true, true);
               }),
-              chatOptions.map(function (row) {
+              labelMatched.map(function (row) {
                 return chatRow(row, form.chats.indexOf(row.chatId) >= 0, false);
               }),
-              !chatOptions.length && !extraChats.length ? h('div', { style: { fontSize: 11.5, color: DC.dimmer, padding: 6 } }, '还没有已知会话，点「刷新」采一轮飞书消息后再来') : null,
+              !labelMatched.length && !chatOptions.length && !extraChats.length
+                ? h('div', { style: { fontSize: 11.5, color: DC.dimmer, padding: 6 } }, '还没有已知群聊，点「刷新」采一轮飞书消息后再来')
+                : null,
+              !labelMatched.length && chatOptions.length
+                ? h('div', { style: { fontSize: 11.5, color: DC.dimmer, padding: 6 } }, '没有群匹配当前的搜索/标签筛选')
+                : null,
             ),
             h(
               'div',
@@ -10491,6 +10645,9 @@ window.__ModuleLoader__.load({
       loopMeta: loopMeta,
       TodoLine: TodoLine,
       ModuleAdmin: ModuleAdmin,
+      // vm 桩测试直接渲染这几个组件，别再为了测试造入口
+      ModuleSettings: ModuleSettings,
+      WorkbenchHome: WorkbenchHome,
     };
     return module.exports;
   },
