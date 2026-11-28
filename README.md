@@ -33,14 +33,22 @@ DSH 桌面端的个人工作台：把飞书里的消息按「业务模块」归�
 - 分析结果里被标成重要的要点进「事项」专区；需要跟进的落成待办。
 - 通知群也自动纳入全量采集——闭环的确认回复就靠它。
 
-## 四、会话分区
+## 四、飞书通道（dsh-feishu）
+
+- 飞书长连接（消息接收 `im.message.receive_v1` + 卡片回调 `card.action.trigger` + 发送）由 **dsh-feishu 插件**统一持有，全宿主只有一条；它通过 cordis 服务 `ctx.feishuChannel` 对外提供。
+- 工作台在 apply 时用 `ctx.get('feishuChannel')` 取服务（**不写进 `inject`**：dsh-feishu 缺失时工作台仍要能加载）；取不到就监听 cordis 的 `internal/service` 事件 + 定时重试，服务晚到/重载后自动重订消息与卡片回调，退订在插件 disposer 里。
+- 服务未装/未连接时全部降级：采集照常（REST 轮询本身不需要长连接），闭环发卡失败只记 `action.error`。
+- 凭证在 `~/.dsh/dsh-feishu/config.json`（界面走 `/dsh-feishu/api/credentials`，状态走 `/dsh-feishu/api/state`）；`feishu.json` 里历史残留的 `notify` 字段会被忽略并在下次保存时清掉。
+- 状态接口：`GET /ai-workbench/api/notify/state` 原样转发通道状态，dsh-feishu 缺失时返回 `{configured:false,connected:false,error:'feishu 插件（dsh-feishu）未安装或未启用'}`；`POST /notify/clear` / `/notify/restart` 经服务对象调用（dsh-feishu 的 HTTP 只有 state/credentials/restart）。
+
+## 五、会话分区
 
 - 模块里起的 AI 会话，sessionId 前缀是 `ai-workbench:<module>:tb_*`；模块的「AI 对话」只匹配这个前缀，全局「对话」照常看全部。
 - 处理用的预设按模块取（如 QHR 用 `qhr-issue`），没配就回落到全局设置。
 
-## 五、飞书处理闭环（交互卡片驱动）
+## 六、飞书处理闭环（交互卡片驱动）
 
-1. 新待办产生 → 独立通知 bot 把**交互卡片**发到待办群：标题「【模块】新待办」+ 待办正文 + 出处，按钮 **去完成 / 忽略**。
+1. 新待办产生 → 复用 **dsh-feishu 插件的飞书长连接**把**交互卡片**发到待办群：标题「【模块】新待办」+ 待办正文 + 出处，按钮 **去完成 / 忽略**。
 2. 点「去完成」→ 卡片回调把动作推进到 `opening` 并生成待开请求（模块预设 `qhr-issue` / `quectel-platform`、工作目录、预填提示词）；工作台客户端轮询 `/loop/pending` 取到后自己开 DSH 会话、挂预设、预填并聚焦，建好会话回报 `/loop/track`，动作转 `running`。
 3. 会话跑完（宿主全局 `session/event` 的 `turn/end`）→ 定稿 AI 正文，发**完成卡片**到待办群：**已处理 / 使用AI回答 / 重新处理 / 忽略**。
 4. **点按钮即验收**：点「已处理」或「使用AI回答」才会把答复发回原会话（群聊回复源消息并 @ 原发信人，私聊直接发原人），发送成功才把待办标 done、动作转 `sent`；不点不发。
@@ -48,9 +56,11 @@ DSH 桌面端的个人工作台：把飞书里的消息按「业务模块」归�
 5. 工作台里仍能看到状态胶囊与按钮（`/loop/state` 返回新状态：待确认 / 待开会话 / 处理中 / 待验收 / 已发送 / 已忽略）。
 6. 模块标题下面有一条状态条：本模块活跃 action 数、最近一条的状态；`loop` 开着但没配通知群时会红字提示去模块管理配置。
 
-**通知群怎么建**：只拉自己和通知 bot 进去。待办卡片由**独立通知 bot**发（`feishu.json` 的 `notify.appId/appSecret`，与采集 bot 分开 app，避免同 app 多长连接抢事件）；没配独立凭证时闭环不发卡、降级为工作台手动发起。
+**通知群怎么建**：把飞书机器人拉进去（长连接由 **dsh-feishu 插件**统一持有，全宿主只有一条；凭证在 `~/.dsh/dsh-feishu/config.json`）。待办卡片与按钮回调都走 `ctx.feishuChannel` 服务；dsh-feishu 没装/未连接时闭环不发卡、降级为工作台手动发起，采集与其余功能照常（采集走 REST 轮询，不依赖长连接）。
 
-## 六、数据文件（`~/.dsh/ai-workbench/`）
+**飞书 @bot 对话**：dsh-feishu 自带对话桥，在飞书里 @机器人 即可开一个 DSH 会话并流式回写。工作台在启动时注入预设路由：会话 → 业务模块（`moduleOfChat`），命中模块就用它的 `preset`/`cwd`；群名查不到按 chatId 兜底，都不命中交回 dsh-feishu 的 `bridge.defaultPreset`。
+
+## 七、数据文件（`~/.dsh/ai-workbench/`）
 
 | 文件 | 内容 |
 | --- | --- |
@@ -62,13 +72,13 @@ DSH 桌面端的个人工作台：把飞书里的消息按「业务模块」归�
 | `workbench.db` | 搜索用的 SQLite 索引 |
 | `client-errors.log` | 浏览器端报错现场（黑屏排查用） |
 
-## 七、其他
+## 八、其他
 
 - 网址导航的界面已经下线（`links.json` 和接口还在，磁贴图标代理 `/ai-workbench/api/icon?u=<网址>` 仍在：宿主先抓站点的 favicon，抓不到退到 DuckDuckGo / Google，再不行按首字母生成；按站点缓存 6 小时，失败缓存 30 分钟）。
 - 图标必须走宿主代理：浏览器直连别人家的 favicon 会被 ORB 拦掉，内网系统 302 到登录页还会返回一张 HTML。
 - 会话摘要（概览的最近对话、对话页右栏）只讲做了什么功能、不列文件名；临时脚本（`_xxx.mjs`）和被删掉的文件不计入「动过的文件」。
 
-## 八、装 / 卸与开发循环
+## 九、装 / 卸与开发循环
 
 ```bash
 # 插件已 link 进 profile：改 client.js 刷新页面即可；改 lib/*.js 需重载插件行

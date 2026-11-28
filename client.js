@@ -1016,6 +1016,34 @@ window.__ModuleLoader__.load({
       });
     }
 
+    /**
+     * 调 dsh-feishu 插件的本机接口（/dsh-feishu/api，同源代理到宿主）。
+     * 没装该插件时路由不存在（404）或返回非 JSON，这里统一抛出可读错误；
+     * 飞书长连接与凭证由 dsh-feishu 统一管理，工作台只读写它的状态。
+     */
+    function feishuApi(pathname, body) {
+      var options = { headers: {} };
+      if (body !== undefined) {
+        options.method = 'POST';
+        options.headers['Content-Type'] = 'application/json';
+        options.body = JSON.stringify(body);
+      }
+      return fetch('/dsh-feishu/api' + pathname, options).then(function (response) {
+        return response.text().then(function (text) {
+          var payload = null;
+          try {
+            payload = text ? JSON.parse(text) : null;
+          } catch (error) {
+            payload = null;
+          }
+          if (!response.ok) {
+            throw new Error((payload && payload.error) || 'feishu 插件未安装或未启用（/dsh-feishu/api ' + response.status + '）');
+          }
+          return payload;
+        });
+      });
+    }
+
     function openUrl(url) {
       if (!url) return;
       try {
@@ -4139,7 +4167,7 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { style: { width: '100%', fontSize: 10.5, lineHeight: 1.6, color: DC.dimmer } },
-              '采集用你的飞书身份（scope=user），无需把机器人拉进业务群；通知机器人只需进待办群发交互卡片。间隔越短越实时，注意飞书接口频率。',
+              '采集用你的飞书身份（scope=user），无需把机器人拉进业务群；飞书机器人（dsh-feishu 的长连接）只需进待办群发交互卡片。间隔越短越实时，注意飞书接口频率。',
             ),
             errorBanner,
           )
@@ -5989,7 +6017,7 @@ window.__ModuleLoader__.load({
       return (record.attempts || 0) >= 3;
     }
 
-    /** 独立通知 bot 的 Remote namespace：用 ctx.get 拿，老外壳没挂时优雅降级（跳过预设，不拖垮整条链）。 */
+    /** 闭环开会话时挂预设用的 Remote namespace：用 ctx.get 拿，老外壳没挂时优雅降级（跳过预设，不拖垮整条链）。 */
     function agentPresetsRemote() {
       try {
         if (RUNTIME && typeof RUNTIME.get === 'function') {
@@ -8603,7 +8631,7 @@ window.__ModuleLoader__.load({
                   },
                   style: { color: DC.error, cursor: 'pointer', textDecoration: 'underline' },
                 },
-                '闭环已开但未配通知群，去模块管理配置（群 + 通知机器人）',
+                '闭环已开但未配通知群，去模块管理配置（群 + 飞书通道）',
               )
             : null,
         );
@@ -9702,11 +9730,11 @@ window.__ModuleLoader__.load({
       // 新增模块 / 模块开关的内联反馈，同样不能只依赖遮罩背后的 toast
       var [createStatus, setCreateStatus] = useState(null);
       var [moduleStatus, setModuleStatus] = useState(null);
-      // 通知机器人（独立飞书 app）：凭证输入 + 长连接状态；secret 只写不读，接口只回 configured
+      // 通知机器人（由 dsh-feishu 插件统一持有）：凭证输入 + 长连接状态；secret 只写不读，接口只回 configured
       var [notifyAppId, setNotifyAppId] = useState('');
       var [notifyAppSecret, setNotifyAppSecret] = useState('');
       var [notifyBotStatus, setNotifyBotStatus] = useState(null);
-      var [botState, setBotState] = useState({ configured: false, connected: false, error: '', ready: false });
+      var [botState, setBotState] = useState({ configured: false, connected: false, error: '', ready: false, managed: true });
       var alive = useRef(true);
       var notify = function (message) {
         if (props.notify) props.notify(message);
@@ -9721,17 +9749,30 @@ window.__ModuleLoader__.load({
           .catch(function () {});
       };
 
-      // 通知 bot 只报 configured/connected/error（secret 不出本机，appId 也不回传，输入框留空让用户重填）
+      // 长连接状态来自 dsh-feishu 插件：GET /dsh-feishu/api/state → { configured, connected, error, botOpenId }
+      // 插件没装（404）时标记 managed=false，状态条提示去安装，而不是把整块卡报错。
       var loadBotState = function () {
-        return api('/notify/state')
+        return feishuApi('/state')
           .then(function (payload) {
             if (!alive.current || !payload) return;
-            setBotState({ configured: !!payload.configured, connected: !!payload.connected, error: String(payload.error || ''), ready: true });
+            setBotState({
+              configured: !!payload.configured,
+              connected: !!payload.connected,
+              error: String(payload.error || ''),
+              ready: true,
+              managed: true,
+            });
           })
           .catch(function (error) {
             if (!alive.current) return;
             setBotState(function (prev) {
-              return Object.assign({}, prev, { ready: true, error: String(error && error.message ? error.message : error) });
+              return Object.assign({}, prev, {
+                ready: true,
+                managed: false,
+                configured: false,
+                connected: false,
+                error: String(error && error.message ? error.message : error),
+              });
             });
           });
       };
@@ -9863,23 +9904,25 @@ window.__ModuleLoader__.load({
           });
       };
 
-      // 保存通知机器人凭证：两项都要填（后端只认非空成对值，缺一项等于清空）
+      // 保存飞书凭证：写到 dsh-feishu（~/.dsh/dsh-feishu/config.json）并重启它持有的长连接。
+      // 两项都要填；清空请用「清除」。
       var saveNotifyBot = function () {
         var appId = notifyAppId.trim();
         var appSecret = notifyAppSecret.trim();
         if (!appId || !appSecret) {
-          setNotifyBotStatus({ kind: 'err', text: 'App ID 和 App Secret 都要填（两项都空表示清除）' });
+          setNotifyBotStatus({ kind: 'err', text: 'App ID 和 App Secret 都要填（要清除请点「清除」）' });
           return;
         }
-        setNotifyBotStatus({ kind: 'saving', text: '正在保存并重启长连接…' });
-        api('/feishu/config', { notify: { appId: appId, appSecret: appSecret } })
+        setNotifyBotStatus({ kind: 'saving', text: '正在保存到 feishu 插件并重启长连接…' });
+        feishuApi('/credentials', { appId: appId, appSecret: appSecret })
           .then(function (result) {
             if (!alive.current) return;
             if (!result || result.ok === false) {
               setNotifyBotStatus({ kind: 'err', text: (result && result.error) || '保存失败' });
               return;
             }
-            setNotifyBotStatus({ kind: 'ok', text: '已保存，通知机器人正在建立长连接' });
+            setNotifyBotStatus({ kind: 'ok', text: '已保存到 feishu 插件，长连接正在建立' });
+            setNotifyAppId('');
             setNotifyAppSecret('');
             loadBotState();
           })
@@ -9888,16 +9931,18 @@ window.__ModuleLoader__.load({
             setNotifyBotStatus({ kind: 'err', text: String(error && error.message ? error.message : error) });
           });
       };
+      // 清除凭证：dsh-feishu 的 HTTP 没有 clear 接口，但它的服务对象有 clearCredentials()；
+      // 工作台通过自己的 /notify/clear 中转调用（通道未装时降级报错）。
       var clearNotifyBot = function () {
         setNotifyBotStatus({ kind: 'saving', text: '正在清除…' });
-        api('/feishu/config', { notify: { appId: '', appSecret: '' } })
+        api('/notify/clear', {})
           .then(function (result) {
             if (!alive.current) return;
             if (!result || result.ok === false) {
               setNotifyBotStatus({ kind: 'err', text: (result && result.error) || '清除失败' });
               return;
             }
-            setNotifyBotStatus({ kind: 'ok', text: '已清除通知机器人凭证（闭环降级为不发卡）' });
+            setNotifyBotStatus({ kind: 'ok', text: '已清除飞书凭证（闭环降级为不发卡）' });
             setNotifyAppId('');
             setNotifyAppSecret('');
             loadBotState();
@@ -10125,15 +10170,19 @@ window.__ModuleLoader__.load({
             '通知群只拉自己和机器人，回复不要 @ 机器人。新建群后把机器人拉进去点「刷新群列表」，或直接贴 chat_id；设成通知群后它的消息会全量采集，处理结果发回这里等你确认。',
           ),
         ),
-        // 通知机器人：独立飞书 app，交互卡片的发送与按钮回调都走它（和采集 bot 共用一个 app 会互抢长连接事件）
+        // 通知机器人：由 dsh-feishu 插件统一持有长连接，凭证也在它那边（~/.dsh/dsh-feishu/config.json）
         h(
           Card,
           {
-            title: '通知机器人',
+            title: '飞书通道（dsh-feishu）',
             icon: h(IconFeishu, { size: 13 }),
-            extra: botState.configured
-              ? h(Pill, { text: botState.connected ? '已连接' : '未连接', color: botState.connected ? DC.ok : DC.warn })
-              : h(Pill, { text: '未配置', color: DC.dimmer }),
+            extra: !botState.ready
+              ? null
+              : !botState.managed
+                ? h(Pill, { text: '未安装', color: DC.dimmer })
+                : botState.configured
+                  ? h(Pill, { text: botState.connected ? '已连接' : '未连接', color: botState.connected ? DC.ok : DC.warn })
+                  : h(Pill, { text: '未配置', color: DC.dimmer }),
           },
           h(
             'div',
@@ -10141,14 +10190,17 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { style: { fontSize: 11, color: DC.dimmer, lineHeight: 1.7 } },
-              '独立飞书机器人 app，用于发交互卡片并收按钮回调。需要开通「im:message」权限、开启长连接（事件订阅用长连接模式），再把机器人拉进上面的通知群。',
+              '飞书长连接（消息接收 + 卡片按钮回调）由 feishu 插件（dsh-feishu）统一持有，全宿主只有一条；凭证也保存在它的配置里（~/.dsh/dsh-feishu/config.json）。这里只是入口。',
             ),
+            !botState.managed
+              ? h('div', { style: { fontSize: 11, color: DC.warn, lineHeight: 1.7 } }, '未检测到 feishu 插件：装好 dsh-feishu 并重载后，这里会显示连接状态；在此之前交互卡片闭环降级为不发卡，其余功能照常。')
+              : null,
             h(
               'div',
               { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
               h(TextInput, { value: notifyAppId, placeholder: 'App ID（cli_ 开头）', onChange: setNotifyAppId, style: { width: 220 } }),
               h(TextInput, { value: notifyAppSecret, type: 'password', placeholder: 'App Secret', onChange: setNotifyAppSecret, style: { width: 220 } }),
-              h(GhostButton, { onClick: saveNotifyBot, active: true }, '保存'),
+              h(GhostButton, { onClick: saveNotifyBot, active: true, disabled: !botState.managed }, '保存到 feishu 插件'),
               botState.configured
                 ? h(GhostButton, { onClick: clearNotifyBot, tone: 'danger', title: '清除凭证后闭环降级为不发卡，工作台仍可手动发起' }, '清除')
                 : null,
@@ -10158,7 +10210,7 @@ window.__ModuleLoader__.load({
               'div',
               { style: { fontSize: 10.5, color: DC.dimmer, lineHeight: 1.7 } },
               '状态：' +
-                (botState.configured ? '凭证已保存' : '未保存凭证') +
+                (!botState.managed ? 'feishu 插件未安装或未启用' : botState.configured ? '凭证已保存' : '未保存凭证') +
                 ' · ' +
                 (botState.connected ? '长连接已建立，卡片可以收发' : '长连接未建立') +
                 (botState.error ? ' · 错误：' + botState.error : '') +
