@@ -2831,7 +2831,11 @@ window.__ModuleLoader__.load({
       var done = row.status === 'done';
       var unread = !row.read && !done && !isMeRow(row, props.meId);
       var color = catColor(row.category);
-      var hovered = props.hovered;
+      // hover 由行自己管：父组件持有 hoverId 的话，鼠标每移一行都要整页重渲染几十行
+      var hoverPair = useState(false);
+      var selfHover = hoverPair[0];
+      var setSelfHover = hoverPair[1];
+      var hovered = props.hovered === undefined ? selfHover : !!props.hovered;
       var action = function (event, fn) {
         event.stopPropagation();
         fn();
@@ -2840,8 +2844,14 @@ window.__ModuleLoader__.load({
         'div',
         {
           onClick: props.onClick,
-          onMouseEnter: props.onHover,
-          onMouseLeave: props.onHoverOut,
+          onMouseEnter: function () {
+            setSelfHover(true);
+            if (props.onHover) props.onHover();
+          },
+          onMouseLeave: function () {
+            setSelfHover(false);
+            if (props.onHoverOut) props.onHoverOut();
+          },
           style: {
             position: 'relative',
             display: 'flex',
@@ -3106,9 +3116,8 @@ window.__ModuleLoader__.load({
       var [openCards, setOpenCards] = useState({});
       var [query, setQuery] = useState('');
       var [selectedId, setSelectedId] = useState('');
-      var [hoverId, setHoverId] = useState('');
+      // hover 高亮交给 FeishuRow 自己（一行一个轻量 state），父层再存 hoverId 会整列表重渲染
       var [checked, setChecked] = useState({});
-      var [multi, setMulti] = useState(false);
       var [ai, setAi] = useState({ status: 'idle', triage: null, error: '', messageId: '' });
       var [batch, setBatch] = useState({ status: 'idle', items: [], error: '' });
       var [toast, setToast] = useState(null);
@@ -3308,7 +3317,7 @@ window.__ModuleLoader__.load({
           setBackfillDraft(String(config.backfillHours || 24));
         }
       }, [settingsOpen]);
-      useEffect(function () { setMsgPage(0); }, [sel, view, query, sort, listMode]);
+      useEffect(function () { setMsgPage(0); }, [sel, view, sort, listMode]);
 
       // 选中/视图/排序 刷新后保持（模块视图独立，不覆盖全局记忆）
       useEffect(
@@ -3387,11 +3396,13 @@ window.__ModuleLoader__.load({
       // 阅读窗同会话上下文 / 图片灯箱的数据源：以当前页里这个会话的消息为准（服务端已按会话分页）
       var enriched = collapsed;
 
-      // 搜索防抖：敲字时不要每个字符都打一次服务端
+      // 搜索防抖：敲字时不要每个字符都打一次服务端；新词落定时和页码归零一起提交（同一次渲染只打一条请求）
       useEffect(
         function () {
           var timer = setTimeout(function () {
-            setDebouncedQuery(query.trim());
+            var next = query.trim();
+            setMsgPage(0);
+            setDebouncedQuery(next);
           }, 250);
           return function () {
             clearTimeout(timer);
@@ -3487,6 +3498,16 @@ window.__ModuleLoader__.load({
         [current && current.id],
       );
 
+      // 只是「打开一条消息 = 标已读」这种轻写：合并成一次静默刷新，连翻十几条也只打一轮。
+      // ref + 清理 effect 必须在下面的提前 return 之前声明，hook 数量不能随加载态变化。
+      var quietReloadTimer = useRef(null);
+      useEffect(function () {
+        return function () {
+          if (quietReloadTimer.current) clearTimeout(quietReloadTimer.current);
+          quietReloadTimer.current = null;
+        };
+      }, []);
+
       // 三态自检：首次取数失败给「错误 + 重试」，还没回来给骨架，别先闪一屏空列表。
       // 这里之后没有 hook，可以提前 return。
       if (!state.data && state.status === 'error') {
@@ -3570,6 +3591,16 @@ window.__ModuleLoader__.load({
         if (listRefreshRef.current) listRefreshRef.current();
       };
 
+      // 只是「打开一条消息 = 标已读」这种轻写：合并成一次静默刷新，连翻十几条也只打一轮
+      var scheduleQuietReload = function () {
+        if (quietReloadTimer.current) return;
+        quietReloadTimer.current = setTimeout(function () {
+          quietReloadTimer.current = null;
+          if (!alive.current) return;
+          reloadAll();
+        }, 800);
+      };
+
       var mark = function (ids, patch, undoPatch, label) {
         var list = Array.isArray(ids) ? ids : [ids];
         if (!list.length) return;
@@ -3636,9 +3667,21 @@ window.__ModuleLoader__.load({
         if (!row) return;
         setSelectedId(row.id);
         if (!row.read) {
-          api('/feishu/seen', { ids: row.dupIds || [row.id], read: true }).then(function () {
-            reloadAll();
+          // 本地先标已读（键盘 j/k 连翻未读时不至于每行都等一次往返才亮）
+          setMsgState(function (prev) {
+            var changed = false;
+            var rows = (prev.rows || []).map(function (r) {
+              if (r.id !== row.id || r.read) return r;
+              changed = true;
+              return Object.assign({}, r, { read: true });
+            });
+            return changed ? Object.assign({}, prev, { rows: rows }) : prev;
           });
+          api('/feishu/seen', { ids: row.dupIds || [row.id], read: true })
+            .then(function () {
+              scheduleQuietReload();
+            })
+            .catch(function () {});
         }
       };
 
@@ -3778,7 +3821,6 @@ window.__ModuleLoader__.load({
           if (input) input.focus();
         } else if (key === 'Escape') {
           setChecked({});
-          setMulti(false);
         }
       };
 
@@ -4156,7 +4198,7 @@ window.__ModuleLoader__.load({
         h(GhostButton, { onClick: startBatch, title: 'AI 处理全部待处理' }, 'AI 全处理'),
       );
 
-      var batchBar = multi || Object.keys(checked).some(function (id) { return checked[id]; })
+      var batchBar = Object.keys(checked).some(function (id) { return checked[id]; })
         ? h(
             'div',
             { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.8, color: DC.dimmer, paddingBottom: 6 } },
@@ -4232,11 +4274,8 @@ window.__ModuleLoader__.load({
                       .slice(0, 3),
                     onImage: openLightbox,
                     selected: current && current.id === row.id,
-                    hovered: hoverId === row.id,
                     checked: !!checked[row.id],
                     onClick: function () { setSelectedId(row.id); openRow(row); },
-                    onHover: function () { setHoverId(row.id); },
-                    onHoverOut: function () { setHoverId(function (prev) { return prev === row.id ? '' : prev; }); },
                     onToggleDone: toggleDone,
                     onAsk: function (target) { setSelectedId(target.id); runTriage(target); },
                     onOpen: function (target) { if (target.link) openUrl(target.link); },
@@ -4297,11 +4336,8 @@ window.__ModuleLoader__.load({
                     .slice(0, 3),
                   onImage: openLightbox,
                   selected: current && current.id === row.id,
-                  hovered: hoverId === row.id,
                   checked: !!checked[row.id],
                   onClick: function () { setSelectedId(row.id); openRow(row); },
-                  onHover: function () { setHoverId(row.id); },
-                  onHoverOut: function () { setHoverId(function (prev) { return prev === row.id ? '' : prev; }); },
                   onToggleDone: toggleDone,
                   onAsk: function (target) { setSelectedId(target.id); runTriage(target); },
                   onOpen: function (target) { if (target.link) openUrl(target.link); },
@@ -4531,7 +4567,7 @@ window.__ModuleLoader__.load({
                         {
                           onClick: function () {
                             setAiOpen(true);
-                            runTriage();
+                            runTriage(current);
                           },
                         },
                         '分析这条',
@@ -6287,15 +6323,22 @@ window.__ModuleLoader__.load({
       var [bizF, setBizF] = useState('');
       var [query, setQuery] = useState('');
       var [todoPage, setTodoPage] = useState(0);
-      useEffect(function () { setTodoPage(0); }, [view, catF, bizF, query, mode]);
+      // 换视图/筛选时回第一页；搜索词在防抖落定时和页码一起归零，避免敲字时多打一条旧页请求
+      useEffect(function () { setTodoPage(0); }, [view, catF, bizF, mode]);
       var [selTodo, setSelTodo] = useState('');
+      // 乐观更新：{todoId: {status, done, completedAt, priority, due, _deleted}} 叠在服务端行上渲染，
+      // checkbox 即时响应；写成功后静默重查当前页再清理 patch，失败回滚（去掉 patch）并 notify。
+      var [localPatch, setLocalPatch] = useState({});
+      var patchGenRef = useRef({});
       var alive = useRef(true);
 
-      // 搜索防抖：敲字时不要每个字符都打一次服务端
+      // 搜索防抖：敲字时不要每个字符都打一次服务端；新词落定时一并回第一页（同一次渲染只发一条请求）
       useEffect(
         function () {
           var timer = setTimeout(function () {
-            setDebouncedTodoQuery(query.trim());
+            var next = query.trim();
+            setTodoPage(0);
+            setDebouncedTodoQuery(next);
           }, 250);
           return function () {
             clearTimeout(timer);
@@ -6303,6 +6346,73 @@ window.__ModuleLoader__.load({
         },
         [query],
       );
+
+      // 乐观 patch：写请求发出时先改本地，服务端确认后静默重查当前页；重查成功再清 patch，
+      // 失败（请求本身失败）回滚 patch 并提示。_pending / _deleted 是内部标记，不参与渲染字段。
+      var patchTodo = function (id, patch) {
+        var key = String(id || '');
+        if (!key) return 0;
+        var gen = (patchGenRef.current[key] || 0) + 1;
+        patchGenRef.current[key] = gen;
+        setLocalPatch(function (prev) {
+          var next = Object.assign({}, prev);
+          next[key] = Object.assign({}, prev[key] || {}, patch || {}, { _gen: gen, _pending: true });
+          return next;
+        });
+        return gen;
+      };
+      // 只清自己那一代：连点时后来的乐观态不能被先返回的请求抹掉
+      var clearTodoPatch = function (id, gen) {
+        var key = String(id || '');
+        if (!key) return;
+        if (gen !== undefined && patchGenRef.current[key] !== gen) return;
+        delete patchGenRef.current[key];
+        setLocalPatch(function (prev) {
+          if (prev[key] === undefined) return prev;
+          var next = Object.assign({}, prev);
+          delete next[key];
+          return next;
+        });
+      };
+      // 服务端已落库：把这一代标成 settled，等本页重查回来由 reconcilePatches 统一清
+      var settlePatch = function (id, gen) {
+        var key = String(id || '');
+        if (patchGenRef.current[key] !== gen) return;
+        patchGenRef.current[key] = gen;
+        setLocalPatch(function (prev) {
+          var entry = prev[key];
+          if (!entry) return prev;
+          var next = Object.assign({}, prev);
+          next[key] = Object.assign({}, entry, { _pending: false });
+          return next;
+        });
+      };
+      // 本页数据回来后：pending 的保留（写还没回），settled 的清掉（服务端数据已是最新，对齐不闪）
+      var reconcilePatches = function () {
+        setLocalPatch(function (prev) {
+          var keys = Object.keys(prev);
+          if (!keys.length) return prev;
+          var next = {};
+          var changed = false;
+          keys.forEach(function (k) {
+            if (prev[k] && prev[k]._pending) next[k] = prev[k];
+            else changed = true;
+          });
+          return changed ? next : prev;
+        });
+      };
+      var todoRowWithPatch = function (row) {
+        var p = row && localPatch[row.id];
+        if (!p) return row;
+        if (p._deleted) return null;
+        return Object.assign({}, row, {
+          status: p.status !== undefined ? p.status : row.status,
+          done: p.done !== undefined ? p.done : row.done,
+          completedAt: p.completedAt !== undefined ? p.completedAt : row.completedAt,
+          priority: p.priority !== undefined ? p.priority : row.priority,
+          due: p.due !== undefined ? p.due : row.due,
+        });
+      };
 
       var todoSeqRef = useRef(0);
       var loadTodos = function (quiet) {
@@ -6326,7 +6436,7 @@ window.__ModuleLoader__.load({
         }
         return api('/todos/list?' + params.join('&'))
           .then(function (payload) {
-            if (!alive.current || seq !== todoSeqRef.current) return;
+            if (!alive.current || seq !== todoSeqRef.current) return false;
             var counts = (payload && payload.viewCounts) || {};
             setTodoState(function (prev) {
               return {
@@ -6343,13 +6453,16 @@ window.__ModuleLoader__.load({
                 error: '',
               };
             });
+            reconcilePatches();
+            return true;
           })
           .catch(function (error) {
-            if (!alive.current || seq !== todoSeqRef.current) return;
+            if (!alive.current || seq !== todoSeqRef.current) return false;
             var message = String(error && error.message ? error.message : error);
             setTodoState(function (prev) {
               return Object.assign({}, prev, { status: prev.rows.length ? 'ready' : 'error', error: message });
             });
+            return false;
           });
       };
       useEffect(
@@ -6452,17 +6565,22 @@ window.__ModuleLoader__.load({
         [selTodo, todoState.rows, detailTodo],
       );
 
-      // 单条接口写回：不再整表 PUT，避免与宿主自动分诊流水线并发时互相覆盖丢数据
-      var afterWrite = function (result) {
+      // 单条接口写回：不再整表 PUT，避免与宿主自动分诊流水线并发时互相覆盖丢数据。
+      // opts.scope 说明这次写动了什么，只刷真正受影响的共享快照：
+      //   'status'  状态/字段变更 → 当前页 + /state（moduleStats 角标）
+      //   'remove'  删除会清消息上的 todoId、影响事项归属 → 再加 /items
+      //   'create'  新建待办（无来源消息）→ 当前页 + 角标
+      // 返回刷新当前页的 Promise（成功后调用方清乐观 patch），失败返回 null。
+      var afterWrite = function (result, opts) {
         if (result && result.ok === false) {
           props.notify && props.notify(result.error || '操作失败');
-          return false;
+          return null;
         }
-        // 写待办会改变事项上的 todoId / 闭环归属：同步刷一遍共享快照 + 当前页列表
-        if (props.reloadShared) props.reloadShared();
+        var scope = (opts && opts.scope) || 'status';
+        if (scope === 'remove' && props.reloadShared) props.reloadShared('items');
         if (props.reload) props.reload();
-        if (todoRefreshRef.current) todoRefreshRef.current();
-        return true;
+        if (todoRefreshRef.current) return Promise.resolve(todoRefreshRef.current());
+        return Promise.resolve(true);
       };
       var writeError = function (error) {
         props.notify && props.notify(String(error && error.message ? error.message : error));
@@ -6503,8 +6621,9 @@ window.__ModuleLoader__.load({
             }
             props.notify &&
               props.notify(kind === 'start' ? '已生成待开请求，工作台会自动开新会话并预填提示词' : '已忽略这一轮');
+            // 只动闭环：刷共享 /loop/state（闭环胶囊）+ 角标；待办状态没变，本页列表不必重查
             loopData.reloadLoop();
-            if (props.reloadShared) props.reloadShared();
+            if (props.reloadShared) props.reloadShared('loop');
             if (props.reload) props.reload();
           })
           .catch(function (error) {
@@ -6514,34 +6633,104 @@ window.__ModuleLoader__.load({
       };
 
       var setStatus = function (item, status) {
+        if (!item || !item.id) return;
+        var gen = patchTodo(item.id, {
+          status: status,
+          done: status === 'done',
+          completedAt: status === 'done' ? new Date().toISOString() : '',
+        });
         // 完成时同步把源消息标成已处理（可关），由服务端 syncMessage 统一处理
         api('/todos/update', { id: item.id, status: status, syncMessage: status === 'done' && syncDone })
-          .then(afterWrite)
-          .catch(writeError);
+          .then(function (result) {
+            var refresh = afterWrite(result, { scope: 'status' });
+            if (!refresh) {
+              // 服务端拒绝：回滚乐观态
+              clearTodoPatch(item.id, gen);
+              return false;
+            }
+            settlePatch(item.id, gen);
+            return refresh.then(function (ok) {
+              // 没刷成（网络/接口错）就保留乐观态，等下一次刷新自愈，别闪回旧状态
+              if (ok) clearTodoPatch(item.id, gen);
+              return true;
+            });
+          })
+          .catch(function (error) {
+            clearTodoPatch(item.id, gen);
+            writeError(error);
+          });
       };
 
       var remove = function (item) {
+        if (!item || !item.id) return;
+        var gen = patchTodo(item.id, { _deleted: true });
+        setSelTodo(function (prev) {
+          return prev === item.id ? '' : prev;
+        });
         api('/todos/delete', { id: item.id })
           .then(function (result) {
-            if (afterWrite(result) && item.source && item.source.messageId) {
+            var refresh = afterWrite(result, { scope: 'remove' });
+            if (!refresh) {
+              clearTodoPatch(item.id, gen);
+              return false;
+            }
+            settlePatch(item.id, gen);
+            if (item.source && item.source.messageId) {
               // 删掉自动建的待办 = 一次纠正信号：告诉分析器这类消息别再建待办
               api('/feishu/triage/correct', { messageId: item.source.messageId, dropTodo: true, todoTitle: item.text || '' }).catch(function () {});
             }
+            return refresh.then(function (ok) {
+              if (ok) clearTodoPatch(item.id, gen);
+              return true;
+            });
           })
-          .catch(writeError);
+          .catch(function (error) {
+            clearTodoPatch(item.id, gen);
+            writeError(error);
+          });
+      };
+
+      // 详情面板字段（优先级/截止）同样乐观：先改本地再写，失败回滚
+      var updateField = function (item, patch) {
+        if (!item || !item.id) return;
+        var gen = patchTodo(item.id, patch);
+        api('/todos/update', Object.assign({ id: item.id }, patch))
+          .then(function (result) {
+            var refresh = afterWrite(result, { scope: 'status' });
+            if (!refresh) {
+              clearTodoPatch(item.id, gen);
+              return false;
+            }
+            settlePatch(item.id, gen);
+            return refresh.then(function (ok) {
+              if (ok) clearTodoPatch(item.id, gen);
+              return true;
+            });
+          })
+          .catch(function (error) {
+            clearTodoPatch(item.id, gen);
+            writeError(error);
+          });
       };
 
       var add = function () {
         var text = draft.trim();
         if (!text) return;
         setDraft('');
-        api('/todos/create', { text: text }).then(afterWrite).catch(writeError);
+        api('/todos/create', { text: text })
+          .then(function (result) {
+            afterWrite(result, { scope: 'create' });
+          })
+          .catch(writeError);
       };
 
       var today = new Date().toISOString().slice(0, 10);
       var weekEnd = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
       var moduleFilter = props.moduleFilter || '';
-      var pagedFiltered = todoState.rows || [];
+      // 服务端行 + 乐观 patch 叠加；删除的（_deleted）直接不进列表
+      var pagedFiltered = (todoState.rows || [])
+        .map(todoRowWithPatch)
+        .filter(Boolean);
       var todoPageSafe = todoState.page || 0;
       var filteredTotal = todoState.total || 0;
       // 视图标签计数：服务端 viewCounts（和 rowsForView 同口径）
@@ -6577,8 +6766,9 @@ window.__ModuleLoader__.load({
             if (json && json.ok) props.notify && props.notify(json.merged ? '已合并 ' + json.merged + ' 组同事项待办，优先级已提升' : '没发现同事项待办');
             else props.notify && props.notify('合并失败：' + String((json && json.error) || '未知错误'));
             // 合并会重写待办、可能带走事项归属：共享 items/loop 也刷一遍，别等下一次轮询
-            if (props.reloadShared) props.reloadShared();
+            if (props.reloadShared) props.reloadShared(['items', 'loop']);
             if (props.reload) props.reload();
+            if (todoRefreshRef.current) todoRefreshRef.current();
           })
           .catch(function (error) {
             dedupeBusy.current = false;
@@ -6753,8 +6943,8 @@ window.__ModuleLoader__.load({
         todos.forEach(function (r) {
           if (r.id === selTodo) item = r;
         });
-        // 当前页没有这条（从消息/事项跳过来、或翻页后）：用按 id 补读的结果
-        if (!item && detailTodo && detailTodo.id === selTodo) item = detailTodo;
+        // 当前页没有这条（从消息/事项跳过来、或翻页后）：用按 id 补读的结果（同样叠乐观 patch）
+        if (!item && detailTodo && detailTodo.id === selTodo) item = todoRowWithPatch(detailTodo);
         if (!item) return null;
         var ctx = [];
         if (item.source && item.source.messageId && todoChatCtx.chatId === String(item.source.chatId || '')) {
@@ -6815,14 +7005,14 @@ window.__ModuleLoader__.load({
               h('span', { style: { fontSize: 11, color: DC.dimmer } }, '优先级'),
               h('select', {
                 value: item.priority || 'P2',
-                onChange: function (e) { api('/todos/update', { id: item.id, priority: e.target.value }).then(afterWrite).catch(writeError); },
+                onChange: function (e) { updateField(item, { priority: e.target.value }); },
                 style: { fontSize: 11, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 6, padding: '2px 6px', cursor: 'pointer' },
               }, h('option', { value: 'P0' }, 'P0'), h('option', { value: 'P1' }, 'P1'), h('option', { value: 'P2' }, 'P2')),
               h('span', { style: { fontSize: 11, color: DC.dimmer, marginLeft: 4 } }, '截止'),
               h('input', {
                 type: 'date',
                 value: item.due || '',
-                onChange: function (e) { api('/todos/update', { id: item.id, due: e.target.value }).then(afterWrite).catch(writeError); },
+                onChange: function (e) { updateField(item, { due: e.target.value }); },
                 style: { fontSize: 11, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 6, padding: '2px 6px', colorScheme: 'light dark', fontFamily: 'inherit' },
               }),
             ),
@@ -7352,6 +7542,13 @@ window.__ModuleLoader__.load({
       var liveNodes = (snapshot && snapshot.eventNodes) || [];
       // 外壳只对「当前打开的会话」给实时快照；历史会话回落到宿主归档馈源 /session/events。
       var [archive, setArchive] = useState(null);
+      // 换会话先清空：否则新会话的首屏会短暂显示上一个会话的记录/AI 归纳结果
+      useEffect(
+        function () {
+          setArchive(null);
+        },
+        [props.sessionId],
+      );
       useEffect(
         function () {
           if (liveNodes.length || !props.sessionId) return undefined;
@@ -7398,6 +7595,15 @@ window.__ModuleLoader__.load({
       var [analysis, setAnalysis] = useState(null);
       var [analyzing, setAnalyzing] = useState(false);
       var [analysisErr, setAnalysisErr] = useState('');
+      // 换会话时旧的 AI 归纳不能跟着显示（它是上一个会话的结论）
+      useEffect(
+        function () {
+          setAnalysis(null);
+          setAnalysisErr('');
+          setAnalyzing(false);
+        },
+        [props.sessionId],
+      );
       var runAnalysis = function () {
         if (analyzing) return;
         setAnalyzing(true);
@@ -7645,10 +7851,15 @@ window.__ModuleLoader__.load({
 
       var copy = function (text) {
         try {
-          navigator.clipboard.writeText(text);
+          var done = navigator.clipboard && navigator.clipboard.writeText(text);
+          if (done && typeof done.catch === 'function') {
+            done.catch(function (err) {
+              props.notify('复制失败：' + String((err && err.message) || err));
+            });
+          }
           props.notify('复制好了');
         } catch (err) {
-          props.notify('复制失败：' + err.message);
+          props.notify('复制失败：' + String((err && err.message) || err));
         }
       };
 
@@ -8070,11 +8281,19 @@ window.__ModuleLoader__.load({
         },
         [state.page, state.status],
       );
-      // 父级共享 /items 快照刷新（事项挂了待办 / 转待办后）也让本页重查一次
+      // 父级共享 /items 快照刷新（事项挂了待办 / 转待办后）也让本页重查一次。
+      // 挂载时快照可能已经是 ready（长度有值），那一次不算「变化」，否则首屏会重复打两条 /items。
       var sharedItemsStamp = props.items ? props.items.length : -1;
+      var sharedStampRef = useRef(null);
       useEffect(
         function () {
           if (sharedItemsStamp < 0) return;
+          if (sharedStampRef.current === null) {
+            sharedStampRef.current = sharedItemsStamp;
+            return;
+          }
+          if (sharedStampRef.current === sharedItemsStamp) return;
+          sharedStampRef.current = sharedItemsStamp;
           if (listRefreshRef.current) listRefreshRef.current();
         },
         [sharedItemsStamp],
@@ -9542,12 +9761,19 @@ window.__ModuleLoader__.load({
             });
           });
       }, []);
-      // 操作后（合并重复待办 / 闭环发起 / 发送 / 忽略 / 写待办等）统一刷共享快照，各视图同帧对齐
-      var reloadShared = useCallback(function () {
-        loadShellItems();
-        loadShellLoop();
-        loadShellAuto();
-      }, [loadShellItems, loadShellLoop, loadShellAuto]);
+      // 操作后（合并重复待办 / 闭环发起 / 发送 / 忽略 / 写待办等）统一刷共享快照，各视图同帧对齐。
+      // scope 只刷真正被这次操作影响的那几路：'items' | 'loop' | 'auto'，可传数组；不传 = 全刷。
+      // 状态切换只影响 /state 角标，调用方就别再拉 items/loop/auto 三份了。
+      var reloadShared = useCallback(
+        function (scope) {
+          var only = scope === undefined || scope === null ? null : Array.isArray(scope) ? scope : [scope];
+          var all = !only;
+          if (all || only.indexOf('items') >= 0) loadShellItems();
+          if (all || only.indexOf('loop') >= 0) loadShellLoop();
+          if (all || only.indexOf('auto') >= 0) loadShellAuto();
+        },
+        [loadShellItems, loadShellLoop, loadShellAuto],
+      );
       useEffect(function () {
         sharedAlive.current = true;
         loadShellAuto();
@@ -9669,13 +9895,15 @@ window.__ModuleLoader__.load({
         setPendingNote(name);
       };
 
+      // 待办的增删改统一走 TodosView（自带乐观更新和精简刷新）；这里保留旧入口给外部调用，
+      // 只是把「失败不提示」的 addTodo 补上提示，别再静默失败。
       var addTodo = function (text) {
         api('/todos/create', { text: text })
           .then(function (result) {
             if (result && result.ok === false) notify(result.error || '添加失败');
             else data.reload();
           })
-          .catch(function (error) { notify(error.message); });
+          .catch(function (error) { notify(String((error && error.message) || error)); });
       };
 
       var toggleTodo = function (item) {
@@ -10240,6 +10468,9 @@ window.__ModuleLoader__.load({
             query: search,
             onQuery: setSearch,
             go: goById,
+            // 按结果真实归属跳转：消息按 module 解析，待办按 todo.module 解析
+            goMessage: function (id) { goFeishu({ messageId: id }); },
+            goTodoById: function (id) { goTodo(id); },
             openSession: openSession,
             openNote: openNote,
           });
@@ -10647,6 +10878,12 @@ window.__ModuleLoader__.load({
       ModuleAdmin: ModuleAdmin,
       // vm 桩测试直接渲染这几个组件，别再为了测试造入口
       ModuleSettings: ModuleSettings,
+      DashboardView: DashboardView,
+      NotesView: NotesView,
+      SessionsView: SessionsView,
+      SearchView: SearchView,
+      VaultView: VaultView,
+      FeishuDrafts: FeishuDrafts,
       WorkbenchHome: WorkbenchHome,
     };
     return module.exports;
