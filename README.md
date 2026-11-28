@@ -68,6 +68,17 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 
 `sendText` / `sendCard` / `updateMessage` 在未连接时**直接抛错**，由调用方自己兜（例如记状态、跳过本次发送）。
 
+### 被 ai-workbench 复用（集成说明）
+
+ai-workbench 不再自带通知 bot，改为消费本服务：
+
+- 它**不**把 `feishuChannel` 写进 `exports.inject`（否则没装本插件时整个工作台不加载）；而是在 apply 时用 `ctx.get('feishuChannel')` 取，取不到就监听 `internal/service` 事件 + 定时重试。服务晚到/被替换时它会退掉旧订阅再重订。
+- 工作台用它 `onMessage` 把推送消息即时入库（REST 轮询仍保留作补漏），用 `onCardAction` 推进交互卡片闭环，用 `sendCard` 发待办/完成卡片。
+- 未装/未连接时工作台全部降级：采集照常，发卡失败只记 `action.error`。
+- 它还会通过 `setPresetResolver` 注入业务模块路由：`moduleOfChat(chatId, chatId)` → `{preset, cwd}`，让飞书 @bot 对话按工作台模块选预设；插件停用时注入的 resolver 会被置回 null。
+
+对应的工作台接口：`GET /ai-workbench/api/notify/state` 转发本服务的 `state()`；`POST /notify/clear` / `POST /notify/restart` 经服务对象调用 `clearCredentials()` / `restart()`（本插件的 HTTP 只提供 state/credentials/restart）。
+
 ## 飞书 app 需要的配置
 
 权限（scope）：
