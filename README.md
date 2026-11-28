@@ -49,6 +49,8 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 | `restart()` | 用已落盘凭证重启连接 |
 | `setCredentials({ appId, appSecret })` | 校验并落盘凭证 → 重启连接 |
 | `clearCredentials()` | 清除凭证并断开连接 |
+| `setPresetResolver(fn)` | 对话桥的预设/工作目录路由（见下文） |
+| `bridgeStatus()` | 对话桥运行状态 |
 
 消息回调形状：
 
@@ -90,11 +92,84 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 ```
 index.js           宿主入口：ctx.feishuChannel 服务 + /dsh-feishu/api 本机路由
 lib/channel.js     长连接核心：唯一 WSClient、事件拍平、发送、订阅、状态
-lib/credentials.js ~/.dsh/dsh-feishu/config.json 的读写（原子写）
+lib/credentials.js ~/.dsh/dsh-feishu/config.json 的读写（原子写），含 bridge 配置段
+lib/sessions.js    ~/.dsh/dsh-feishu/sessions.json：话题 → DSH 会话映射
+lib/bridge.js      对话桥：话题/会话映射、串行队列、流式节流、/stop /new、权限卡片
 client.js          浏览器端占位（设置页留给后续任务）
 cordis.patch.yml   bundle patch
+dev/bridge-smoke.mjs  对话桥离线冒烟测试（假 channel + 假 ctx，不连飞书）
 ```
 
-## 后续
+## 飞书 @bot 对话
 
-对话桥（chat ↔ DSH session 映射、流式卡片）在 `lib/bridge.js` 中新增，本层只提供通道与服务。
+群聊里 @机器人（或私聊直接发消息）即可在宿主进程内起一个真实 DSH 会话，
+回答**流式**渲染在话题里（同一条消息反复更新，不是一次性卡片）。
+
+- **群聊**：只有 @bot 才响应；首条回复用 `reply_in_thread` 自动开话题，
+  话题根记为 `threadId`（没有则用触发消息的 `messageId`）。
+  同一话题里后续消息**无需再 @**，会接进同一个 DSH 会话。
+- **私聊**：直接响应，会话按 `chatId`。
+- **会话键**：群聊 `chatId + '|' + 话题根`，私聊 `chatId`；
+  映射落在 `~/.dsh/dsh-feishu/sessions.json`，重启后优先 `agents.resume`
+  恢复同一会话（失败再按同一 id 新建）。
+- **流式**：立即回一条「思考中…」占位消息拿 `messageId`；之后
+  `agent/assistant-stream` 的文本增量 + `session/event` 的 `assistant/message`
+  累积，**每 800ms 最多更新一次**；`turn/end` 定稿为完整纯文本。
+  更新失败（消息类型不允许等）自动回退成发新消息。
+- **并发**：同一话题的消息串行排队，前一轮 `turn/end` 后才投下一条，
+  不会让 `followup` 交错；不同话题/会话互不串台（事件严格按 sessionId 过滤）。
+
+### 命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `/stop` | 取消当前轮（`agent.cancel({ kind: 'user' })`），并丢掉该话题排队中的消息；回复「已停止」 |
+| `/new` | 丢弃该话题的会话映射（停掉当前轮、释放旧会话），下一条消息开新会话 |
+
+群聊里发命令也要 @bot（或直接在已有话题里发）。
+
+### 预设 / 工作目录路由
+
+`~/.dsh/dsh-feishu/config.json` 增加可选 `bridge` 段：
+
+```jsonc
+{
+  "appId": "...",
+  "appSecret": "...",
+  "bridge": {
+    "defaultPreset": "standard",
+    "defaultCwd": "",
+    "chats": {
+      "oc_xxx": { "preset": "quectel-platform", "cwd": "E:/work" },
+      "oc_xxx|om_topicRoot": { "preset": "workbench-analyst" }
+    },
+    "streamDeltas": true,    // 逐字流式（false 则只用 durable assistant/message）
+    "showToolStatus": false, // 工具活动时追加「🔧 执行 …」状态行（默认关）
+    "approval": true         // 权限请求发飞书卡片（默认开）
+  }
+}
+```
+
+查找顺序：`setPresetResolver` 注入的函数（ai-workbench 可用来按业务模块路由）
+→ `chats[sessionKey]` → `chats[chatId]` → `defaultPreset`。resolver 返回
+`{ preset, cwd }`（字段可只给其一，逐个覆盖配置值）或 `null`；为 null 时回落到配置。
+
+```js
+ctx.feishuChannel.setPresetResolver(({ chatId, chatType, sessionKey }) =>
+  chatType === 'group' ? { preset: 'quoted-module-preset', cwd: 'E:/repo' } : null,
+);
+```
+
+### 权限请求
+
+检测到 `approval/request`（宿主挂载 `@deepseek-ai/dsh-user-approval` 时）且
+该会话有进行中的轮次，会发一张「允许一次 / 拒绝」卡片回话题；按钮回调经
+`card.action.trigger` 回传 `allowed-once` / `rejected`。卡片发送失败或请求信号
+中止时回退为 `unavailable`，以框架默认策略为准（默认权限策略仍由 host profile
+决定，本插件不修改它）。
+
+### 其他接口
+
+`ctx.feishuChannel.bridgeStatus()` 返回
+`{ enabled, sessions, active, pendingApprovals, defaultPreset, routing, stats }`，
+便于排查当前桥接状态（`stats` 是累计轮次/回退/异常计数）。

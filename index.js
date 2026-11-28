@@ -9,6 +9,7 @@
  * 本机 HTTP 路由 `/dsh-feishu/api` 只回连接状态，不回显 appSecret。
  */
 import { clearCreds, readCreds, writeCreds } from './lib/credentials.js';
+import { createBridge } from './lib/bridge.js';
 import {
   getBotOpenId,
   getClient,
@@ -26,7 +27,7 @@ import {
 export const name = 'dsh-feishu';
 
 /** 本机 HTTP 路由挂在 webServer 的 /dsh-feishu/api 前缀上。 */
-export const inject = ['webServer'];
+export const inject = ['webServer', 'agents', 'agentPresets'];
 
 const BASE = '/dsh-feishu/api';
 const MAX_BODY = 64 * 1024; // 凭证很小，64KB 足够且防止误传大文件
@@ -114,6 +115,9 @@ export function apply(ctx) {
     return { ...snapshot, configured: Boolean(readCreds()) };
   };
 
+  let bridge = null;
+  let presetResolver = null; // bridge 还没建好时先存着，建好后补挂
+
   const service = {
     // 发送：未连接时直接抛错，由调用方自己兜
     sendText,
@@ -141,6 +145,15 @@ export function apply(ctx) {
       stop(); // 断开正在跑的连接，别带着旧凭证继续收消息
       return serviceState();
     },
+    /** 对话桥的预设路由：fn({chatId,chatType,sessionKey}) → {preset,cwd}|null。 */
+    setPresetResolver(fn) {
+      presetResolver = typeof fn === 'function' ? fn : null;
+      bridge?.setPresetResolver(presetResolver);
+    },
+    /** 对话桥运行状态（会话数、进行中的轮次、待决策权限）。 */
+    bridgeStatus() {
+      return bridge ? bridge.status() : { enabled: false, sessions: 0, active: 0, pendingApprovals: 0 };
+    },
   };
 
   // cordis 的服务注册 API 就是 ctx.provide(name, value)（见 cordis 源码
@@ -159,4 +172,24 @@ export function apply(ctx) {
   }, 'dsh-feishu: channel lifecycle');
 
   ctx.effect(() => registerApi(ctx.webServer, service), 'dsh-feishu: local api');
+
+  // 对话桥：订阅 feishuChannel 的消息/卡片事件，按话题建 DSH 会话并流式回写。
+  // 与通道生命周期分开：没凭证也能建（只是收不到消息）。
+  ctx.effect(() => {
+    try {
+      bridge = createBridge({ channel: service, ctx });
+      if (presetResolver) bridge.setPresetResolver(presetResolver);
+    } catch (error) {
+      console.error('[dsh-feishu] 对话桥启动失败：' + String((error && error.message) || error));
+      bridge = null;
+    }
+    return () => {
+      try {
+        bridge?.dispose();
+      } catch {
+        /* ignore */
+      }
+      bridge = null;
+    };
+  }, 'dsh-feishu: chat bridge');
 }
