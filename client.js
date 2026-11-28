@@ -964,6 +964,8 @@ window.__ModuleLoader__.load({
       { key: 'settings', label: '设置', glyph: '⚙' },
     ];
     var SUB_KEYS = ['feishu', 'items', 'todos', 'sessions', 'settings'];
+    // 监听群聊（G2/G3）分类筛选里「未分配」的哨兵值；分类 id 约束是 [a-z0-9_-]，不会撞上
+    var CLASS_FILTER_NONE = '__unassigned__';
 
     var CATEGORY_LIST = [
       { key: 'bug', label: '报错故障' },
@@ -8661,10 +8663,12 @@ window.__ModuleLoader__.load({
           model: module.model || '',
         };
       });
-      var [meta, setMeta] = useState({ chats: [], presets: [], modules: [] });
+      var [meta, setMeta] = useState({ chats: [], presets: [], modules: [], classes: [] });
       // 外壳工作区列表（RUNTIME.workspaces.list 是 {getSnapshot, subscribe} 源）
       var [workspaces, setWorkspaces] = useState([]);
       var [chatQuery, setChatQuery] = useState('');
+      // 手动分类筛选（G3）：'' 全部 / CLASS_FILTER_NONE 未分配 / 具体分类 id
+      var [classFilter, setClassFilter] = useState('');
       // 业务模块分区块：记录被手动收起的区块 id（默认全展开）
       var [collapsedSections, setCollapsedSections] = useState({});
       var [manualChat, setManualChat] = useState('');
@@ -8678,12 +8682,21 @@ window.__ModuleLoader__.load({
       var alive = useRef(true);
 
       var loadMeta = function () {
-        return api('/modules')
-          .then(function (payload) {
-            if (!alive.current || !payload || payload.ok === false) return;
-            // /modules 除了 chats/presets 还回全量 modules（含 match/chats/order），
-            // 绑群区按业务模块分区块要用它算群归属
-            setMeta({ chats: payload.chats || [], presets: payload.presets || [], modules: payload.modules || [] });
+        // /modules 除了 chats/presets 还回全量 modules（含 match/chats/order），
+        // 绑群区按手动分类分区块要用它算群归属；分类名册另取 /group-classes（拿不到就按 classId 兜底）
+        return Promise.all([
+          api('/modules'),
+          api('/group-classes').catch(function () {
+            return null;
+          }),
+        ])
+          .then(function (results) {
+            if (!alive.current) return;
+            var payload = results && results[0];
+            if (!payload || payload.ok === false) return;
+            var classPayload = results && results[1];
+            var classes = classPayload && Array.isArray(classPayload.classes) ? classPayload.classes : [];
+            setMeta({ chats: payload.chats || [], presets: payload.presets || [], modules: payload.modules || [], classes: classes });
           })
           .catch(function () {});
       };
@@ -8884,42 +8897,87 @@ window.__ModuleLoader__.load({
       var groupChats = meta.chats.filter(function (row) {
         return row && row.type === 'group';
       });
+      // —— 手动分类（G3）——
+      // 分类名册来自 /group-classes；接口临时拿不到时退一步，用群行上的 classId 汇总（只有 id 没有名字），
+      // 保证绑群区至少还能按已有归属分区块。
+      var classList = meta.classes && meta.classes.length ? meta.classes.slice() : null;
+      if (!classList) {
+        var seenClass = {};
+        classList = [];
+        meta.chats.forEach(function (row) {
+          var cid = row && row.classId ? String(row.classId) : '';
+          if (!cid || seenClass[cid]) return;
+          seenClass[cid] = true;
+          classList.push(cid === 'general' ? { id: 'general', name: '通用', moduleId: '', order: 99 } : { id: cid, name: cid, moduleId: '', order: 50 });
+        });
+        if (!seenClass.general) classList.push({ id: 'general', name: '通用', moduleId: '', order: 99 });
+      }
+      classList = classList
+        .filter(function (cls) { return cls && cls.id; })
+        .slice()
+        .sort(function (a, b) {
+          var ao = a.id === 'general' ? 9999 : Number.isFinite(a.order) ? a.order : 999;
+          var bo = b.id === 'general' ? 9999 : Number.isFinite(b.order) ? b.order : 999;
+          return ao - bo;
+        });
+      var classIndex = {};
+      classList.forEach(function (cls) {
+        classIndex[cls.id] = cls;
+      });
+      // 群的手动分类：classId 指向不存在的分类时按未分配（通用）处理
+      var classIdOf = function (row) {
+        var cid = row && row.classId ? String(row.classId) : '';
+        return cid && classIndex[cid] ? cid : '';
+      };
+      var classNameOf = function (cid) {
+        return cid && classIndex[cid] ? classIndex[cid].name : '通用';
+      };
+      var countOfClass = function (cid) {
+        return groupChats.filter(function (row) {
+          return classIdOf(row) === cid;
+        }).length;
+      };
+      var unassignedCount = groupChats.filter(function (row) {
+        var cid = classIdOf(row);
+        return !cid || cid === 'general';
+      }).length;
+      // 分类命中（不含关键词过滤）：筛「全部 / 未分配 / 某分类」+「选当前分类全部」共用同一口径
+      var matchClassFilter = function (row) {
+        if (!classFilter) return true;
+        var cid = classIdOf(row);
+        if (classFilter === CLASS_FILTER_NONE) return !cid || cid === 'general';
+        return cid === classFilter;
+      };
       // 搜索跨所有区块：群名 / chat_id 命中即可（标签有值也一起搜，飞书上通常是空的）
       var chatOptions = groupChats.filter(function (row) {
+        if (!matchClassFilter(row)) return false;
         if (!keyword) return true;
         if (String(row.name || '').toLowerCase().indexOf(keyword) >= 0) return true;
         if (String(row.chatId).toLowerCase().indexOf(keyword) >= 0) return true;
         return labelsOf(row).some(function (label) { return label.toLowerCase().indexOf(keyword) >= 0; });
       });
-
-      // —— 业务模块分区块 ——
-      // 飞书客户端侧边栏的个人会话分组读不到（开放 API 的 labels 全空、也没有文件夹接口），
-      // 这里用业务模块的关键词 / 已有绑定近似还原：群名命中某模块 match、或已被某模块绑定 → 归该模块；
-      // 都不匹配 → 落到最后的「通用」区块，可手动勾到任意模块。
-      var moduleList = (meta.modules || [])
-        .filter(function (mod) { return mod && mod.id; })
-        .slice()
-        .sort(function (a, b) {
-          var ao = Number.isFinite(a.order) ? a.order : 999;
-          var bo = Number.isFinite(b.order) ? b.order : 999;
-          return ao - bo;
-        });
-      // 群归属：当前编辑模块的绑定优先（刚勾上的群留在当前区块，不因群名命中别的关键词跑走），
-      // 其次按 order 找第一个「已绑定该群」或「关键词命中」的模块；general 只做兜底不参与归属
-      var sectionOf = function (row) {
-        if (form.id && form.chats.indexOf(row.chatId) >= 0) return form.id;
-        var name = String(row.name || '').toLowerCase();
-        for (var i = 0; i < moduleList.length; i += 1) {
-          var mod = moduleList[i];
-          if (mod.id === 'general') continue;
-          if (Array.isArray(mod.chats) && mod.chats.indexOf(row.chatId) >= 0) return mod.id;
-          var hit = (Array.isArray(mod.match) ? mod.match : []).some(function (kw) {
-            var k = String(kw || '').toLowerCase();
-            return !!k && name.indexOf(k) >= 0;
+      // 「选当前分类全部」：把当前筛选分类（或未分配）的群全部塞进 form.chats，忽略搜索词
+      var filterClassChats = classFilter
+        ? groupChats.filter(matchClassFilter)
+        : [];
+      var filterClassLabel = classFilter === CLASS_FILTER_NONE ? '未分配' : classNameOf(classFilter);
+      var addFilterClassChats = function () {
+        if (!filterClassChats.length) return;
+        setForm(function (prev) {
+          var list = prev.chats.slice();
+          filterClassChats.forEach(function (row) {
+            var cid = String(row.chatId);
+            if (list.indexOf(cid) < 0) list.push(cid);
           });
-          if (hit) return mod.id;
-        }
-        return 'general';
+          return Object.assign({}, prev, { chats: list });
+        });
+      };
+
+      // —— 按手动分类分区块（G3）——
+      // 取代原来的「关键词近似」：群归属取 assign[chatId]→classId（宿主 /modules 已补在群行上），
+      // 未分配 / 指向已删分类的群落到最后的「通用」区块。跨分类可以继续手动挑群。
+      var sectionOf = function (row) {
+        return classIdOf(row) || 'general';
       };
       var sectionList = [];
       var sectionIndex = {};
@@ -8930,17 +8988,15 @@ window.__ModuleLoader__.load({
         sectionList.push(sec);
         return sec;
       };
-      moduleList.forEach(function (mod) {
-        if (mod.id === 'general') return; // 通用永远是兜底区块，固定排最后
-        addSection(mod.id, mod.name || mod.id);
+      classList.forEach(function (cls) {
+        if (cls.id === 'general') return; // 通用永远是兜底区块，固定排最后
+        addSection(cls.id, cls.name || cls.id);
       });
-      // 当前编辑模块可能还没进注册表（新建 / 刚改名），也给它留区块；但 general 始终排最后
-      if (form.id && form.id !== 'general') addSection(form.id, form.name || form.id);
       addSection('general', '通用');
       chatOptions.forEach(function (row) {
         addSection(sectionOf(row), '').rows.push(row);
       });
-      // 空区块不显示；当前编辑模块打高亮
+      // 空区块不显示；当前编辑模块同名区块打高亮
       var visibleSections = sectionList.filter(function (sec) {
         sec.current = !!form.id && sec.id === form.id;
         sec.bound = sec.rows.filter(function (row) {
@@ -8994,6 +9050,14 @@ window.__ModuleLoader__.load({
           rowLabels.map(function (label) {
             return h(Pill, { key: 'lb:' + cid + ':' + label, text: label, color: DC.dimmer, size: 9.2 });
           }),
+          // 所属手动分类：一眼看出这个群归哪一类（未分配 = 通用）
+          missing
+            ? null
+            : h(Pill, {
+                text: classNameOf(classIdOf(row)),
+                color: classIdOf(row) && classIdOf(row) !== 'general' ? DC.accent : DC.dimmer,
+                size: 9.2,
+              }),
           !missing && row.unread ? h('span', { style: { fontSize: 10, color: DC.error } }, String(row.unread)) : null,
         );
       };
@@ -9008,7 +9072,7 @@ window.__ModuleLoader__.load({
           h('span', { style: { fontSize: 11, fontWeight: 620, color: DC.dim } }, '已绑定 (' + form.chats.length + ')'),
           form.chats.length
             ? null
-            : h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '还没绑定群，下面按业务模块区块选'),
+            : h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '还没绑定群，下面按手动分类区块选'),
         ),
         form.chats.length
           ? h(
@@ -9068,7 +9132,7 @@ window.__ModuleLoader__.load({
           : null,
       );
 
-      // 业务模块分区块：标题 = 模块名 + 群数 + 已绑数，当前编辑模块标「当前」；
+      // 手动分类分区块：标题 = 分类名 + 群数 + 已绑数，与当前模块同 id 的分类标「当前」；
       // 点标题行可折叠（群多时收起来），搜索时自动展开命中的区块
       var sectionTitleStyle = function (sec) {
         return {
@@ -9098,7 +9162,7 @@ window.__ModuleLoader__.load({
                 ? h(
                     'div',
                     { style: { fontSize: 10.3, color: DC.dimmer, padding: '0 4px 2px', lineHeight: 1.6 } },
-                    '未匹配任何业务关键词的群，可手动勾选绑到任意模块',
+                    '还没手动分类的群（归通用），可手动勾选绑到当前模块；要分类去「监听群聊」',
                   )
                 : null,
               h(
@@ -9197,8 +9261,37 @@ window.__ModuleLoader__.load({
               : null,
             h(
               'div',
-              { style: { display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 } },
-              h(TextInput, { value: chatQuery, placeholder: '搜群名 / chat_id（跨区块过滤）', onChange: setChatQuery, style: { flex: 1, minWidth: 0 } }),
+              { style: { display: 'flex', gap: 6, alignItems: 'center', minWidth: 0, flexWrap: 'wrap' } },
+              h(TextInput, { value: chatQuery, placeholder: '搜群名 / chat_id（跨区块过滤）', onChange: setChatQuery, style: { flex: '1 1 160px', minWidth: 0 } }),
+              // 手动分类筛选（G3）：全部 / 未分配 / 各分类；变更后下面只列命中的群，跨分类仍可手动挑
+              h(
+                'select',
+                {
+                  value: classFilter,
+                  onChange: function (event) {
+                    setClassFilter(event.target.value);
+                  },
+                  title: '按手动分类筛选群',
+                  style: selectStyle,
+                },
+                h('option', { value: '' }, '全部分类'),
+                h('option', { value: CLASS_FILTER_NONE }, '未分配（' + unassignedCount + '）'),
+                classList
+                  .filter(function (cls) { return cls.id !== 'general'; })
+                  .map(function (cls) {
+                    return h('option', { key: 'cf:' + cls.id, value: cls.id }, (cls.name || cls.id) + '（' + countOfClass(cls.id) + '）');
+                  }),
+              ),
+              classFilter
+                ? h(
+                    GhostButton,
+                    {
+                      onClick: addFilterClassChats,
+                      title: '把「' + filterClassLabel + '」分类下的 ' + filterClassChats.length + ' 个群全部加入绑定',
+                    },
+                    '选「' + filterClassLabel + '」全部 (' + filterClassChats.length + ')',
+                  )
+                : null,
               h(GhostButton, { onClick: refreshChats, disabled: refreshing, title: '让宿主立刻采一轮飞书，新拉进机器人的群就会出现' }, refreshing ? '刷新中…' : '刷新'),
             ),
             boundChips,
@@ -9221,11 +9314,19 @@ window.__ModuleLoader__.load({
                   )
                 : null,
               sectionBar,
+              // 空列表提示按真实原因分：没有群 / 搜索或分类筛掉了全部
               !chatOptions.length && !extraChats.length
-                ? h('div', { style: { fontSize: 11.5, color: DC.dimmer, padding: 6 } }, '还没有已知群聊，点「刷新」采一轮飞书消息后再来')
-                : null,
-              !chatOptions.length && groupChats.length
-                ? h('div', { style: { fontSize: 11.5, color: DC.dimmer, padding: 6 } }, '没有群匹配当前的搜索')
+                ? h(
+                    'div',
+                    { style: { fontSize: 11.5, color: DC.dimmer, padding: 6 } },
+                    !groupChats.length
+                      ? '还没有已知群聊，点「刷新」采一轮飞书消息后再来'
+                      : !classFilter
+                        ? '没有群匹配当前的搜索'
+                        : keyword
+                          ? '「' + filterClassLabel + '」分类下没有群匹配当前的搜索'
+                          : '「' + filterClassLabel + '」分类下没有群，换个分类或去「监听群聊」里分配',
+                  )
                 : null,
             ),
             h(
@@ -9309,6 +9410,515 @@ window.__ModuleLoader__.load({
               fieldRow('model', h(TextInput, { value: form.model, placeholder: '空=全局', onChange: function (v) { setField('model', v); } })),
             )
           : null,
+      );
+    }
+
+    /**
+     * 监听群聊分组（G2）：手动分类管理 + 群分配。
+     * 取数 GET /group-classes（classes + assign + chats），每个写操作成功后整份重取，
+     * 保证分类计数、未分配群、映射模块名都是同一个快照。
+     */
+    function GroupClassesPanel(props) {
+      var [state, setState] = useState({ status: 'loading', classes: [], assign: {}, chats: [], modules: [], error: '' });
+      // filter：'' 全部 / CLASS_FILTER_NONE 未分配 / 具体分类 id
+      var [filter, setFilter] = useState('');
+      var [query, setQuery] = useState('');
+      var [newName, setNewName] = useState('');
+      var [newModule, setNewModule] = useState('');
+      var [renaming, setRenaming] = useState('');
+      var [renameValue, setRenameValue] = useState('');
+      var [selected, setSelected] = useState({});
+      var [batchTarget, setBatchTarget] = useState('');
+      var [armDelete, setArmDelete] = useState('');
+      var [busy, setBusy] = useState(false);
+      var [status, setStatus] = useState(null);
+      var alive = useRef(true);
+
+      var load = useCallback(function () {
+        return Promise.all([
+          api('/group-classes'),
+          // 模块名只用来给人看（映射模块下拉 / 分类行回显），拿不到不阻塞分类本身
+          api('/modules').catch(function () {
+            return null;
+          }),
+        ])
+          .then(function (results) {
+            if (!alive.current) return;
+            var payload = results && results[0];
+            if (!payload || payload.ok === false) {
+              setState(function (prev) {
+                return Object.assign({}, prev, { status: 'error', error: String((payload && payload.error) || '接口没有返回分类数据') });
+              });
+              return;
+            }
+            var modulesPayload = results[1];
+            setState({
+              status: 'ready',
+              classes: Array.isArray(payload.classes) ? payload.classes : [],
+              assign: payload.assign && typeof payload.assign === 'object' ? payload.assign : {},
+              chats: Array.isArray(payload.chats) ? payload.chats : [],
+              modules: modulesPayload && Array.isArray(modulesPayload.modules) ? modulesPayload.modules : [],
+              error: '',
+            });
+          })
+          .catch(function (error) {
+            if (!alive.current) return;
+            setState(function (prev) {
+              return Object.assign({}, prev, { status: 'error', error: String(error && error.message ? error.message : error) });
+            });
+          });
+      }, []);
+
+      useEffect(function () {
+        alive.current = true;
+        load();
+        return function () {
+          alive.current = false;
+        };
+      }, [load]);
+
+      // 写操作统一走这里：就地反馈 + 成功后重取；busy 期间拒绝连点
+      var runAction = function (pathname, body, okText) {
+        if (busy) return Promise.resolve(false);
+        setBusy(true);
+        setStatus({ kind: 'saving', text: '正在保存…' });
+        return api(pathname, body)
+          .then(function (result) {
+            if (!result || result.ok === false) {
+              setStatus({ kind: 'err', text: String((result && result.error) || '操作失败') });
+              return false;
+            }
+            setStatus({ kind: 'ok', text: okText });
+            return load().then(function () {
+              return true;
+            });
+          })
+          .catch(function (error) {
+            setStatus({ kind: 'err', text: String(error && error.message ? error.message : error) });
+            return false;
+          })
+          .then(function (value) {
+            if (alive.current) setBusy(false);
+            return value;
+          });
+      };
+
+      var classes = state.classes
+        .filter(function (cls) {
+          return cls && cls.id;
+        })
+        .slice()
+        .sort(function (a, b) {
+          var ao = a.id === 'general' ? 9999 : Number.isFinite(a.order) ? a.order : 999;
+          var bo = b.id === 'general' ? 9999 : Number.isFinite(b.order) ? b.order : 999;
+          return ao - bo;
+        });
+      var classIndex = {};
+      classes.forEach(function (cls) {
+        classIndex[cls.id] = cls;
+      });
+      var moduleNameById = {};
+      state.modules.forEach(function (mod) {
+        if (mod && mod.id) moduleNameById[mod.id] = String(mod.name || mod.id);
+      });
+      var moduleOptions = state.modules.filter(function (mod) {
+        return mod && mod.id && mod.id !== 'general';
+      });
+      var groups = state.chats.filter(function (row) {
+        return row && row.type === 'group';
+      });
+      // 分类归属：assign 里指向不存在分类的 chatId 视为未分配（宿主 normalize 也会清掉）；
+      // 老宿主没在 chats 行上补 classId 时回落 assign 映射
+      var classIdOfChat = function (row) {
+        var cid = String((row && (row.classId || state.assign[String(row.chatId)])) || '');
+        return cid && classIndex[cid] ? cid : '';
+      };
+      var classNameOf = function (cid) {
+        return cid && classIndex[cid] ? classIndex[cid].name : '通用';
+      };
+      var countOfClass = function (cid) {
+        return groups.filter(function (row) {
+          return classIdOfChat(row) === cid;
+        }).length;
+      };
+      var unassignedCount = groups.filter(function (row) {
+        var cid = classIdOfChat(row);
+        return !cid || cid === 'general';
+      }).length;
+
+      var keyword = query.trim().toLowerCase();
+      var visibleGroups = groups.filter(function (row) {
+        var cid = classIdOfChat(row);
+        if (filter === CLASS_FILTER_NONE) {
+          if (cid && cid !== 'general') return false;
+        } else if (filter && cid !== filter) {
+          return false;
+        }
+        if (!keyword) return true;
+        return (
+          String(row.name || '').toLowerCase().indexOf(keyword) >= 0 ||
+          String(row.chatId || '').toLowerCase().indexOf(keyword) >= 0
+        );
+      });
+      var selectedIds = Object.keys(selected).filter(function (id) {
+        return !!selected[id];
+      });
+
+      var selectStyle = {
+        fontSize: 11.5,
+        background: DC.card2,
+        color: DC.dim,
+        border: '1px solid ' + DC.border,
+        borderRadius: 8,
+        padding: '4px 7px',
+        fontFamily: 'inherit',
+        maxWidth: 190,
+        cursor: 'pointer',
+      };
+      var smallGhost = function (label, onClick, opts) {
+        return h(
+          GhostButton,
+          Object.assign(
+            {
+              onClick: onClick,
+              disabled: busy || !!(opts && opts.disabled),
+              active: !!(opts && opts.active),
+              title: (opts && opts.title) || '',
+            },
+            opts && opts.tone ? { tone: opts.tone } : {},
+          ),
+          label,
+        );
+      };
+
+      // —— 分类管理 ——
+      var classRow = function (cls) {
+        var isGeneral = cls.id === 'general';
+        var isRenaming = renaming === cls.id;
+        var mapped = cls.moduleId ? moduleNameById[cls.moduleId] || cls.moduleId : '';
+        var count = countOfClass(cls.id);
+        return h(
+          'div',
+          {
+            key: 'class:' + cls.id,
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              flexWrap: 'wrap',
+              padding: '5px 7px',
+              borderRadius: 8,
+              border: '1px solid ' + (isGeneral ? DC.soft : colorMix(DC.accent, 16)),
+              background: isGeneral ? 'transparent' : DC.accentSoft,
+              minWidth: 0,
+            },
+          },
+          isRenaming
+            ? h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: 5, flex: '1 1 220px', minWidth: 0 } },
+                h(TextInput, { value: renameValue, placeholder: '新的分类名', onChange: setRenameValue, style: { flex: 1, minWidth: 0 }, onKeyDown: function (event) {
+                  if (event.key === 'Enter') doRename(cls);
+                  if (event.key === 'Escape') setRenaming('');
+                } }),
+                smallGhost('保存', function () { doRename(cls); }, { active: true, disabled: !renameValue.trim() }),
+                smallGhost('取消', function () { setRenaming(''); }),
+              )
+            : h(
+                'span',
+                { style: { fontSize: 12.2, fontWeight: 640, color: isGeneral ? DC.dim : DC.text, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                cls.name || cls.id,
+              ),
+          h(Pill, { text: mapped ? '→ ' + mapped : '→ 通用', color: mapped ? DC.accent : DC.dimmer, size: 9.4 }),
+          h(Pill, { text: String(count) + ' 群', color: DC.dimmer, size: 9.4 }),
+          h('span', { style: { flex: 1 } }),
+          !isRenaming
+            ? h(
+                'select',
+                {
+                  value: cls.moduleId || '',
+                  // 「通用」本身是兜底分类，不参与业务路由，别让人误映射
+                  disabled: busy || isGeneral,
+                  title: isGeneral ? '「通用」是兜底分类，不参与业务路由' : '这个分类的群路由到哪个业务模块（空 = 通用，不进业务路由）',
+                  onChange: function (event) {
+                    runAction('/group-classes/set-module', { id: cls.id, moduleId: event.target.value }, '已更新「' + (cls.name || cls.id) + '」的映射模块');
+                  },
+                  style: selectStyle,
+                },
+                h('option', { value: '' }, '映射：通用'),
+                moduleOptions.map(function (mod) {
+                  return h('option', { key: 'mod:' + cls.id + ':' + mod.id, value: mod.id }, '映射：' + (mod.name || mod.id));
+                }),
+              )
+            : null,
+          !isRenaming
+            ? smallGhost('改名', function () {
+                setRenaming(cls.id);
+                setRenameValue(String(cls.name || cls.id));
+              })
+            : null,
+          !isRenaming
+            ? smallGhost(armDelete === cls.id ? '确认删除' : '删除', function () {
+                if (isGeneral) return;
+                if (armDelete !== cls.id) {
+                  setArmDelete(cls.id);
+                  return;
+                }
+                runAction('/group-classes/remove', { id: cls.id }, '已删除分类「' + (cls.name || cls.id) + '」').then(function (ok) {
+                  if (alive.current) setArmDelete('');
+                });
+              }, {
+                tone: isGeneral ? undefined : 'danger',
+                active: armDelete === cls.id,
+                disabled: isGeneral,
+                title: isGeneral ? '「通用」是兜底分类，不可删除' : armDelete === cls.id ? '再点一次确认删除，组会回到未分配' : '删除这个分类（组回到未分配）',
+              })
+            : null,
+        );
+      };
+      var doRename = function (cls) {
+        var name = renameValue.trim();
+        if (!name) return;
+        runAction('/group-classes/rename', { id: cls.id, name: name }, '已改名为「' + name + '」').then(function (ok) {
+          if (ok && alive.current) setRenaming('');
+        });
+      };
+      var addClass = function () {
+        var name = newName.trim();
+        if (!name) return;
+        runAction('/group-classes/add', { name: name, moduleId: newModule }, '已新增分类「' + name + '」').then(function (ok) {
+          if (!ok || !alive.current) return;
+          setNewName('');
+          setNewModule('');
+        });
+      };
+
+      var classListCard = h(
+        Card,
+        {
+          title: '分类管理',
+          icon: h(IconGrid, { size: 13 }),
+          extra: h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+            h(Pill, { text: classes.length + ' 个分类', color: DC.dimmer, size: 9.6 }),
+            smallGhost('重取', load),
+          ),
+        },
+        status ? h(InlineFeedback, { status: status }) : null,
+        h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+          classes.map(classRow),
+          classes.length ? null : h('div', { style: { fontSize: 11.5, color: DC.dimmer, padding: 6 } }, '还没有分类，先在下面新增一个'),
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', paddingTop: 4, borderTop: '1px solid ' + DC.soft } },
+          h(TextInput, {
+            value: newName,
+            placeholder: '新分类名称，如 密码策略',
+            onChange: setNewName,
+            onKeyDown: function (event) {
+              if (event.key === 'Enter') addClass();
+            },
+            style: { flex: '1 1 150px', minWidth: 120 },
+          }),
+          h(
+            'select',
+            { value: newModule, disabled: busy, title: '可选：把这个分类的群路由到某个业务模块', onChange: function (event) { setNewModule(event.target.value); }, style: selectStyle },
+            h('option', { value: '' }, '映射：通用（不映射）'),
+            moduleOptions.map(function (mod) {
+              return h('option', { key: 'newmod:' + mod.id, value: mod.id }, '映射：' + (mod.name || mod.id));
+            }),
+          ),
+          smallGhost('新增分类', addClass, { active: true, disabled: !newName.trim() }),
+        ),
+        h('span', { style: { fontSize: 10.4, color: DC.dimmer, lineHeight: 1.65 } }, '分类可以映射到业务模块：映射后，组里的群会按手动分类优先于关键词参与路由。未分配分类的群归「通用」。'),
+      );
+
+      // —— 群分配 ——
+      var toggleSelected = function (chatId) {
+        setSelected(function (prev) {
+          var next = Object.assign({}, prev);
+          if (next[chatId]) delete next[chatId];
+          else next[chatId] = true;
+          return next;
+        });
+      };
+      var assignChat = function (chatId, classId) {
+        runAction('/group-classes/assign', { chatId: chatId, classId: classId }, classId ? '已归入「' + classNameOf(classId) + '」' : '已取消分配，回到通用');
+      };
+      var assignSelected = function () {
+        if (!selectedIds.length) return;
+        runAction(
+          '/group-classes/batch-assign',
+          { chatIds: selectedIds.slice(), classId: batchTarget },
+          batchTarget ? '已把 ' + selectedIds.length + ' 个群归入「' + classNameOf(batchTarget) + '」' : '已取消 ' + selectedIds.length + ' 个群的分配，回到通用',
+        ).then(function (ok) {
+          if (ok && alive.current) setSelected({});
+        });
+      };
+      var groupRow = function (row) {
+        var chatId = String(row.chatId || '');
+        var cid = classIdOfChat(row);
+        var checked = !!selected[chatId];
+        return h(
+          'div',
+          {
+            key: 'grp:' + chatId,
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '4px 6px',
+              borderRadius: 7,
+              border: '1px solid ' + (checked ? colorMix(DC.accent, 30) : 'transparent'),
+              background: checked ? DC.accentSoft : 'transparent',
+              minWidth: 0,
+            },
+          },
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: function () {
+                toggleSelected(chatId);
+              },
+              title: checked ? '取消选择' : '选择这个群',
+              style: {
+                width: 18,
+                height: 18,
+                flex: '0 0 auto',
+                padding: 0,
+                borderRadius: 5,
+                border: '1px solid ' + (checked ? DC.accent : DC.border),
+                background: checked ? DC.accentSoft : 'transparent',
+                color: checked ? DC.accent : DC.dimmer,
+                cursor: 'pointer',
+                fontFamily: 'inherit',
+                fontSize: 11,
+                lineHeight: 1,
+              },
+            },
+            checked ? '✓' : '',
+          ),
+          h(
+            'span',
+            { title: chatId, style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 11.8, color: DC.dim } },
+            row.name || chatId,
+          ),
+          h(Pill, { text: cid ? classNameOf(cid) : '通用', color: cid && cid !== 'general' ? DC.accent : DC.dimmer, size: 9.2 }),
+          h(
+            'select',
+            {
+              value: cid,
+              disabled: busy,
+              title: '改这个群的分类（清空 = 取消分配，回到通用）',
+              onChange: function (event) {
+                assignChat(chatId, event.target.value);
+              },
+              style: selectStyle,
+            },
+            h('option', { value: '' }, '通用（未分配）'),
+            classes.map(function (cls) {
+              return h('option', { key: 'grpcls:' + chatId + ':' + cls.id, value: cls.id }, cls.name || cls.id);
+            }),
+          ),
+        );
+      };
+      var groupListCard = h(
+        Card,
+        {
+          title: '群分配',
+          icon: h(IconChat, { size: 13 }),
+          extra: h(Pill, { text: visibleGroups.length + ' / ' + groups.length + ' 群', color: DC.dimmer, size: 9.6 }),
+        },
+        h(
+          'div',
+          { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 } },
+          h(TextInput, { value: query, placeholder: '搜群名 / chat_id', onChange: setQuery, style: { flex: '1 1 150px', minWidth: 110 } }),
+          h(
+            'select',
+            {
+              value: filter,
+              onChange: function (event) {
+                setFilter(event.target.value);
+              },
+              title: '按分类筛选群',
+              style: selectStyle,
+            },
+            h('option', { value: '' }, '全部群（' + groups.length + '）'),
+            h('option', { value: CLASS_FILTER_NONE }, '未分配（' + unassignedCount + '）'),
+            classes
+              .filter(function (cls) {
+                return cls.id !== 'general';
+              })
+              .map(function (cls) {
+                return h('option', { key: 'filter:' + cls.id, value: cls.id }, (cls.name || cls.id) + '（' + countOfClass(cls.id) + '）');
+              }),
+          ),
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 11, color: DC.dim } }, '已选 ' + selectedIds.length + ' 个'),
+          h(
+            'select',
+            { value: batchTarget, disabled: busy, title: '批量把这些群归到哪个分类', onChange: function (event) { setBatchTarget(event.target.value); }, style: selectStyle },
+            h('option', { value: '' }, '目标：通用（取消分配）'),
+            classes
+              .filter(function (cls) {
+                return cls.id !== 'general';
+              })
+              .map(function (cls) {
+                return h('option', { key: 'batch:' + cls.id, value: cls.id }, '目标：' + (cls.name || cls.id));
+              }),
+          ),
+          smallGhost('分配到选中分类', assignSelected, { active: true, disabled: !selectedIds.length }),
+          selectedIds.length
+            ? smallGhost('清空选择', function () {
+                setSelected({});
+              })
+            : null,
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 340, overflowY: 'auto', paddingRight: 2 } },
+          visibleGroups.map(groupRow),
+          visibleGroups.length
+            ? null
+            : h('div', { style: { fontSize: 11.5, color: DC.dimmer, padding: 6 } }, groups.length ? '没有群匹配当前的筛选 / 搜索' : '还没有采集到群聊，先在模块设置的绑群区刷新一轮飞书'),
+        ),
+      );
+
+      if (state.status === 'loading') {
+        return h(
+          Card,
+          { title: '监听群聊', icon: h(IconChat, { size: 13 }) },
+          h(LoadingBlock, { label: '正在读群聊分类…', rows: 4 }),
+        );
+      }
+      if (state.status === 'error') {
+        return h(LoadErrorState, {
+          title: '群聊分类读不出来',
+          message: state.error,
+          onRetry: load,
+          retryLabel: '重试',
+        });
+      }
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h(IconChat, { size: 15, color: DC.accent }),
+          h('span', { style: { fontSize: 13.5, fontWeight: 700 } }, '监听群聊分组'),
+          h('span', { style: { fontSize: 10.8, color: DC.dimmer } }, '手动分类优先于关键词：路由顺序为 模块绑定 > 手动分类 > 关键词 > 通用'),
+        ),
+        classListCard,
+        groupListCard,
       );
     }
 
@@ -10349,7 +10959,7 @@ window.__ModuleLoader__.load({
       var goById = function (id) {
         var key = String(id || '');
         if (key === 'home') return navigate({ kind: 'line', id: 'all' });
-        if (key === 'search' || key === 'notes' || key === 'vault') return navigate({ kind: 'util', id: key });
+        if (key === 'search' || key === 'notes' || key === 'vault' || key === 'classes') return navigate({ kind: 'util', id: key });
         if (key === 'feishu') return goFeishu();
         if (key === 'todos') return goTodo();
         if (key === 'sessions') {
@@ -10417,6 +11027,8 @@ window.__ModuleLoader__.load({
       };
 
       var utilDefs = [
+        // 监听群聊分组：手动分类 + 群分配（G2），入口挨着搜索/笔记
+        { id: 'classes', label: '监听群聊', icon: IconChat },
         { id: 'search', label: '搜索', icon: IconSearch },
         { id: 'notes', label: '笔记', icon: IconNote },
         { id: 'vault', label: '保险箱', icon: IconLock },
@@ -10705,6 +11317,9 @@ window.__ModuleLoader__.load({
             openSession: openSession,
             openNote: openNote,
           });
+        } else if (sel.id === 'classes') {
+          // 监听群聊分组：独立管理面板，不需要第二列
+          body = h(GroupClassesPanel, { key: 'group-classes' });
         } else if (sel.id === 'notes') {
           body = h(NotesView, {
             data: data.state.data,
@@ -11109,6 +11724,7 @@ window.__ModuleLoader__.load({
       ModuleAdmin: ModuleAdmin,
       // vm 桩测试直接渲染这几个组件，别再为了测试造入口
       ModuleSettings: ModuleSettings,
+      GroupClassesPanel: GroupClassesPanel,
       DashboardView: DashboardView,
       NotesView: NotesView,
       SessionsView: SessionsView,
