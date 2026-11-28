@@ -8,7 +8,7 @@
  * 凭证落盘在 `~/.dsh/dsh-feishu/config.json`（见 lib/credentials.js），
  * 本机 HTTP 路由 `/dsh-feishu/api` 只回连接状态，不回显 appSecret。
  */
-import { clearCreds, readCreds, writeCreds } from './lib/credentials.js';
+import { readBridgeConfig, readCreds, writeBridgeConfig, writeCreds, clearCreds } from './lib/credentials.js';
 import { createBridge } from './lib/bridge.js';
 import {
   getBotOpenId,
@@ -64,9 +64,12 @@ function send(res, status, body) {
 /**
  * 本机 API：
  * - GET  /state         → { ok, configured, connected, error, botOpenId }
+ * - GET  /meta          → { ok, presets, workspaces, models, bridgeConfig }
+ * - GET  /chats         → { ok, chats: [{ chatId, name, memberCount }] }
  * - POST /credentials   → 校验并落盘凭证后重启连接，返回 { ok, state }
  * - POST /restart       → 用当前凭证重启连接，返回 { ok, state }
- * 所有响应都不含 appSecret。
+ * - POST /bridge        → { chats?, defaults? } 合并写入 bridge 段并热重载，返回 { ok, bridgeConfig }
+ * 所有响应都不含 appSecret（凭证接口只回状态）。
  */
 function registerApi(webServer, service) {
   return webServer.register({
@@ -85,6 +88,14 @@ function registerApi(webServer, service) {
           send(res, 200, { ok: true, ...service.state() });
           return;
         }
+        if (method === 'GET' && (route === '/meta' || route === '/meta/')) {
+          send(res, 200, await service.meta());
+          return;
+        }
+        if (method === 'GET' && (route === '/chats' || route === '/chats/')) {
+          send(res, 200, { ok: true, chats: await service.listChats() });
+          return;
+        }
         if (method === 'POST' && route === '/credentials') {
           const body = await readBody(req);
           const appId = typeof body?.appId === 'string' ? body.appId : '';
@@ -98,12 +109,125 @@ function registerApi(webServer, service) {
           send(res, 200, { ok: true, state: service.state() });
           return;
         }
+        if (method === 'POST' && route === '/bridge') {
+          const body = await readBody(req);
+          const bridgeConfig = await service.saveBridgeConfig(body);
+          send(res, 200, { ok: true, bridgeConfig });
+          return;
+        }
         send(res, 404, { ok: false, error: '未知接口' });
       } catch (error) {
         send(res, 400, { ok: false, error: String((error && error.message) || error) });
       }
     },
   });
+}
+
+/**
+ * 宿主可选服务：优先直接属性，其次 ctx.get。
+ * 没写进 inject 的服务直接取值会抛（cordis 的 "cannot get property … without inject"），
+ * 所以两条路各自兜错，不能共用一个 try。
+ */
+function hostService(ctx, name) {
+  try {
+    const direct = ctx?.[name];
+    if (direct !== undefined && direct !== null) return direct;
+  } catch {
+    /* 未 inject：走 ctx.get */
+  }
+  try {
+    return typeof ctx?.get === 'function' ? ctx.get(name) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 预设列表 → [{ id, name, description }]；拿不到就空数组。 */
+async function listPresets(ctx) {
+  const service = hostService(ctx, 'agentPresets');
+  const out = [];
+  const seen = new Set();
+  const push = (id, name, description) => {
+    const key = String(id || name || '').trim();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push({ id: key, name: String(name || key), description: String(description || '') });
+  };
+  try {
+    if (service && typeof service.list === 'function') {
+      const rows = await service.list();
+      for (const row of Array.isArray(rows) ? rows : []) {
+        if (typeof row === 'string') push(row);
+        else if (row) push(row.id ?? row.name, row.name ?? row.id, row.description);
+      }
+    }
+  } catch {
+    /* 列不出来就空着，前端仍可手填 */
+  }
+  return out;
+}
+
+/** 工作区列表 → [{ workspaceId, path, title }]；宿主没有 workspaceRegistry 时为空。 */
+function listWorkspaces(ctx) {
+  const service = hostService(ctx, 'workspaceRegistry');
+  if (!service || typeof service.list !== 'function') return [];
+  try {
+    return service
+      .list()
+      .map((row) => ({
+        workspaceId: String(row?.id ?? row?.workspaceId ?? ''),
+        path: String(row?.path ?? ''),
+        title: String(row?.title ?? row?.path ?? ''),
+      }))
+      .filter((row) => row.workspaceId && row.path);
+  } catch {
+    return [];
+  }
+}
+
+/** 当前默认模型选择（agentDefaultModel.currentSelection()），拿不到返回空。 */
+function currentSelection(ctx) {
+  const service = hostService(ctx, 'agentDefaultModel');
+  if (!service || typeof service.currentSelection !== 'function') return {};
+  try {
+    const picked = service.currentSelection();
+    if (!picked || typeof picked !== 'object') return {};
+    const provider = typeof picked.provider === 'string' ? picked.provider : '';
+    const model = typeof picked.model === 'string' ? picked.model : '';
+    const reasoningEffort = typeof picked.reasoningEffort === 'string' ? picked.reasoningEffort : '';
+    if (!provider || !model) return {};
+    return { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
+  } catch {
+    return {};
+  }
+}
+
+/** 模型目录 → [{ provider, models: [{ id, name }] }]；llm 服务拿不到就空数组。 */
+async function listModels(ctx) {
+  const service = hostService(ctx, 'llm');
+  if (!service || typeof service.listProviders !== 'function' || typeof service.listModels !== 'function') return [];
+  let providers = [];
+  try {
+    providers = service.listProviders();
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const provider of Array.isArray(providers) ? providers : []) {
+    const id = String(provider?.id || '');
+    if (!id) continue;
+    try {
+      const models = await service.listModels(id);
+      const rows = (Array.isArray(models) ? models : [])
+        .map((model) => ({ id: String(model?.id || ''), name: String(model?.name || model?.id || '') }))
+        .filter((model) => model.id);
+      out.push({ provider: id, name: String(provider?.name || id), models: rows });
+    } catch {
+      // 单个 provider 的目录失败：保留 provider 名字，模型留空让前端手填。
+      out.push({ provider: id, name: String(provider?.name || id), models: [] });
+    }
+  }
+  return out;
 }
 
 /** @param {import('@deepseek-ai/cordis').Context} ctx - host context. */
@@ -145,7 +269,7 @@ export function apply(ctx) {
       stop(); // 断开正在跑的连接，别带着旧凭证继续收消息
       return serviceState();
     },
-    /** 对话桥的预设路由：fn({chatId,chatType,sessionKey}) → {preset,cwd}|null。 */
+    /** 对话桥的预设/工作目录/模型路由：fn({chatId,chatType,sessionKey}) → {preset,cwd,provider,model}|null。 */
     setPresetResolver(fn) {
       presetResolver = typeof fn === 'function' ? fn : null;
       bridge?.setPresetResolver(presetResolver);
@@ -153,6 +277,37 @@ export function apply(ctx) {
     /** 对话桥运行状态（会话数、进行中的轮次、待决策权限）。 */
     bridgeStatus() {
       return bridge ? bridge.status() : { enabled: false, sessions: 0, active: 0, pendingApprovals: 0 };
+    },
+    /**
+     * 配置页首屏数据：预设、工作区、模型目录、当前 bridge 配置与宿主默认模型。
+     * 每一项独立降级（拿不到给空），不让一个宿主服务缺失拖垮整个页面。
+     */
+    async meta() {
+      const [presets, models] = await Promise.all([listPresets(ctx), listModels(ctx)]);
+      return {
+        ok: true,
+        presets,
+        workspaces: listWorkspaces(ctx),
+        models,
+        defaultSelection: currentSelection(ctx),
+        bridgeConfig: bridge ? bridge.currentConfig() : readBridgeConfig(),
+      };
+    },
+    /** bot 已加入的群聊（配置页的群列表）。 */
+    async listChats() {
+      if (!bridge || typeof bridge.listChats !== 'function') {
+        throw new Error('对话桥尚未就绪，无法读取群聊列表');
+      }
+      return bridge.listChats();
+    },
+    /**
+     * 写 bridge 段并热更新：逐群配置立即生效，不需要重启飞书连接。
+     * 落盘成功后才 reloadConfig，失败时磁盘与内存都保持原样。
+     */
+    async saveBridgeConfig(patch) {
+      const saved = writeBridgeConfig(patch);
+      if (bridge && typeof bridge.reloadConfig === 'function') bridge.reloadConfig();
+      return saved;
     },
   };
 

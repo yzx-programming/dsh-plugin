@@ -6,7 +6,7 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 
 ## 安装
 
-只装宿主半边（本包声明了 `dsh.bundle.patch`，`dsh.client` 先留空清单）：
+只装宿主半边（本包声明了 `dsh.bundle.patch`，浏览器半边是设置页插件）：
 
 ```jsonc
 // ~/.dsh/profiles/<profile>/package.json
@@ -18,21 +18,34 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 
 然后在该 profile 里 `pnpm install`（或 `dsh plugin --profile <name> add <path>`），**重启宿主进程**。
 
-## 凭证
+## 凭证与设置页
 
 落盘在 `~/.dsh/dsh-feishu/config.json`（`{ appId, appSecret }`，仅本机）。有三条路写入：
 
+- 浏览器**设置 → 飞书通道**页（`client.js`，注册在宿主设置的 `settings.section` 槽位）：连接状态、凭证、默认预设/工作区/模型、以及 bot 已加入的每个群的独立覆盖；保存后自动生效；
 - 本机接口 `POST http://127.0.0.1:<port>/dsh-feishu/api/credentials`，body `{ "appId": "...", "appSecret": "..." }`（只回状态，不回显 secret）；
-- 直接编辑该 JSON；
-- 暂未提供设置页（`client.js` 目前是占位）。
+- 直接编辑该 JSON。
+
+设置页不需要重新打包：`dsh.client.platform = web`，`client.js` 是手写
+`window.__ModuleLoader__.load` 的 CJS 包，样式只用 `--dsw-alias-*` 主题变量。
 
 ## 本机 API（仅 127.0.0.1）
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
 | GET | `/dsh-feishu/api/state` | `{ ok, configured, connected, error, botOpenId }` |
+| GET | `/dsh-feishu/api/meta` | `{ ok, presets, workspaces, models, defaultSelection, bridgeConfig }`（设置页首屏数据） |
+| GET | `/dsh-feishu/api/chats` | `{ ok, chats: [{ chatId, name, memberCount }] }`，bot 已加入的群（`im/v1/chats` 分页） |
 | POST | `/dsh-feishu/api/credentials` | 校验并落盘凭证 → 重启连接 → `{ ok, state }` |
 | POST | `/dsh-feishu/api/restart` | 用当前凭证重启连接 → `{ ok, state }` |
+| POST | `/dsh-feishu/api/bridge` | `{ chats?, defaults? }` 合并写入 bridge 段并热重载 → `{ ok, bridgeConfig }` |
+
+`/meta` 各项独立降级：`agentPresets.list()` 拿不到就空预设；工作区来自宿主
+`workspaceRegistry.list()`（没有则空）；`models` 来自 `llm.listProviders()/listModels()`
+（单个 provider 目录失败时保留名字、模型留空），另附 `agentDefaultModel.currentSelection()`
+作为宿主默认模型。`/bridge` 的 `chats` 按 chatId 合并（`null` 删除该群覆盖，
+`workspace` 是 `cwd` 的别名，空字符串清除字段），校验失败返回 400 且不落盘。
+写接口都做本机回环校验，响应不回显 secret。
 
 ## 对外服务 `ctx.feishuChannel`
 
@@ -49,7 +62,7 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 | `restart()` | 用已落盘凭证重启连接 |
 | `setCredentials({ appId, appSecret })` | 校验并落盘凭证 → 重启连接 |
 | `clearCredentials()` | 清除凭证并断开连接 |
-| `setPresetResolver(fn)` | 对话桥的预设/工作目录路由（见下文） |
+| `setPresetResolver(fn)` | 对话桥的预设/工作目录/模型路由（见下文） |
 | `bridgeStatus()` | 对话桥运行状态 |
 
 消息回调形状：
@@ -77,7 +90,7 @@ ai-workbench 不再自带通知 bot，改为消费本服务：
 - 未装/未连接时工作台全部降级：采集照常，发卡失败只记 `action.error`。
 - 它还会通过 `setPresetResolver` 注入业务模块路由：`moduleOfChat(chatId, chatId)` → `{preset, cwd}`，让飞书 @bot 对话按工作台模块选预设；插件停用时注入的 resolver 会被置回 null。
 
-对应的工作台接口：`GET /ai-workbench/api/notify/state` 转发本服务的 `state()`；`POST /notify/clear` / `POST /notify/restart` 经服务对象调用 `clearCredentials()` / `restart()`（本插件的 HTTP 只提供 state/credentials/restart）。
+对应的工作台接口：`GET /ai-workbench/api/notify/state` 转发本服务的 `state()`；`POST /notify/clear` / `POST /notify/restart` 经服务对象调用 `clearCredentials()` / `restart()`（本插件的 HTTP 另有 state/meta/chats/credentials/restart/bridge）。
 
 ## 飞书 app 需要的配置
 
@@ -106,7 +119,7 @@ lib/channel.js     长连接核心：唯一 WSClient、事件拍平、发送、�
 lib/credentials.js ~/.dsh/dsh-feishu/config.json 的读写（原子写），含 bridge 配置段
 lib/sessions.js    ~/.dsh/dsh-feishu/sessions.json：话题 → DSH 会话映射
 lib/bridge.js      对话桥：话题/会话映射、串行队列、流式节流、/stop /new、权限卡片
-client.js          浏览器端占位（设置页留给后续任务）
+client.js          浏览器设置页（settings.section 槽位：状态/凭证/默认/逐群覆盖）
 cordis.patch.yml   bundle patch
 dev/bridge-smoke.mjs  对话桥离线冒烟测试（假 channel + 假 ctx，不连飞书）
 ```
@@ -139,9 +152,9 @@ dev/bridge-smoke.mjs  对话桥离线冒烟测试（假 channel + 假 ctx，不�
 
 群聊里发命令也要 @bot（或直接在已有话题里发）。
 
-### 预设 / 工作目录路由
+### 预设 / 工作目录 / 模型路由
 
-`~/.dsh/dsh-feishu/config.json` 增加可选 `bridge` 段：
+`~/.dsh/dsh-feishu/config.json` 增加可选 `bridge` 段（设置页就是写这一段）：
 
 ```jsonc
 {
@@ -150,8 +163,11 @@ dev/bridge-smoke.mjs  对话桥离线冒烟测试（假 channel + 假 ctx，不�
   "bridge": {
     "defaultPreset": "standard",
     "defaultCwd": "",
+    "defaultProvider": "",
+    "defaultModel": "",
+    "defaultReasoningEffort": "",
     "chats": {
-      "oc_xxx": { "preset": "quectel-platform", "cwd": "E:/work" },
+      "oc_xxx": { "preset": "quectel-platform", "cwd": "E:/work", "provider": "deepseek", "model": "deepseek-chat" },
       "oc_xxx|om_topicRoot": { "preset": "workbench-analyst" }
     },
     "streamDeltas": true,    // 逐字流式（false 则只用 durable assistant/message）
@@ -161,9 +177,17 @@ dev/bridge-smoke.mjs  对话桥离线冒烟测试（假 channel + 假 ctx，不�
 }
 ```
 
-查找顺序：`setPresetResolver` 注入的函数（ai-workbench 可用来按业务模块路由）
-→ `chats[sessionKey]` → `chats[chatId]` → `defaultPreset`。resolver 返回
-`{ preset, cwd }`（字段可只给其一，逐个覆盖配置值）或 `null`；为 null 时回落到配置。
+- 预设 / 工作目录：`setPresetResolver` 注入的函数（ai-workbench 可用来按业务模块路由）
+  → `chats[sessionKey]` → `chats[chatId]` → `defaultPreset`。
+- 模型（provider + model 必须成对）：
+  resolver 返回的 `{ provider, model, reasoningEffort }` → 话题条目 → 群条目 →
+  `bridge.defaultProvider/defaultModel/defaultReasoningEffort` →
+  宿主 `ctx.agentDefaultModel.currentSelection()`。全部拿不到时不会静默建会话，
+  而是在话题里回一条「未配置模型：请在 dsh-feishu 配置页选择模型，或在工作台宿主设置默认模型」。
+
+`agents.create` / `agents.resume` 都会带 `agentOptions: { provider, model, reasoningEffort? }`
+（重启后恢复旧会话同样需要，否则宿主会报 `has no provider/model`）。
+resolver 返回 `{ preset, cwd, provider, model }`（字段可只给其一）或 `null`；为 null 时回落到配置。
 
 ```js
 ctx.feishuChannel.setPresetResolver(({ chatId, chatType, sessionKey }) =>
@@ -182,5 +206,5 @@ ctx.feishuChannel.setPresetResolver(({ chatId, chatType, sessionKey }) =>
 ### 其他接口
 
 `ctx.feishuChannel.bridgeStatus()` 返回
-`{ enabled, sessions, active, pendingApprovals, defaultPreset, routing, stats }`，
+`{ enabled, sessions, active, pendingApprovals, defaultPreset, defaultProvider, defaultModel, routing, stats }`，
 便于排查当前桥接状态（`stats` 是累计轮次/回退/异常计数）。

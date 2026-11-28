@@ -13,56 +13,60 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { createBridge } from '../lib/bridge.js';
+import { readBridgeConfig, writeBridgeConfig } from '../lib/credentials.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-bridge-'));
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ── 假飞书通道 ────────────────────────────────────────────────────
-const channel = {
-  messages: [],
-  updates: [],
-  cards: [],
-  texts: [],
-  messageSubs: new Set(),
-  cardSubs: new Set(),
-  counter: 0,
-  async sendText(chatId, text, opts = {}) {
-    const id = 'om_sent_' + ++this.counter;
-    this.texts.push({ id, chatId, text, opts });
-    this.messages.push({ id, chatId, text, opts });
-    return id;
-  },
-  async sendCard(chatId, card, opts = {}) {
-    const id = 'om_card_' + ++this.counter;
-    this.cards.push({ id, chatId, card, opts });
-    return id;
-  },
-  async updateMessage(messageId, { text } = {}) {
-    if (this.failUpdates) throw new Error('message type not updatable');
-    this.updates.push({ messageId, text });
-    return messageId;
-  },
-  onMessage(fn) {
-    this.messageSubs.add(fn);
-    return () => this.messageSubs.delete(fn);
-  },
-  onCardAction(fn) {
-    this.cardSubs.add(fn);
-    return () => this.cardSubs.delete(fn);
-  },
-  getBotOpenId() {
-    return 'ou_bot';
-  },
-  getClient() {
-    return null;
-  },
-  emitMessage(message) {
-    for (const fn of [...this.messageSubs]) fn(message);
-  },
-  emitCard(action) {
-    for (const fn of [...this.cardSubs]) fn(action);
-  },
-};
+function makeChannel() {
+  return {
+    messages: [],
+    updates: [],
+    cards: [],
+    texts: [],
+    messageSubs: new Set(),
+    cardSubs: new Set(),
+    counter: 0,
+    async sendText(chatId, text, opts = {}) {
+      const id = 'om_sent_' + ++this.counter;
+      this.texts.push({ id, chatId, text, opts });
+      this.messages.push({ id, chatId, text, opts });
+      return id;
+    },
+    async sendCard(chatId, card, opts = {}) {
+      const id = 'om_card_' + ++this.counter;
+      this.cards.push({ id, chatId, card, opts });
+      return id;
+    },
+    async updateMessage(messageId, { text } = {}) {
+      if (this.failUpdates) throw new Error('message type not updatable');
+      this.updates.push({ messageId, text });
+      return messageId;
+    },
+    onMessage(fn) {
+      this.messageSubs.add(fn);
+      return () => this.messageSubs.delete(fn);
+    },
+    onCardAction(fn) {
+      this.cardSubs.add(fn);
+      return () => this.cardSubs.delete(fn);
+    },
+    getBotOpenId() {
+      return 'ou_bot';
+    },
+    getClient() {
+      return null;
+    },
+    emitMessage(message) {
+      for (const fn of [...this.messageSubs]) fn(message);
+    },
+    emitCard(action) {
+      for (const fn of [...this.cardSubs]) fn(action);
+    },
+  };
+}
+const channel = makeChannel();
 
 // ── 假宿主 ctx / agents / agentPresets ───────────────────────────
 const listeners = new Map();
@@ -116,12 +120,12 @@ function makeAgent(sessionId) {
   return agent;
 }
 const agents = {
-  async create({ sessionId, meta, setup }) {
+  async create({ sessionId, meta, agentOptions, setup }) {
     if (live.has(sessionId)) throw new Error(`session "${sessionId}" already exists`);
     const agent = makeAgent(sessionId);
     if (typeof setup === 'function') await setup({ agent });
     live.set(sessionId, agent);
-    creates.push({ sessionId, meta });
+    creates.push({ sessionId, meta, agentOptions });
     return {
       agent,
       async dispose() {
@@ -129,12 +133,12 @@ const agents = {
       },
     };
   },
-  async resume({ resumeSessionId, setup }) {
+  async resume({ resumeSessionId, agentOptions, setup }) {
     if (live.has(resumeSessionId)) throw new Error(`session "${resumeSessionId}" already exists`);
     const agent = makeAgent(resumeSessionId);
     if (typeof setup === 'function') await setup({ agent });
     live.set(resumeSessionId, agent);
-    creates.push({ sessionId: resumeSessionId, meta: { resumed: true } });
+    creates.push({ sessionId: resumeSessionId, meta: { resumed: true }, agentOptions });
     return {
       agent,
       async dispose() {
@@ -147,6 +151,13 @@ const agents = {
   },
 };
 ctx.agents = agents;
+// 宿主默认模型（agentDefaultModel 服务）：配置里没写模型时回退到它。
+const defaultSelection = { provider: 'host-provider', model: 'host-model', reasoningEffort: 'medium' };
+ctx.agentDefaultModel = {
+  currentSelection() {
+    return { ...defaultSelection };
+  },
+};
 const agentPresets = {
   async mount(agentCtx, preset) {
     mounts.push({ sessionId: agentCtx?.agent?.session?.id, preset });
@@ -168,8 +179,8 @@ fs.writeFileSync(
       bridge: {
         defaultPreset: 'standard',
         chats: {
-          oc_chat: { preset: 'cfg-chat' },
-          'oc_chat|om_topic_resolver': { preset: 'cfg-topic' },
+          oc_chat: { preset: 'cfg-chat', provider: 'chat-provider', model: 'chat-model', reasoningEffort: 'high' },
+          'oc_chat|om_topic_resolver': { preset: 'cfg-topic', provider: 'topic-provider', model: 'topic-model' },
         },
       },
     },
@@ -209,6 +220,11 @@ assert.equal(channel.messages[0].text, '思考中…');
 assert.deepEqual(channel.messages[0].opts, { replyToMessageId: 'om_user_1', thread: true });
 assert.equal(creates.length, 1, '建一个 DSH 会话');
 assert.equal(mounts[0]?.preset, 'cfg-chat', '配置里 chatId 精确匹配的预设');
+assert.deepEqual(
+  creates[0].agentOptions,
+  { provider: 'chat-provider', model: 'chat-model', reasoningEffort: 'high' },
+  'per-chat 模型配置传给 agents.create 的 agentOptions',
+);
 assert.ok(followups.length === 1, '投递一轮 followup');
 assert.equal(followups[0].input.content[0].text, '你好', '清洗掉 @ 占位');
 
@@ -279,11 +295,20 @@ assert.equal(followups.length, beforeIgnore.followups);
 assert.equal(channel.messages.length, beforeIgnore.messages);
 
 // ── 4. 预设 resolver 优先于配置 ──────────────────────────────────
-bridge.setPresetResolver(({ chatId }) => (chatId === 'oc_chat_other' ? { preset: 'resolver-p', cwd: 'E:/tmp' } : null));
+bridge.setPresetResolver(({ chatId }) =>
+  chatId === 'oc_chat_other'
+    ? { preset: 'resolver-p', cwd: 'E:/tmp', provider: 'resolver-provider', model: 'resolver-model' }
+    : null,
+);
 channel.emitMessage(msg({ messageId: 'om_user_3', chatId: 'oc_chat_other', text: '@_user_1 用 resolver' }));
 await wait(150);
 assert.equal(mounts[mounts.length - 1].preset, 'resolver-p', 'resolver 返回非 null 时优先');
 assert.equal(creates[creates.length - 1].meta.cwd, 'E:/tmp');
+assert.deepEqual(
+  creates[creates.length - 1].agentOptions,
+  { provider: 'resolver-provider', model: 'resolver-model' },
+  'resolver 的模型路由优先于配置与宿主默认',
+);
 const resolverSession = sessionIdOfLatestCreate();
 ctx.emit('session/event', { id: resolverSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
 await wait(550);
@@ -292,8 +317,27 @@ bridge.setPresetResolver(() => null);
 channel.emitMessage(msg({ messageId: 'om_user_4', chatId: 'oc_chat_other2', text: '@_user_1 回配置' }));
 await wait(150);
 assert.equal(mounts[mounts.length - 1].preset, 'standard', 'resolver 返回 null 走配置默认');
+assert.deepEqual(
+  creates[creates.length - 1].agentOptions,
+  { provider: 'host-provider', model: 'host-model', reasoningEffort: 'medium' },
+  '无配置时回退宿主 agentDefaultModel.currentSelection()',
+);
 const cfgSession = sessionIdOfLatestCreate();
 ctx.emit('session/event', { id: cfgSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+
+// 4b. bridge 默认模型：配置了 defaultProvider/defaultModel 时优先于宿主默认
+writeBridgeConfig({ defaults: { defaultProvider: 'bridge-provider', defaultModel: 'bridge-model' } }, root);
+bridge.reloadConfig();
+channel.emitMessage(msg({ messageId: 'om_user_5', chatId: 'oc_chat_other3', text: '@_user_1 用 bridge 默认' }));
+await wait(150);
+assert.deepEqual(
+  creates[creates.length - 1].agentOptions,
+  { provider: 'bridge-provider', model: 'bridge-model' },
+  'bridge 默认模型优先于宿主 agentDefaultModel',
+);
+const defaultSession = sessionIdOfLatestCreate();
+ctx.emit('session/event', { id: defaultSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
 await wait(550);
 
 // ── 5. /stop ─────────────────────────────────────────────────────
@@ -444,16 +488,67 @@ await wait(100);
 
 // 新实例：从 sessions.json 恢复映射，resume 同一 sessionId，不新建。
 for (const id of [...live.keys()]) live.delete(id);
+// 恢复也要带模型：先去掉群级配置，验证回退到宿主默认 selection。
 const bridge2 = createBridge({ channel: channel, ctx, root });
 channel.emitMessage(msg({ messageId: 'om_resume', threadId: 'om_user_1', text: '恢复', mentions: [] }));
 await wait(200);
 const resumed = creates[creates.length - 1];
 assert.equal(resumed.sessionId, savedSessionId, '重启后复用持久化的 sessionId');
 assert.equal(resumed.meta.resumed, true, '优先走 agents.resume');
+assert.deepEqual(
+  resumed.agentOptions,
+  // oc_chat 的群级配置仍是 chat-provider/chat-model（resume 优先本群配置）
+  { provider: 'chat-provider', model: 'chat-model', reasoningEffort: 'high' },
+  '重启恢复 resume 也带 agentOptions',
+);
 assert.equal(followups[followups.length - 1].sessionId, savedSessionId);
 ctx.emit('session/event', { id: savedSessionId }, { type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } });
 await wait(550);
 bridge2.dispose();
+
+// ── 13. reloadConfig：写配置后热更新，不需要重启桥 ─────────────────
+const bridge3 = createBridge({ channel: makeChannel(), ctx, root });
+assert.equal(bridge3.currentConfig().chats.oc_chat?.model, 'chat-model');
+const savedConfig = writeBridgeConfig(
+  { defaults: { defaultPreset: 'reloaded', defaultProvider: 'new-provider', defaultModel: 'new-model' }, chats: { oc_chat: { preset: 'hot', cwd: 'E:/hot' } } },
+  root,
+);
+assert.equal(savedConfig.defaultPreset, 'reloaded');
+assert.equal(savedConfig.chats.oc_chat.preset, 'hot', '写配置覆盖该群');
+assert.equal(savedConfig.chats.oc_chat.model, undefined, '写 cwd/preset 时同群的模型字段被整体替换（空即清除）');
+assert.equal(savedConfig.chats['oc_chat|om_topic_resolver']?.model, 'topic-model', '没提到的群保持原样');
+assert.equal(bridge3.currentConfig().defaultPreset, 'standard', 'reload 前内存还是旧配置');
+bridge3.reloadConfig();
+assert.equal(bridge3.currentConfig().defaultPreset, 'reloaded', 'reloadConfig 后内存配置更新');
+assert.deepEqual(bridge3.currentConfig().chats.oc_chat, { preset: 'hot', cwd: 'E:/hot' });
+const savedFile = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8'));
+assert.equal(savedFile.appId, 'app', '写 bridge 不丢凭证');
+assert.equal(savedFile.appSecret, 'secret');
+bridge3.dispose();
+
+// ── 14. 无模型来源 → 明确的中文错误（不静默建一个不可用会话）─────
+const noModelRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-nomodel-'));
+fs.writeFileSync(path.join(noModelRoot, 'config.json'), JSON.stringify({ bridge: { defaultPreset: 'standard' } }));
+const noModelCtx = {
+  on() {
+    return () => {};
+  },
+  agents,
+};
+const noModelChannel = makeChannel();
+const bridge4 = createBridge({ channel: noModelChannel, ctx: noModelCtx, root: noModelRoot });
+const createsBefore = creates.length;
+noModelChannel.emitMessage(msg({ messageId: 'om_nomodel', chatId: 'oc_nomodel', text: '@_user_1 没模型' }));
+await wait(250);
+assert.equal(creates.length, createsBefore, '没有模型来源时不建会话');
+const noModelText = [
+  ...noModelChannel.messages.map((row) => String(row.text)),
+  ...noModelChannel.updates.map((row) => String(row.text)),
+].join('\n');
+assert.ok(noModelText.includes('未配置模型'), '给出清晰中文错误：' + noModelText);
+assert.ok(noModelText.includes('配置页') && noModelText.includes('默认模型'), '错误提示两条出路');
+bridge4.dispose();
+fs.rmSync(noModelRoot, { recursive: true, force: true });
 
 // 清理临时目录
 try {
