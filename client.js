@@ -6078,8 +6078,10 @@ window.__ModuleLoader__.load({
       var warning = '';
       return Promise.resolve()
         .then(function () {
-          // 宿主 pendingOpen.cwd 为空时交给外壳默认工作区（workspaceId 与 cwd 不能同时传）
-          return sessions.create(item.cwd ? { cwd: String(item.cwd) } : {});
+          // 工作区优先：session.create 不允许 workspaceId 与 cwd 同传；
+          // 都没配时交 { } 给外壳默认工作区
+          var workspaceId = String(item.workspaceId || '');
+          return sessions.create(workspaceId ? { workspaceId: workspaceId } : (item.cwd ? { cwd: String(item.cwd) } : {}));
         })
         .then(function (id) {
           // ISessions.create 解出的是 sessionId 字符串；兼容老外壳返回 {sessionId} 的形状
@@ -8652,12 +8654,16 @@ window.__ModuleLoader__.load({
           autoTodo: module.autoTodo !== false,
           items: module.items !== false,
           loop: !!module.loop,
+          // 闭环开会话落在哪个工作区（空=不指定，交给外壳默认工作区）
+          workspaceId: module.workspaceId || '',
           cwd: module.cwd || '',
           provider: module.provider || '',
           model: module.model || '',
         };
       });
       var [meta, setMeta] = useState({ chats: [], presets: [], modules: [] });
+      // 外壳工作区列表（RUNTIME.workspaces.list 是 {getSnapshot, subscribe} 源）
+      var [workspaces, setWorkspaces] = useState([]);
       var [chatQuery, setChatQuery] = useState('');
       // 业务模块分区块：记录被手动收起的区块 id（默认全展开）
       var [collapsedSections, setCollapsedSections] = useState({});
@@ -8686,6 +8692,29 @@ window.__ModuleLoader__.load({
         alive.current = true;
         loadMeta();
         return function () { alive.current = false; };
+      }, []);
+
+      // 工作区列表：WorkspaceSnapshot.items（WorkspaceView[]）。源可能还没就绪，
+      // 拿不到就保持空列表（下拉只剩「默认（不指定）」），不阻塞表单。
+      useEffect(function () {
+        alive.current = true;
+        var source = RUNTIME && RUNTIME.workspaces && RUNTIME.workspaces.list;
+        if (!source || typeof source.getSnapshot !== 'function') return undefined;
+        var readList = function () {
+          if (!alive.current) return;
+          var snapshot = null;
+          try { snapshot = source.getSnapshot(); } catch (error) { return; }
+          var items = snapshot && Array.isArray(snapshot.items) ? snapshot.items : [];
+          setWorkspaces(items.filter(function (row) { return row && row.workspaceId; }));
+        };
+        readList();
+        if (typeof source.subscribe !== 'function') return undefined;
+        var unsubscribe = null;
+        try { unsubscribe = source.subscribe(readList); } catch (error) { return undefined; }
+        return function () {
+          alive.current = false;
+          if (typeof unsubscribe === 'function') unsubscribe();
+        };
       }, []);
 
       var setField = function (key, value) {
@@ -8765,6 +8794,7 @@ window.__ModuleLoader__.load({
           autoTodo: !!form.autoTodo,
           items: !!form.items,
           loop: !!form.loop,
+          workspaceId: String(form.workspaceId || '').trim(),
           cwd: String(form.cwd || '').trim(),
           provider: String(form.provider || '').trim(),
           model: String(form.model || '').trim(),
@@ -8823,6 +8853,22 @@ window.__ModuleLoader__.load({
         );
       };
       var selectStyle = { fontSize: 12, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 8, padding: '5px 7px', fontFamily: 'inherit', maxWidth: 320, cursor: 'pointer' };
+
+      // 工作区下拉选项：标题重复时附路径区分；已保存但已被删除的工作区也留一个占位项，免得下拉显示空白
+      var workspaceTitleCount = {};
+      workspaces.forEach(function (row) {
+        var key = String(row.title || row.path || row.workspaceId);
+        workspaceTitleCount[key] = (workspaceTitleCount[key] || 0) + 1;
+      });
+      var workspaceOptions = workspaces.map(function (row) {
+        var title = String(row.title || row.path || row.workspaceId);
+        var label = workspaceTitleCount[title] > 1 && row.path ? title + ' — ' + row.path : title;
+        return { value: String(row.workspaceId), label: label, path: String(row.path || ''), title: title };
+      });
+      var missingWorkspace = !!form.workspaceId && !workspaceOptions.some(function (row) { return row.value === form.workspaceId; });
+      if (missingWorkspace) {
+        workspaceOptions = workspaceOptions.concat([{ value: String(form.workspaceId), label: String(form.workspaceId) + '（工作区已不存在）', path: '', title: '' }]);
+      }
 
       var chatIndex = {};
       meta.chats.forEach(function (row) {
@@ -9221,6 +9267,27 @@ window.__ModuleLoader__.load({
             }),
           ),
         ),
+        fieldRow(
+          '工作区',
+          h(
+            'div',
+            { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+            h(
+              'select',
+              {
+                value: form.workspaceId || '',
+                onChange: function (event) { setField('workspaceId', event.target.value); },
+                style: selectStyle,
+                title: '闭环「去完成」时在这个工作区里开会话',
+              },
+              h('option', { value: '' }, '默认（不指定）'),
+              workspaceOptions.map(function (item) {
+                return h('option', { key: item.value, value: item.value, title: item.path || '' }, item.label);
+              }),
+            ),
+            h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '选了工作区，开会话就以它为准；cwd 只在没选工作区时回落'),
+          ),
+        ),
         h(
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 8 } },
@@ -9237,7 +9304,7 @@ window.__ModuleLoader__.load({
           ? h(
               'div',
               { style: { display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 4, borderTop: '1px solid ' + DC.soft } },
-              fieldRow('cwd', h(TextInput, { value: form.cwd, placeholder: 'AI 处理这个模块时的工作目录（空=全局）', onChange: function (v) { setField('cwd', v); } })),
+              fieldRow('cwd', h(TextInput, { value: form.cwd, placeholder: '没选工作区时开会话的工作目录（空=全局）', onChange: function (v) { setField('cwd', v); } })),
               fieldRow('provider', h(TextInput, { value: form.provider, placeholder: '空=全局', onChange: function (v) { setField('provider', v); } })),
               fieldRow('model', h(TextInput, { value: form.model, placeholder: '空=全局', onChange: function (v) { setField('model', v); } })),
             )
