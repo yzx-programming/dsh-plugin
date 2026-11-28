@@ -1,0 +1,5 @@
+node_modules/
+var/
+*.log
+# 本地原型配置可能带真实 appId/appSecret，只提交模板
+dev/prototype/config.json

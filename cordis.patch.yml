@@ -1,0 +1,7 @@
+# dsh-feishu 只往宿主插一条 Loader 条目：
+# 由它的 lib/channel.js 统一持有飞书长连接（消息接收 + 卡片回调 + 发送），
+# 通过 cordis 服务 ctx.feishuChannel 暴露给 ai-workbench 等插件复用，
+# 避免同一个飞书 app 被多个插件各起一条 WSClient 互相抢事件。
+- insert:
+    - id: dsh-feishu
+      name: dsh-feishu
