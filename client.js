@@ -3122,7 +3122,8 @@ window.__ModuleLoader__.load({
       var [batch, setBatch] = useState({ status: 'idle', items: [], error: '' });
       var [toast, setToast] = useState(null);
       var [settingsOpen, setSettingsOpen] = useState(false);
-      var [pollDraft, setPollDraft] = useState('');
+      var [pollDraft, setPollDraft] = useState('300'); // 采集间隔档位：秒数（'custom' 用 pollCustomDraft）
+      var [pollCustomDraft, setPollCustomDraft] = useState('');
       var [backfillDraft, setBackfillDraft] = useState('');
       var [draftsOpen, setDraftsOpen] = useState(false);
       var [draftCount, setDraftCount] = useState(0);
@@ -3313,7 +3314,26 @@ window.__ModuleLoader__.load({
 
       useEffect(function () {
         if (settingsOpen) {
-          setPollDraft(String(config.pollMinutes || 5));
+          // 回填当前间隔：有 pollSeconds 用秒档，否则按 pollMinutes 落到 1 分钟 / 5 分钟 / 自定义
+          var seconds = Number(config.pollSeconds) > 0 ? Math.round(Number(config.pollSeconds)) : 0;
+          if (seconds) {
+            if (seconds === 15 || seconds === 30 || seconds === 60 || seconds === 300) {
+              setPollDraft(String(seconds));
+              setPollCustomDraft('');
+            } else {
+              setPollDraft('custom');
+              setPollCustomDraft(String(Math.max(10, Math.min(3600, seconds))));
+            }
+          } else {
+            var mins = Math.max(1, Number(config.pollMinutes) || 5);
+            if (mins === 1 || mins === 5) {
+              setPollDraft(String(mins * 60));
+              setPollCustomDraft('');
+            } else {
+              setPollDraft('custom');
+              setPollCustomDraft(String(Math.max(10, Math.min(3600, mins * 60))));
+            }
+          }
           setBackfillDraft(String(config.backfillHours || 24));
         }
       }, [settingsOpen]);
@@ -3919,12 +3939,36 @@ window.__ModuleLoader__.load({
             h(
               'label',
               { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-              '轮询间隔（分钟）',
-              h(TextInput, {
-                value: pollDraft,
-                onChange: function (value) { setPollDraft(value); },
-                style: { width: 56 },
-              }),
+              '采集间隔',
+              h(
+                'select',
+                {
+                  value: pollDraft,
+                  onChange: function (event) {
+                    var value = event.target.value;
+                    setPollDraft(value);
+                    if (value === 'custom' && !pollCustomDraft) setPollCustomDraft('30');
+                  },
+                  style: { fontSize: 11.5, background: DC.card2, color: DC.text, border: '1px solid ' + DC.border, borderRadius: 6, padding: '2px 6px' },
+                },
+                [
+                  { value: '15', label: '15 秒（准实时）' },
+                  { value: '30', label: '30 秒' },
+                  { value: '60', label: '1 分钟' },
+                  { value: '300', label: '5 分钟' },
+                  { value: 'custom', label: '自定义秒数' },
+                ].map(function (item) {
+                  return h('option', { key: item.value, value: item.value }, item.label);
+                }),
+              ),
+              pollDraft === 'custom'
+                ? h(TextInput, {
+                    value: pollCustomDraft,
+                    onChange: function (value) { setPollCustomDraft(value); },
+                    style: { width: 56 },
+                  })
+                : null,
+              pollDraft === 'custom' ? h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '秒（10–3600）') : null,
             ),
             h(
               'label',
@@ -4070,16 +4114,30 @@ window.__ModuleLoader__.load({
               'div',
               { style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', paddingTop: 4, borderTop: '1px solid ' + DC.soft, marginTop: 4 } },
               h(GhostButton, {
-                title: '保存轮询间隔与首次回填时长',
+                title: '保存采集间隔与首次回填时长',
                 onClick: function () {
-                  api('/feishu/config', { pollMinutes: Math.max(1, Math.min(1440, Number(pollDraft) || 5)), backfillHours: Math.max(1, Math.min(720, Number(backfillDraft) || 24)) }).then(function (r) {
-                    notify(r && r.ok ? '采集设置已保存' : (r && r.error) || '保存失败');
+                  var seconds = pollDraft === 'custom' ? Math.round(Number(pollCustomDraft)) : Number(pollDraft);
+                  if (!Number.isFinite(seconds)) seconds = 300;
+                  seconds = Math.max(10, Math.min(3600, seconds));
+                  // 分钟档（1 分钟 / 5 分钟）走 pollMinutes 并清空秒级；其余都走 pollSeconds
+                  var minuteTier = pollDraft === '60' || pollDraft === '300';
+                  var payload = minuteTier
+                    ? { pollSeconds: null, pollMinutes: seconds === 60 ? 1 : 5 }
+                    : { pollSeconds: seconds, pollMinutes: Math.max(1, Math.ceil(seconds / 60)) };
+                  payload.backfillHours = Math.max(1, Math.min(720, Number(backfillDraft) || 24));
+                  api('/feishu/config', payload).then(function (r) {
+                    notify(r && r.ok ? (minuteTier ? '采集设置已保存（每 ' + payload.pollMinutes + ' 分钟）' : '采集设置已保存（每 ' + seconds + ' 秒）') : (r && r.error) || '保存失败');
                     load(true);
                   });
                 },
               }, '保存设置'),
               h(GhostButton, { onClick: function () { setSettingsOpen(false); } }, '收起设置'),
               h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '改完点「保存设置」才生效'),
+            ),
+            h(
+              'div',
+              { style: { width: '100%', fontSize: 10.5, lineHeight: 1.6, color: DC.dimmer } },
+              '采集用你的飞书身份（scope=user），无需把机器人拉进业务群；通知机器人只需进待办群发交互卡片。间隔越短越实时，注意飞书接口频率。',
             ),
             errorBanner,
           )
