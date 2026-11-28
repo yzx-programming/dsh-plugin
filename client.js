@@ -8657,10 +8657,10 @@ window.__ModuleLoader__.load({
           model: module.model || '',
         };
       });
-      var [meta, setMeta] = useState({ chats: [], presets: [] });
+      var [meta, setMeta] = useState({ chats: [], presets: [], modules: [] });
       var [chatQuery, setChatQuery] = useState('');
-      // '' = 全部群；其余为飞书群标签（没打标签的群用「未分组」）
-      var [labelFilter, setLabelFilter] = useState('');
+      // 业务模块分区块：记录被手动收起的区块 id（默认全展开）
+      var [collapsedSections, setCollapsedSections] = useState({});
       var [manualChat, setManualChat] = useState('');
       var [advanced, setAdvanced] = useState(false);
       var [saving, setSaving] = useState(false);
@@ -8675,7 +8675,9 @@ window.__ModuleLoader__.load({
         return api('/modules')
           .then(function (payload) {
             if (!alive.current || !payload || payload.ok === false) return;
-            setMeta({ chats: payload.chats || [], presets: payload.presets || [] });
+            // /modules 除了 chats/presets 还回全量 modules（含 match/chats/order），
+            // 绑群区按业务模块分区块要用它算群归属
+            setMeta({ chats: payload.chats || [], presets: payload.presets || [], modules: payload.modules || [] });
           })
           .catch(function () {});
       };
@@ -8836,34 +8838,70 @@ window.__ModuleLoader__.load({
       var groupChats = meta.chats.filter(function (row) {
         return row && row.type === 'group';
       });
+      // 搜索跨所有区块：群名 / chat_id 命中即可（标签有值也一起搜，飞书上通常是空的）
       var chatOptions = groupChats.filter(function (row) {
         if (!keyword) return true;
         if (String(row.name || '').toLowerCase().indexOf(keyword) >= 0) return true;
         if (String(row.chatId).toLowerCase().indexOf(keyword) >= 0) return true;
-        // 标签也参与搜索：输「QHR」能直接筛出打了该标签的群
         return labelsOf(row).some(function (label) { return label.toLowerCase().indexOf(keyword) >= 0; });
       });
-      // 标签胶囊：全部群标签去重汇总（保持出现顺序）；有群没打标签时补一枚「未分组」
-      var UNGROUPED_LABEL = '未分组';
-      var labelPalette = [];
-      var hasUngrouped = false;
-      groupChats.forEach(function (row) {
-        var labels = labelsOf(row);
-        if (!labels.length) hasUngrouped = true;
-        labels.forEach(function (label) {
-          if (labelPalette.indexOf(label) < 0) labelPalette.push(label);
+
+      // —— 业务模块分区块 ——
+      // 飞书客户端侧边栏的个人会话分组读不到（开放 API 的 labels 全空、也没有文件夹接口），
+      // 这里用业务模块的关键词 / 已有绑定近似还原：群名命中某模块 match、或已被某模块绑定 → 归该模块；
+      // 都不匹配 → 落到最后的「通用」区块，可手动勾到任意模块。
+      var moduleList = (meta.modules || [])
+        .filter(function (mod) { return mod && mod.id; })
+        .slice()
+        .sort(function (a, b) {
+          var ao = Number.isFinite(a.order) ? a.order : 999;
+          var bo = Number.isFinite(b.order) ? b.order : 999;
+          return ao - bo;
         });
+      // 群归属：当前编辑模块的绑定优先（刚勾上的群留在当前区块，不因群名命中别的关键词跑走），
+      // 其次按 order 找第一个「已绑定该群」或「关键词命中」的模块；general 只做兜底不参与归属
+      var sectionOf = function (row) {
+        if (form.id && form.chats.indexOf(row.chatId) >= 0) return form.id;
+        var name = String(row.name || '').toLowerCase();
+        for (var i = 0; i < moduleList.length; i += 1) {
+          var mod = moduleList[i];
+          if (mod.id === 'general') continue;
+          if (Array.isArray(mod.chats) && mod.chats.indexOf(row.chatId) >= 0) return mod.id;
+          var hit = (Array.isArray(mod.match) ? mod.match : []).some(function (kw) {
+            var k = String(kw || '').toLowerCase();
+            return !!k && name.indexOf(k) >= 0;
+          });
+          if (hit) return mod.id;
+        }
+        return 'general';
+      };
+      var sectionList = [];
+      var sectionIndex = {};
+      var addSection = function (id, name) {
+        if (sectionIndex[id]) return sectionIndex[id];
+        var sec = { id: id, name: name || id, rows: [], isGeneral: id === 'general' };
+        sectionIndex[id] = sec;
+        sectionList.push(sec);
+        return sec;
+      };
+      moduleList.forEach(function (mod) {
+        if (mod.id === 'general') return; // 通用永远是兜底区块，固定排最后
+        addSection(mod.id, mod.name || mod.id);
       });
-      if (hasUngrouped) labelPalette.push(UNGROUPED_LABEL);
-      // 选中的标签已不在列表里（刷新后标签被改）时不硬筛，回落成「全部」
-      var activeLabel = labelPalette.indexOf(labelFilter) >= 0 ? labelFilter : '';
-      var labelMatched = activeLabel
-        ? chatOptions.filter(function (row) {
-            var labels = labelsOf(row);
-            if (activeLabel === UNGROUPED_LABEL) return !labels.length;
-            return labels.indexOf(activeLabel) >= 0;
-          })
-        : chatOptions;
+      // 当前编辑模块可能还没进注册表（新建 / 刚改名），也给它留区块；但 general 始终排最后
+      if (form.id && form.id !== 'general') addSection(form.id, form.name || form.id);
+      addSection('general', '通用');
+      chatOptions.forEach(function (row) {
+        addSection(sectionOf(row), '').rows.push(row);
+      });
+      // 空区块不显示；当前编辑模块打高亮
+      var visibleSections = sectionList.filter(function (sec) {
+        sec.current = !!form.id && sec.id === form.id;
+        sec.bound = sec.rows.filter(function (row) {
+          return form.chats.indexOf(row.chatId) >= 0;
+        }).length;
+        return sec.rows.length > 0;
+      });
       // 已绑定但不在会话列表里的 chat_id 也列出来，免得看不见删不掉
       var extraChats = form.chats.filter(function (id) {
         return !chatIndex[id];
@@ -8914,7 +8952,7 @@ window.__ModuleLoader__.load({
         );
       };
 
-      // 常驻「已绑定」chips：不管搜索/标签筛选怎么变都看得见已选项，× 直接解绑
+      // 常驻「已绑定」chips：不管搜索/区块折叠怎么变都看得见已选项，× 直接解绑
       var boundChips = h(
         'div',
         { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
@@ -8924,7 +8962,7 @@ window.__ModuleLoader__.load({
           h('span', { style: { fontSize: 11, fontWeight: 620, color: DC.dim } }, '已绑定 (' + form.chats.length + ')'),
           form.chats.length
             ? null
-            : h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '还没绑定群，下面按标签选'),
+            : h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '还没绑定群，下面按业务模块区块选'),
         ),
         form.chats.length
           ? h(
@@ -8984,32 +9022,91 @@ window.__ModuleLoader__.load({
           : null,
       );
 
-      // 标签胶囊筛选：点中再点一次取消，回到全部群
-      var labelBar = labelPalette.length
+      // 业务模块分区块：标题 = 模块名 + 群数 + 已绑数，当前编辑模块标「当前」；
+      // 点标题行可折叠（群多时收起来），搜索时自动展开命中的区块
+      var sectionTitleStyle = function (sec) {
+        return {
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          width: '100%',
+          padding: '3px 4px',
+          border: 'none',
+          borderRadius: 6,
+          background: 'transparent',
+          cursor: 'pointer',
+          fontFamily: 'inherit',
+          textAlign: 'left',
+          color: sec.isGeneral ? DC.dimmer : sec.current ? DC.accent : DC.dim,
+        };
+      };
+      var sectionBlock = function (sec) {
+        // 搜索时强制展开：命中的群要能直接看见
+        var collapsed = !keyword && !!collapsedSections[sec.id];
+        var body = collapsed
+          ? null
+          : h(
+              'div',
+              { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+              sec.isGeneral
+                ? h(
+                    'div',
+                    { style: { fontSize: 10.3, color: DC.dimmer, padding: '0 4px 2px', lineHeight: 1.6 } },
+                    '未匹配任何业务关键词的群，可手动勾选绑到任意模块',
+                  )
+                : null,
+              h(
+                'div',
+                { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(220px, 100%), 1fr))', gap: 2 } },
+                sec.rows.map(function (row) {
+                  return chatRow(row, form.chats.indexOf(row.chatId) >= 0, false);
+                }),
+              ),
+            );
+        return h(
+          'div',
+          {
+            key: 'section:' + sec.id,
+            style: {
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 2,
+              border: '1px solid ' + (sec.current ? colorMix(DC.accent, 27) : DC.soft),
+              borderRadius: 8,
+              background: sec.current ? DC.accentSoft : 'transparent',
+              padding: '3px 5px',
+            },
+          },
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: function () {
+                setCollapsedSections(function (prev) {
+                  var next = Object.assign({}, prev);
+                  if (next[sec.id]) delete next[sec.id];
+                  else next[sec.id] = true;
+                  return next;
+                });
+              },
+              title: collapsed ? '展开「' + sec.name + '」' : '收起「' + sec.name + '」',
+              style: sectionTitleStyle(sec),
+            },
+            h(IconChevron, { size: 10, open: !collapsed, color: sec.isGeneral ? DC.dimmer : sec.current ? DC.accent : DC.dimmer }),
+            h('span', { style: { fontSize: 11.2, fontWeight: 620, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, sec.name),
+            h('span', { style: { fontSize: 10, color: DC.dimmer } }, sec.rows.length + ' 群'),
+            sec.bound ? h(Pill, { text: '已绑 ' + sec.bound, color: DC.accent, size: 9 }) : null,
+            sec.current ? h(Pill, { text: '当前', color: DC.accent, size: 9 }) : null,
+            h('span', { style: { flex: 1 } }),
+          ),
+          body,
+        );
+      };
+      var sectionBar = visibleSections.length
         ? h(
             'div',
-            { style: { display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' } },
-            h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '群标签'),
-            h(
-              GhostButton,
-              { active: !activeLabel, onClick: function () { setLabelFilter(''); }, title: '显示全部群' },
-              '全部',
-            ),
-            labelPalette.map(function (label) {
-              var active = activeLabel === label;
-              return h(
-                GhostButton,
-                {
-                  key: 'label:' + label,
-                  active: active,
-                  onClick: function () {
-                    setLabelFilter(active ? '' : label);
-                  },
-                  title: '只看含「' + label + '」标签的群',
-                },
-                label,
-              );
-            }),
+            { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+            visibleSections.map(sectionBlock),
           )
         : null;
 
@@ -9055,25 +9152,34 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { style: { display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 } },
-              h(TextInput, { value: chatQuery, placeholder: '搜群名 / chat_id / 标签', onChange: setChatQuery, style: { flex: 1, minWidth: 0 } }),
+              h(TextInput, { value: chatQuery, placeholder: '搜群名 / chat_id（跨区块过滤）', onChange: setChatQuery, style: { flex: 1, minWidth: 0 } }),
               h(GhostButton, { onClick: refreshChats, disabled: refreshing, title: '让宿主立刻采一轮飞书，新拉进机器人的群就会出现' }, refreshing ? '刷新中…' : '刷新'),
             ),
             boundChips,
-            labelBar,
             h(
               'div',
-              { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(220px, 100%), 1fr))', gap: 2, maxHeight: 220, overflowY: 'auto', border: '1px solid ' + DC.soft, borderRadius: 8, padding: 4 } },
-              extraChats.map(function (id) {
-                return chatRow(id, true, true);
-              }),
-              labelMatched.map(function (row) {
-                return chatRow(row, form.chats.indexOf(row.chatId) >= 0, false);
-              }),
-              !labelMatched.length && !chatOptions.length && !extraChats.length
+              { style: { display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 300, overflowY: 'auto', paddingRight: 2 } },
+              // 已绑定但会话列表里没有的 chat_id：单独一块置顶，免得看不见删不掉
+              extraChats.length
+                ? h(
+                    'div',
+                    { style: { display: 'flex', flexDirection: 'column', gap: 2, border: '1px solid ' + DC.soft, borderRadius: 8, padding: '3px 5px' } },
+                    h('span', { style: { fontSize: 10.3, color: DC.warn, padding: '0 4px' } }, '未采集到的绑定 (' + extraChats.length + ')'),
+                    h(
+                      'div',
+                      { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(220px, 100%), 1fr))', gap: 2 } },
+                      extraChats.map(function (id) {
+                        return chatRow(id, true, true);
+                      }),
+                    ),
+                  )
+                : null,
+              sectionBar,
+              !chatOptions.length && !extraChats.length
                 ? h('div', { style: { fontSize: 11.5, color: DC.dimmer, padding: 6 } }, '还没有已知群聊，点「刷新」采一轮飞书消息后再来')
                 : null,
-              !labelMatched.length && chatOptions.length
-                ? h('div', { style: { fontSize: 11.5, color: DC.dimmer, padding: 6 } }, '没有群匹配当前的搜索/标签筛选')
+              !chatOptions.length && groupChats.length
+                ? h('div', { style: { fontSize: 11.5, color: DC.dimmer, padding: 6 } }, '没有群匹配当前的搜索')
                 : null,
             ),
             h(
