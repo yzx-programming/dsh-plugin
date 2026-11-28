@@ -7090,7 +7090,7 @@ window.__ModuleLoader__.load({
                     'div',
                     { style: { display: 'flex', gap: 8, marginTop: 6, fontSize: 10.5, color: DC.dimmer, flexWrap: 'wrap', alignItems: 'center' } },
                     item.source.senderName ? h('span', null, item.source.senderName) : null,
-                    item.source.chatName ? h('span', null, item.source.chatName) : null,
+                    item.source.chatName && item.source.chatName !== item.source.senderName ? h('span', null, item.source.chatName) : null,
                     item.source.time ? h('span', null, new Date(item.source.time).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })) : null,
                     item.source.messageId && props.onOpenMessage
                       ? h(GhostButton, { onClick: function () { props.onOpenMessage(item.source.messageId); } }, '定位消息')
