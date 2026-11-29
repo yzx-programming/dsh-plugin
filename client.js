@@ -37,16 +37,20 @@ window.__ModuleLoader__.load({
       },
     };
 
-    function useSource(source) {
+    function useSource(source, select) {
       var sub = useCallback(
         function (listener) {
           return source.subscribe(listener);
         },
         [source],
       );
-      var get = useCallback(function () {
-        return source.getSnapshot();
-      }, [source]);
+      var get = useCallback(
+        function () {
+          var snapshot = source.getSnapshot();
+          return typeof select === 'function' ? select(snapshot) : snapshot;
+        },
+        [source, select],
+      );
       return react.useSyncExternalStore(sub, get, get);
     }
 
@@ -6001,6 +6005,8 @@ window.__ModuleLoader__.load({
     var PENDING_POLL_MS = 2000; // 面板打开时取 /loop/pending 的间隔
     var PENDING_WAIT_MS = 8000; // 等 binding + 输入口就绪的总超时
     var PENDING_WAIT_STEP = 250; // 就绪轮询步长
+    var PENDING_IDLE_TIMEOUT_MS = 60000; // 等「工作台可见 + 设置弹窗关闭」的总超时，超时就放弃这条
+    var PENDING_IDLE_STEP_MS = 250; // 等 UI 空闲的轮询步长
     // actionId → { phase: 'opening' | 'done' | 'failed', sessionId, error, attempts, at }
     // 放模块级而不是组件里：面板被 openSession 关掉再打开时，同一条待开请求不能再建一次会话。
     var pendingRecords = Object.create(null);
@@ -6034,6 +6040,111 @@ window.__ModuleLoader__.load({
       if (record.phase !== 'failed') return true;
       if (record.sessionId) return true;
       return (record.attempts || 0) >= 3;
+    }
+
+    // ---- 面板可见性 / 设置弹窗守卫
+    //
+    // 设置是宿主 settings-general 用 createPortal(document.body) 挂的全局遮罩，打开期间工作台仍挂载，
+    // 它自己的 2s /loop/pending 定时器若照常开会话（uiWorkspace.openSession → layout.selectPanel(null)），
+    // 就会把设置顶掉露出对话页；宿主还会在「主会话是空白会话」时把 onboarding 当新出现、主动 close() 设置。
+    // 所以闭环消费必须同时满足：工作台是当前主面板 + 没有设置弹窗在场。
+
+    /** 当前主面板 id；layout 服务缺失/读不到时返回 null。 */
+    function readActivePanelId() {
+      try {
+        var layout = RUNTIME && RUNTIME.layout;
+        var info = layout && layout.panelInfo;
+        var snapshot = info && typeof info.getSnapshot === 'function' ? info.getSnapshot() : null;
+        return snapshot && typeof snapshot.activePanelId === 'string' ? snapshot.activePanelId : null;
+      } catch (error) {
+        return null;
+      }
+    }
+
+    /**
+     * 工作台是不是当前主面板。读不到 layout 源（老外壳）时按「是」处理：WorkbenchHome 能渲染
+     * 本身就说明它是主面板条目，不能因为缺少可观测的 panelInfo 就永远不消费待开请求。
+     */
+    function workbenchPanelVisible() {
+      var layout = RUNTIME && RUNTIME.layout;
+      var info = layout && layout.panelInfo;
+      if (!info || typeof info.getSnapshot !== 'function') return true;
+      return readActivePanelId() === WORKBENCH_PANEL_ID;
+    }
+
+    /**
+     * 设置弹窗是否在场。选择器依据宿主实现：
+     * dsh-client-ui-settings-general/lib/client.js:290 给设置面板挂 `data-shortcut-modal="settings"`
+     * （同一个属性也用于快捷键编辑弹窗 dsh-client-ui-shortcuts/lib/client.js:396 与通用 Modal
+     * dsh-client-ui-primitives/lib/index.js:5226），所以按值精确匹配，不用模糊的 `[data-shortcut-modal]`
+     * ——否则快捷键编辑弹窗开着也会白白跳过一轮。React 的 `data-*` 渲染成同名 HTML 属性，querySelector 可直查。
+     */
+    var SETTINGS_MODAL_SELECTOR = '[data-shortcut-modal="settings"]';
+    function isSettingsModalOpen() {
+      try {
+        if (typeof document === 'undefined' || !document || typeof document.querySelector !== 'function') return false;
+        return !!document.querySelector(SETTINGS_MODAL_SELECTOR);
+      } catch (error) {
+        return false;
+      }
+    }
+
+    /**
+     * 现在是否适合消费待开请求（建会话 / 切面板）：没有设置弹窗压着，
+     * 且主面板要么是工作台、要么本来就是对话页（activePanelId === null）。
+     * 放行 null 是为了串行队列：第一条 openSession 后主面板就切回对话（WorkbenchHome 卸载），
+     * 同批的第二条若还死等工作台可见会一直等到超时；而「切到对话」正是这条链本来要做的事。
+     * 真正不能动的是别的全局面板（activePanelId 是其他 id）与设置弹窗。
+     */
+    function pendingUiIdle() {
+      if (isSettingsModalOpen()) return false;
+      var panelId = readActivePanelId();
+      return panelId === null || panelId === WORKBENCH_PANEL_ID;
+    }
+
+    /** React 侧订阅 layout.panelInfo.activePanelId（源缺失时返回 null = 未知/老外壳）。 */
+    var pickPanelActiveId = function (info) {
+      return info && typeof info.activePanelId === 'string' ? info.activePanelId : null;
+    };
+    function usePanelActiveId() {
+      var source = (RUNTIME && RUNTIME.layout && RUNTIME.layout.panelInfo) || EMPTY_SOURCE;
+      return useSource(source, pickPanelActiveId);
+    }
+
+    var nowFn = function () {
+      return Date.now();
+    };
+
+    /**
+     * 等 UI 空闲（见 pendingUiIdle）。设置页开着 / 面板被切走时一直等，最多 PENDING_IDLE_TIMEOUT_MS。
+     * @returns Promise<boolean> 空闲了 resolve(true)，超时 resolve(false)——调用方负责 mark failed。
+     */
+    function whenUiIdle(options) {
+      var opts = options || {};
+      var timeoutMs = Number(opts.timeoutMs) >= 0 ? Number(opts.timeoutMs) : PENDING_IDLE_TIMEOUT_MS;
+      var stepMs = Number(opts.stepMs) > 0 ? Number(opts.stepMs) : PENDING_IDLE_STEP_MS;
+      var isIdle = typeof opts.isIdle === 'function' ? opts.isIdle : pendingUiIdle;
+      var deadline = nowFn() + timeoutMs;
+      return new Promise(function (resolve) {
+        var attempt = function () {
+          var idle = false;
+          try {
+            idle = !!isIdle();
+          } catch (error) {
+            idle = false;
+          }
+          if (idle) {
+            resolve(true);
+            return;
+          }
+          if (nowFn() >= deadline) {
+            resolve(false);
+            return;
+          }
+          setTimeout(attempt, stepMs);
+        };
+        attempt();
+      });
     }
 
     /** 闭环开会话时挂预设用的 Remote namespace：用 ctx.get 拿，老外壳没挂时优雅降级（跳过预设，不拖垮整条链）。 */
@@ -6111,8 +6222,13 @@ window.__ModuleLoader__.load({
       });
     }
 
-    /** 消费一条待开请求（整条链；失败只记结果，不抛给调用方）。 */
-    function openPendingItem(item) {
+    /**
+     * 消费一条待开请求（整条链；失败只记结果，不抛给调用方）。
+     * @param item 宿主 pendingOpen。
+     * @param options 仅测试用：{ idleTimeoutMs, idleStepMs, isIdle } 覆写等 UI 空闲的参数。
+     */
+    function openPendingItem(item, options) {
+      var opts = options || {};
       var actionId = String((item && item.actionId) || '');
       if (!actionId) return Promise.resolve({});
       var sessions = RUNTIME && RUNTIME.sessions;
@@ -6125,8 +6241,20 @@ window.__ModuleLoader__.load({
       recordPending(actionId, { phase: 'opening', error: '', attempts: ((pendingRecords[actionId] && pendingRecords[actionId].attempts) || 0) + 1 });
       var sessionId = '';
       var warning = '';
+      var idleWait = function () {
+        return whenUiIdle({
+          timeoutMs: opts.idleTimeoutMs,
+          stepMs: opts.idleStepMs,
+          isIdle: opts.isIdle,
+        });
+      };
       return Promise.resolve()
-        .then(function () {
+        // 建会话之前也要等：设置弹窗开着时 sessions.create 先把主会话换成新的空白会话，
+        // 宿主 settings-general 就会把 onboarding 当新出现并 close() 设置（闪烁的更狠一层）。
+        // 先等 UI 空闲，既不建会话也不切面板。
+        .then(idleWait)
+        .then(function (idle) {
+          if (!idle) throw new Error('工作台一直不可见或有设置弹窗挡着，已放弃这条待开请求');
           // 工作区优先：session.create 不允许 workspaceId 与 cwd 同传；
           // 都没配时交 { } 给外壳默认工作区
           var workspaceId = String(item.workspaceId || '');
@@ -6154,7 +6282,16 @@ window.__ModuleLoader__.load({
           });
         })
         .then(function () {
-          if (RUNTIME.uiWorkspace && typeof RUNTIME.uiWorkspace.openSession === 'function') RUNTIME.uiWorkspace.openSession(sessionId);
+          // 设置弹窗开着时不要开会话：openSession → layout.selectPanel(null) 会把设置遮罩顶掉露出对话页。
+          // 统一走 whenUiIdle：设置页开着就一直等，关掉后自动继续（最多 60s，超时按失败收尾）。
+          return idleWait().then(function (idle) {
+            if (!idle) throw new Error('工作台一直不可见或有设置弹窗挡着，已放弃打开这条会话');
+            if (RUNTIME.uiWorkspace && typeof RUNTIME.uiWorkspace.openSession === 'function') RUNTIME.uiWorkspace.openSession(sessionId);
+            // openSession('reveal') 内部通常已经 selectPanel(null) 切回对话；只有它没切、主面板还占着时才补一刀
+            if (readActivePanelId() !== null && RUNTIME.layout && typeof RUNTIME.layout.selectPanel === 'function') {
+              RUNTIME.layout.selectPanel(null);
+            }
+          });
         })
         .then(function () {
           // 预填失败不算整条链失败：会话已经开好，仍然要 track（否则动作卡在 opening，turn/end 也收不到）。
@@ -11206,6 +11343,11 @@ window.__ModuleLoader__.load({
       }, [loadShellAuto, loadShellItems, loadShellLoop]);
       // 闭环待开请求：面板打开时每 2 秒取一次 /loop/pending，按顺序把 opening 态落成「新会话 + 预设 + 预填」。
       // 单独一条定时器（不和 12s 的共享轮询混），因为卡片点了「去完成」后要尽快开会话。
+      // WorkbenchHome 在切到其他主面板/打开设置时仍然挂载，所以定时器只在「工作台是当前主面板」时才开：
+      // 设置是全局遮罩，底下的工作台若照常开会话会把设置顶掉（见 openPendingItem 里的 whenUiIdle）。
+      var panelActiveId = usePanelActiveId();
+      var workbenchVisible =
+        !RUNTIME || !RUNTIME.layout || !RUNTIME.layout.panelInfo || panelActiveId === WORKBENCH_PANEL_ID;
       var pendingAlive = useRef(true);
       var pendingTimer = useRef(null);
       var flash = function (message) {
@@ -11215,35 +11357,51 @@ window.__ModuleLoader__.load({
           if (pendingAlive.current) setToast('');
         }, 3800);
       };
-      var loadPending = useCallback(function () {
-        return api('/loop/pending')
-          .then(function (payload) {
-            if (!pendingAlive.current || !payload || payload.ok === false) return;
-            var list = Array.isArray(payload.pending) ? payload.pending : [];
-            if (!list.length) return;
-            return consumePending(list, function (result) {
-              if (!pendingAlive.current) return;
-              if (result && result.error) {
-                flash('闭环开会话失败：' + result.error);
-                return;
-              }
-              if (result && result.warning) flash(result.warning);
-              // 会话已切过去（openSession 会关掉面板），这里只需把共享快照对齐
-              loadShellLoop();
-            });
-          })
-          .catch(function () {});
-      }, [loadShellLoop]);
-      useEffect(function () {
-        pendingAlive.current = true;
-        loadPending();
-        pendingTimer.current = setInterval(loadPending, PENDING_POLL_MS);
-        return function () {
-          pendingAlive.current = false;
-          if (pendingTimer.current) clearInterval(pendingTimer.current);
-          pendingTimer.current = null;
-        };
-      }, [loadPending]);
+      var loadPending = useCallback(
+        function () {
+          // 设置弹窗开着时整轮跳过：不取 /loop/pending，更不消费（消费会 openSession 顶掉设置，
+          // 宿主随后还会把空白主会话当 onboarding 主动 close 设置 → 界面在设置/对话之间闪）。
+          if (isSettingsModalOpen()) return Promise.resolve();
+          return api('/loop/pending')
+            .then(function (payload) {
+              if (!pendingAlive.current || !payload || payload.ok === false) return;
+              var list = Array.isArray(payload.pending) ? payload.pending : [];
+              if (!list.length) return;
+              return consumePending(list, function (result) {
+                if (!pendingAlive.current) return;
+                if (result && result.error) {
+                  flash('闭环开会话失败：' + result.error);
+                  return;
+                }
+                if (result && result.warning) flash(result.warning);
+                // 会话已切过去（openSession 会关掉面板），这里只需把共享快照对齐
+                loadShellLoop();
+              });
+            })
+            .catch(function () {});
+        },
+        [loadShellLoop],
+      );
+      useEffect(
+        function () {
+          if (!workbenchVisible) {
+            // 主面板被切走：清掉计时器也不消费，回来时 effect 重跑会立刻补一次
+            pendingAlive.current = false;
+            if (pendingTimer.current) clearInterval(pendingTimer.current);
+            pendingTimer.current = null;
+            return undefined;
+          }
+          pendingAlive.current = true;
+          loadPending();
+          pendingTimer.current = setInterval(loadPending, PENDING_POLL_MS);
+          return function () {
+            pendingAlive.current = false;
+            if (pendingTimer.current) clearInterval(pendingTimer.current);
+            pendingTimer.current = null;
+          };
+        },
+        [loadPending, workbenchVisible],
+      );
       var [focusOpenState, setFocusOpenState] = useState(function () {
         try {
           return localStorage.getItem('aiw.focus.open') !== '0';
@@ -12315,6 +12473,14 @@ window.__ModuleLoader__.load({
       consumePending: consumePending,
       openPendingItem: openPendingItem,
       pendingRecords: pendingRecords,
+      pendingSkip: pendingSkip,
+      // 设置闪烁守卫（纯函数，vm 桩测试直接调）：面板可见性 / 设置弹窗 / 等 UI 空闲
+      readActivePanelId: readActivePanelId,
+      workbenchPanelVisible: workbenchPanelVisible,
+      isSettingsModalOpen: isSettingsModalOpen,
+      pendingUiIdle: pendingUiIdle,
+      whenUiIdle: whenUiIdle,
+      SETTINGS_MODAL_SELECTOR: SETTINGS_MODAL_SELECTOR,
       loopMeta: loopMeta,
       TodoLine: TodoLine,
       ModuleAdmin: ModuleAdmin,
