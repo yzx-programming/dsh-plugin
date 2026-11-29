@@ -12,7 +12,7 @@ DSH 桌面端的个人工作台：把飞书里的消息按「业务模块」归�
 
 ## 二、双列导航
 
-左侧第一列只放业务线：「业务线」分组下是 **全部** + 各启用模块（QHR/消息中台/…，带未读角标），分组下方是工具项 **搜索 / 笔记 / 保险箱**，底部「模块管理」。
+左侧第一列只放业务线：「业务线」分组下是 **全部** + 各启用模块（QHR/消息中台/…，带未读角标），分组下方是工具项 **搜索 / 笔记 / 保险箱 / 经验库**，底部「模块管理」。
 
 - **全部**：不出第二列，直接显示**概览大屏仪表盘**——统计磁贴（未读/未完成待办/今日到期/P0/事项总数/闭环待处理）+ 业务模块卡片网格（点卡进模块）+ 重要事项面板 + 闭环待处理面板 + 最近会话。
 - **具体业务线**：选中后出现第二列子菜单，内容按模块筛选：
@@ -25,7 +25,7 @@ DSH 桌面端的个人工作台：把飞书里的消息按「业务模块」归�
 | AI 对话 | 只列 `ai-workbench:<module>:` 前缀的会话，点开看每一轮摘要 |
 | 设置 | 绑定会话、匹配关键词、watchAll、预设、闭环等模块级配置 |
 
-- **搜索 / 笔记 / 保险箱**：点第一列直接出对应内容，不出第二列。
+- **搜索 / 笔记 / 保险箱 / 经验库**：点第一列直接出对应内容，不出第二列。
 
 ## 三、watchAll 全量监听与事项专区
 
@@ -60,7 +60,19 @@ DSH 桌面端的个人工作台：把飞书里的消息按「业务模块」归�
 
 **飞书 @bot 对话**：dsh-feishu 自带对话桥，在飞书里 @机器人 即可开一个 DSH 会话并流式回写。工作台在启动时注入预设路由：会话 → 业务模块（`moduleOfChat`），命中模块就用它的 `preset`/`cwd`；群名查不到按 chatId 兜底，都不命中交回 dsh-feishu 的 `bridge.defaultPreset`。
 
-## 七、数据文件（`~/.dsh/ai-workbench/`）
+## 七、经验记忆（MVP）
+
+闭环验收（review → sent）成功后自动沉淀一条经验，供以后同类问题召回；**文件是真身，SQLite 只是索引**。
+
+- **落盘**：`<经验库根目录>/<业务模块>/<问题类型>/<YYYY-MM-DD>/exp_<12hex>.md`，根目录默认 `E:/knowledge`，配置在 `~/.dsh/ai-workbench/experience-config.json`（`{ root }`，在「经验库」页可改，改完自动重建索引）。
+- **md 结构**：YAML front-matter（id/title/module/category/date/tags/todo_id/action_id/outcome/recur_count/files/created）+ 正文 `## 现象 / ## 根因 / ## 解法 / ## 命令 / ## 涉及文件 / ## 标签`。可以手改、进 git、同步到别的机器。
+- **索引**：`workbench.db` 的 `experiences` + `experiences_fts`（trigram，中文免分词；≥3 字走 MATCH，<3 字 LIKE 兜底）。启动时按 mtime 增量重建一次，也可在页面点「重建索引」。
+- **提炼（纯规则，不调 AI）**：解法=`action.answer`；命令=抽 ```` ``` ```` 代码块；标签=单号（NO.04782）/表名/错误码/模块/分类/文件名；文件=会话轨迹里写/改类工具的路径；根因留空（阶段 2 再上 AI 归纳）。
+- **幂等**：同 `todo_id + action_id` 再沉淀只更新解法、`recur_count + 1`，md 末尾追加 `## 复发 #N` 段。
+- **召回**：`GET /ai-workbench/api/experience/search|related`；`relatedExperiences` 通过 `feishuChannel.setExperienceResolver(fn)` 注入给 dsh-feishu，在 @bot prompt 里带 top-3（≤600 token，失败静默跳过）。
+- **降级**：SQLite/FTS5 不可用时照写文件，检索与列表返回空，闭环不受影响。
+
+## 八、数据文件（`~/.dsh/ai-workbench/`）
 
 | 文件 | 内容 |
 | --- | --- |
@@ -69,16 +81,17 @@ DSH 桌面端的个人工作台：把飞书里的消息按「业务模块」归�
 | `feishu-messages.json` / `feishu-triage.json` | 采集到的飞书消息与分析结果 |
 | `feishu-drafts.json` | AI 回复草稿（「交给 AI」的人工审阅链路走这里；交互卡片闭环的正文存在 action.answer） |
 | `todos.json` / `notes/<名字>.md` / `vault.json` | 待办、笔记、保险箱 |
-| `workbench.db` | 搜索用的 SQLite 索引 |
+| `workbench.db` | 搜索用的 SQLite 索引（含经验库 `experiences` / `experiences_fts`） |
+| `experience-config.json` | 经验库根目录（默认 `E:/knowledge`） |
 | `client-errors.log` | 浏览器端报错现场（黑屏排查用） |
 
-## 八、其他
+## 九、其他
 
 - 网址导航的界面已经下线（`links.json` 和接口还在，磁贴图标代理 `/ai-workbench/api/icon?u=<网址>` 仍在：宿主先抓站点的 favicon，抓不到退到 DuckDuckGo / Google，再不行按首字母生成；按站点缓存 6 小时，失败缓存 30 分钟）。
 - 图标必须走宿主代理：浏览器直连别人家的 favicon 会被 ORB 拦掉，内网系统 302 到登录页还会返回一张 HTML。
 - 会话摘要（概览的最近对话、对话页右栏）只讲做了什么功能、不列文件名；临时脚本（`_xxx.mjs`）和被删掉的文件不计入「动过的文件」。
 
-## 九、装 / 卸与开发循环
+## 十、装 / 卸与开发循环
 
 ```bash
 # 插件已 link 进 profile：改 client.js 刷新页面即可；改 lib/*.js 需重载插件行

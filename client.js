@@ -1531,6 +1531,25 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function IconBook(props) {
+      return h(
+        'svg',
+        {
+          width: props.size || 14,
+          height: props.size || 14,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: props.color || 'currentColor',
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          style: { display: 'block', flex: '0 0 auto' },
+        },
+        h('path', { d: 'M4 5.2c0-.7.6-1.2 1.3-1.1L11 4.6v15l-5.7-.5A1.3 1.3 0 0 1 4 17.8z' }),
+        h('path', { d: 'M20 5.2c0-.7-.6-1.2-1.3-1.1L13 4.6v15l5.7-.5a1.3 1.3 0 0 0 1.3-1.3z' }),
+      );
+    }
+
     function SectionTitle(props) {
       return h(
         'div',
@@ -7878,6 +7897,575 @@ window.__ModuleLoader__.load({
       );
     }
 
+    // -------------------------------------------------------------- 经验库
+    //
+    // 闭环 sent 后自动沉淀的经验（文件在经验库根目录，索引在 workbench.db）。
+    // 这一版是只读浏览 + 检索 + 标记过时/删除 + 根目录配置，编辑留给阶段 2。
+
+    var EXP_CATEGORIES = [
+      { key: 'bug', label: '报错故障' },
+      { key: 'ask', label: '提问求助' },
+      { key: 'need', label: '需求排期' },
+      { key: 'notice', label: '通知同步' },
+      { key: 'other', label: '其他' },
+    ];
+
+    function ExperienceView(props) {
+      var notify = function (message) {
+        if (props.notify) props.notify(message);
+      };
+      var [state, setState] = useState({
+        status: 'loading',
+        rows: [],
+        total: 0,
+        page: 0,
+        pages: 0,
+        root: (props.data && props.data.experienceRoot) || '',
+        modules: (props.data && props.data.modules && props.data.modules.modules) || [], // moduleStore.read() 的 {modules:[...]}
+        error: '',
+      });
+      var [moduleF, setModuleF] = useState('');
+      var [categoryF, setCategoryF] = useState('');
+      var [dateF, setDateF] = useState('');
+      var [query, setQuery] = useState('');
+      var [debounced, setDebounced] = useState('');
+      var [page, setPage] = useState(0);
+      var [picked, setPicked] = useState(null); // { id, title, content, path, folder, row }
+      var [detailStatus, setDetailStatus] = useState('idle');
+      var [feedback, setFeedback] = useState(null); // { kind, text }
+      var [rootDraft, setRootDraft] = useState('');
+      var [configOpen, setConfigOpen] = useState(false);
+      var [busy, setBusy] = useState('');
+      var alive = useRef(true);
+      var seqRef = useRef(0);
+      var pickedRef = useRef('');
+
+      // 换筛选/敲字落定：回第一页
+      useEffect(function () {
+        setPage(0);
+      }, [moduleF, categoryF, dateF, debounced]);
+      useEffect(
+        function () {
+          var timer = setTimeout(function () {
+            setDebounced(query.trim());
+          }, 260);
+          return function () {
+            clearTimeout(timer);
+          };
+        },
+        [query],
+      );
+
+      var load = useCallback(
+        function (quiet) {
+          var seq = ++seqRef.current;
+          var params = ['page=' + encodeURIComponent(String(page)), 'pageSize=30'];
+          if (moduleF) params.push('module=' + encodeURIComponent(moduleF));
+          if (categoryF) params.push('category=' + encodeURIComponent(categoryF));
+          if (dateF) params.push('date=' + encodeURIComponent(dateF));
+          if (debounced) params.push('q=' + encodeURIComponent(debounced));
+          if (!quiet) {
+            setState(function (prev) {
+              return Object.assign({}, prev, { status: 'loading', error: '' });
+            });
+          }
+          return api('/experience/list?' + params.join('&'))
+            .then(function (payload) {
+              if (!alive.current || seq !== seqRef.current) return null;
+              setState({
+                status: 'ready',
+                rows: (payload && Array.isArray(payload.rows) ? payload.rows : []).map(function (row) {
+                  return Object.assign({}, row, { date: row.date || '' });
+                }),
+                total: Number((payload && payload.total) || 0),
+                page: Number((payload && payload.page) || 0),
+                pages: Number((payload && payload.pages) || 0),
+                root: String((payload && payload.root) || ''),
+                modules: (payload && payload.modules) || [],
+                error: '',
+              });
+              if (!rootDraft && payload && payload.root) setRootDraft(String(payload.root));
+              return payload;
+            })
+            .catch(function (error) {
+              if (!alive.current || seq !== seqRef.current) return null;
+              var message = String((error && error.message) || error);
+              setState(function (prev) {
+                return Object.assign({}, prev, { status: prev.rows.length ? 'ready' : 'error', error: message });
+              });
+              return null;
+            });
+        },
+        [page, moduleF, categoryF, dateF, debounced],
+      );
+
+      useEffect(
+        function () {
+          alive.current = true;
+          load(false);
+          return function () {
+            alive.current = false;
+          };
+        },
+        [load],
+      );
+
+      var openRow = function (row) {
+        if (!row || !row.id) return;
+        pickedRef.current = row.id;
+        setPicked({ id: row.id, title: row.title || '', content: '', path: row.path || '', folder: '', row: row });
+        setDetailStatus('loading');
+        api('/experience/file?id=' + encodeURIComponent(row.id))
+          .then(function (payload) {
+            if (pickedRef.current !== row.id) return;
+            if (!payload || !payload.ok) {
+              setDetailStatus('error');
+              setPicked(function (prev) {
+                return prev ? Object.assign({}, prev, { error: (payload && payload.error) || '读不出来' }) : prev;
+              });
+              return;
+            }
+            setDetailStatus('ready');
+            setPicked({
+              id: row.id,
+              title: (payload.row && payload.row.title) || row.title || '',
+              content: String(payload.content || ''),
+              path: String(payload.path || row.path || ''),
+              folder: String(payload.folder || ''),
+              absolutePath: String(payload.absolutePath || ''),
+              row: payload.row || row,
+            });
+          })
+          .catch(function (error) {
+            if (pickedRef.current !== row.id) return;
+            setDetailStatus('error');
+            setPicked(function (prev) {
+              return prev ? Object.assign({}, prev, { error: String((error && error.message) || error) }) : prev;
+            });
+          });
+      };
+
+      var setStale = function (row, stale) {
+        if (!row || !row.id) return;
+        setBusy('stale:' + row.id);
+        setFeedback(null);
+        api('/experience/stale', { id: row.id, stale: !!stale })
+          .then(function (payload) {
+            if (!payload || !payload.ok) throw new Error((payload && payload.error) || '标记失败');
+            setFeedback({ kind: 'ok', text: stale ? '已标记为过时，检索时不再召回' : '已恢复为可用经验' });
+            setState(function (prev) {
+              return Object.assign({}, prev, {
+                rows: prev.rows.map(function (item) {
+                  return item.id === row.id ? Object.assign({}, item, { stale: stale ? 1 : 0 }) : item;
+                }),
+              });
+            });
+            setPicked(function (prev) {
+              return prev && prev.id === row.id ? Object.assign({}, prev, { row: Object.assign({}, prev.row, { stale: stale ? 1 : 0 }) }) : prev;
+            });
+          })
+          .catch(function (error) {
+            setFeedback({ kind: 'err', text: String((error && error.message) || error) });
+          })
+          .then(function () {
+            setBusy('');
+          });
+      };
+
+      var removeRow = function (row) {
+        if (!row || !row.id) return;
+        setBusy('del:' + row.id);
+        setFeedback(null);
+        api('/experience/delete', { id: row.id })
+          .then(function (payload) {
+            if (!payload || !payload.ok) throw new Error((payload && payload.error) || '删除失败');
+            setFeedback({ kind: 'ok', text: '已删除文件与索引' });
+            if (picked && picked.id === row.id) {
+              pickedRef.current = '';
+              setPicked(null);
+              setDetailStatus('idle');
+            }
+            load(true);
+          })
+          .catch(function (error) {
+            setFeedback({ kind: 'err', text: String((error && error.message) || error) });
+          })
+          .then(function () {
+            setBusy('');
+          });
+      };
+
+      var runReindex = function () {
+        setBusy('reindex');
+        setFeedback({ kind: 'saving', text: '正在扫目录重建索引…' });
+        api('/experience/reindex', {})
+          .then(function (payload) {
+            if (!payload || !payload.ok) throw new Error((payload && payload.error) || '重建失败');
+            setFeedback({
+              kind: 'ok',
+              text: '索引已重建：扫到 ' + (payload.files || 0) + ' 个文件，更新 ' + (payload.indexed || 0) + ' 条，清理 ' + (payload.pruned || 0) + ' 条',
+            });
+            load(true);
+          })
+          .catch(function (error) {
+            setFeedback({ kind: 'err', text: String((error && error.message) || error) });
+          })
+          .then(function () {
+            setBusy('');
+          });
+      };
+
+      var saveRoot = function () {
+        var next = String(rootDraft || '').trim();
+        if (!next) {
+          setFeedback({ kind: 'err', text: '经验库目录不能为空' });
+          return;
+        }
+        setBusy('config');
+        setFeedback({ kind: 'saving', text: '正在切换目录并重建索引…' });
+        api('/experience/config', { root: next })
+          .then(function (payload) {
+            if (!payload || !payload.ok) throw new Error((payload && payload.error) || '切换失败');
+            setFeedback({ kind: 'ok', text: '经验库目录已改为 ' + payload.root });
+            setConfigOpen(false);
+            setPicked(null);
+            setDetailStatus('idle');
+            load(false);
+          })
+          .catch(function (error) {
+            setFeedback({ kind: 'err', text: String((error && error.message) || error) });
+          })
+          .then(function () {
+            setBusy('');
+          });
+      };
+
+      var moduleName = function (id) {
+        var list = state.modules || [];
+        for (var i = 0; i < list.length; i += 1) if (list[i].id === id) return list[i].name || id;
+        return id || '通用';
+      };
+      var categoryLabelOf = function (key) {
+        for (var i = 0; i < EXP_CATEGORIES.length; i += 1) if (EXP_CATEGORIES[i].key === key) return EXP_CATEGORIES[i].label;
+        return key || '其他';
+      };
+      var dayOfRow = function (row) {
+        if (row.date) return row.date;
+        if (!row.created_at) return '';
+        try {
+          var d = new Date(row.created_at);
+          return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+        } catch (error) {
+          return '';
+        }
+      };
+
+      var toolbar = h(
+        'div',
+        { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', rowGap: 6 } },
+        h(
+          'select',
+          {
+            value: moduleF,
+            onChange: function (ev) { setModuleF(ev.target.value); },
+            title: '按业务模块筛选经验',
+            style: TOOL_SELECT_STYLE,
+          },
+          h('option', { key: 'all', value: '' }, '全部模块'),
+          (state.modules || []).map(function (mod) {
+            return h('option', { key: mod.id, value: mod.id }, mod.name || mod.id);
+          }),
+        ),
+        h(
+          'select',
+          {
+            value: categoryF,
+            onChange: function (ev) { setCategoryF(ev.target.value); },
+            title: '按问题类型筛选经验',
+            style: TOOL_SELECT_STYLE,
+          },
+          h('option', { key: 'all', value: '' }, '全部类型'),
+          EXP_CATEGORIES.map(function (cat) {
+            return h('option', { key: cat.key, value: cat.key }, cat.label);
+          }),
+        ),
+        h(TextInput, {
+          value: dateF,
+          type: 'date',
+          onChange: function (value) { setDateF(value); },
+          title: '按天筛选（目录里的 YYYY-MM-DD）',
+          style: { width: 138, fontSize: 11.5 },
+        }),
+        h(TextInput, {
+          value: query,
+          placeholder: '搜标题、现象、解法、标签…',
+          onChange: function (value) { setQuery(value); },
+          style: { flex: '1 1 170px', minWidth: 0, fontSize: 11.5 },
+        }),
+        dateF ? h(GhostButton, { onClick: function () { setDateF(''); } }, '清空日期') : null,
+        h('span', { style: { fontSize: 10.5, color: DC.dimmer, whiteSpace: 'nowrap' } }, '共 ' + state.total + ' 条'),
+      );
+
+      var rootBar = h(
+        'div',
+        {
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            flexWrap: 'wrap',
+            rowGap: 6,
+            padding: '7px 10px',
+            borderRadius: 10,
+            border: '1px solid ' + DC.soft,
+            background: DC.card,
+            fontSize: 11.5,
+          },
+        },
+        h(IconBook, { size: 13, color: DC.accent }),
+        h('span', { style: { color: DC.dimmer, flex: '0 0 auto' } }, '经验库根目录'),
+        h(
+          'span',
+          {
+            title: state.root || '',
+            style: { color: DC.dim, fontFamily: 'monospace', fontSize: 11.5, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 200px' },
+          },
+          state.root || '（读不到配置）',
+        ),
+        h(GhostButton, {
+          onClick: function () { setConfigOpen(!configOpen); setRootDraft(state.root || rootDraft); },
+          active: configOpen,
+          title: '修改经验库根目录（改完会重建索引）',
+        }, '修改目录'),
+        h(GhostButton, { onClick: runReindex, disabled: busy === 'reindex', title: '重新扫一遍经验库目录，按 mtime 增量更新索引' }, busy === 'reindex' ? '重建中…' : '重建索引'),
+        configOpen
+          ? h(
+              'div',
+              { style: { display: 'flex', gap: 6, alignItems: 'center', flex: '1 1 100%', flexWrap: 'wrap' } },
+              h(TextInput, {
+                value: rootDraft,
+                placeholder: '例如 E:/knowledge',
+                onChange: setRootDraft,
+                onKeyDown: function (event) { if (event.key === 'Enter') saveRoot(); },
+                style: { flex: '1 1 240px', minWidth: 0, fontSize: 11.5, fontFamily: 'monospace' },
+              }),
+              h(GhostButton, { onClick: saveRoot, disabled: busy === 'config', active: true }, busy === 'config' ? '切换中…' : '保存并重建'),
+            )
+          : null,
+      );
+
+      var listPanel = h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0, minHeight: 0, flex: '1 1 auto' } },
+        toolbar,
+        h(InlineFeedback, { status: feedback }),
+        state.status === 'error'
+          ? h(LoadErrorState, { title: '经验库读不出来', message: state.error, onRetry: function () { load(false); } })
+          : state.status === 'loading' && !state.rows.length
+            ? h(LoadingBlock, { label: '正在读经验库…', rows: 4 })
+            : null,
+        state.status !== 'error' && !state.rows.length
+          ? h(DarkEmptyState, {
+              title: state.total ? '这一页没有内容' : '还没有经验',
+              hint: state.total ? '回到第一页试试' : '闭环处理完待办、把答复发回原会话后，会自动沉淀一条经验到经验库目录',
+            })
+          : null,
+        (state.rows || []).length
+          ? h(
+              'div',
+              {
+                style: {
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                  flex: '1 1 auto',
+                  minHeight: 0,
+                  overflowY: 'auto',
+                  paddingRight: 2,
+                },
+              },
+              state.rows.map(function (row) {
+                var active = picked && picked.id === row.id;
+                var stale = !!row.stale;
+                return h(
+                  'button',
+                  {
+                    key: row.id,
+                    onClick: function () { openRow(row); },
+                    title: row.path || row.title,
+                    style: {
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 9,
+                      width: '100%',
+                      textAlign: 'left',
+                      border: '1px solid ' + (active ? colorMix(DC.accent, 30) : DC.soft),
+                      background: active ? DC.accentSoft : DC.card,
+                      borderRadius: 10,
+                      padding: '8px 10px',
+                      cursor: 'pointer',
+                      color: DC.text,
+                      fontFamily: 'inherit',
+                      opacity: stale ? 0.6 : 1,
+                    },
+                  },
+                  h(
+                    'div',
+                    { style: { flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 } },
+                    h(
+                      'div',
+                      { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' } },
+                      h('span', { style: { fontSize: 12.5, fontWeight: 620, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' } }, row.title || '(没标题)'),
+                      row.stale
+                        ? h(Pill, { color: DC.warn }, '已过时')
+                        : null,
+                      Number(row.recur_count) > 1 ? h(Pill, { color: DC.accent }, '复发 ×' + row.recur_count) : null,
+                    ),
+                    h(
+                      'div',
+                      { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 10.5, color: DC.dimmer } },
+                      h(Pill, { color: DC.running }, moduleName(row.module)),
+                      h(Pill, { color: DC.dim }, categoryLabelOf(row.category)),
+                      row.bizLabel && row.bizLabel !== moduleName(row.module) ? h(Pill, { color: DC.dimmer }, row.bizLabel) : null,
+                      h('span', null, dayOfRow(row)),
+                      h('span', null, row.path || ''),
+                    ),
+                    row.excerpt
+                      ? h('div', { style: { fontSize: 11.5, color: DC.dim, lineHeight: 1.55, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' } }, row.excerpt)
+                      : null,
+                  ),
+                  h(IconChevron, { size: 12, open: active }),
+                );
+              }),
+              h(Pager, {
+                total: state.total,
+                size: 30,
+                page: state.page,
+                onPage: function (next) { setPage(next); },
+              }),
+            )
+          : null,
+      );
+      var detailPanel = h(
+        'div',
+        {
+          style: {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            minWidth: 0,
+            minHeight: 0,
+            border: '1px solid ' + DC.soft,
+            borderRadius: 12,
+            background: DC.card,
+            padding: '10px 12px',
+          },
+        },
+        picked
+          ? h(
+              'div',
+              { style: { display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0 } },
+              h(
+                'div',
+                { style: { display: 'flex', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' } },
+                h(
+                  'div',
+                  { style: { flex: '1 1 200px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 } },
+                  h('span', { style: { fontSize: 13, fontWeight: 700, lineHeight: 1.4 } }, picked.title || '(没标题)'),
+                  h('span', { style: { fontSize: 10.5, color: DC.dimmer, fontFamily: 'monospace', overflowWrap: 'anywhere' } }, picked.path || ''),
+                ),
+                h(
+                  'div',
+                  { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                  h(GhostButton, {
+                    onClick: function () { setStale(picked.row, !(picked.row && picked.row.stale)); },
+                    disabled: busy === 'stale:' + picked.id,
+                    active: !(picked.row && picked.row.stale),
+                  }, picked.row && picked.row.stale ? '取消过时' : '标记过时'),
+                  h(GhostButton, {
+                    onClick: function () {
+                      try {
+                        if (navigator.clipboard) navigator.clipboard.writeText(picked.folder || picked.absolutePath || picked.path || '');
+                        notify('文件夹路径已复制：' + (picked.folder || picked.path || ''));
+                      } catch (error) {
+                        notify(picked.folder || picked.path || '');
+                      }
+                    },
+                    title: '只显示路径并复制，不调用系统文件管理器',
+                  }, '打开所在文件夹'),
+                  h(GhostButton, {
+                    tone: 'danger',
+                    onClick: function () { removeRow(picked.row); },
+                    disabled: busy === 'del:' + picked.id,
+                  }, busy === 'del:' + picked.id ? '删除中…' : '删除'),
+                  h(GhostButton, { onClick: function () { pickedRef.current = ''; setPicked(null); setDetailStatus('idle'); } }, '关闭'),
+                ),
+              ),
+              picked.folder
+                ? h('div', { style: { fontSize: 10.5, color: DC.dimmer, fontFamily: 'monospace', overflowWrap: 'anywhere' } }, picked.folder)
+                : null,
+              detailStatus === 'loading'
+                ? h(LoadingBlock, { label: '正在读 Markdown…', rows: 3 })
+                : detailStatus === 'error'
+                  ? h(LoadErrorState, { title: '这条经验读不出来', message: picked.error || '', onRetry: function () { openRow(picked.row); } })
+                  : h('pre', {
+                      style: {
+                        margin: 0,
+                        flex: '1 1 auto',
+                        minHeight: 260,
+                        maxHeight: 'calc(100vh - 250px)',
+                        overflow: 'auto',
+                        whiteSpace: 'pre-wrap',
+                        wordBreak: 'break-word',
+                        fontSize: 11.8,
+                        lineHeight: 1.7,
+                        color: DC.text,
+                        background: DC.card2,
+                        border: '1px solid ' + DC.soft,
+                        borderRadius: 9,
+                        padding: 12,
+                        fontFamily: 'inherit',
+                        boxSizing: 'border-box',
+                      },
+                    }, picked.content || '（空文件）'),
+            )
+          : h(DarkEmptyState, {
+              title: '左侧点一条经验看全文',
+              hint: '文件是真身：可以直接用编辑器改、用 git 管；改完点「重建索引」按 mtime 增量同步',
+            }),
+      );
+
+      return h(
+        'div',
+        {
+          style: {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+            flex: '1 1 auto',
+            minHeight: 0,
+          },
+        },
+        rootBar,
+        h(
+          'div',
+          {
+            className: 'aiw-experience-grid',
+            style: {
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(340px, 100%), 1fr))',
+              gap: 12,
+              alignItems: 'stretch',
+              flex: '1 1 auto',
+              minHeight: 0,
+            },
+          },
+          listPanel,
+          detailPanel,
+        ),
+      );
+    }
+
     // -------------------------------------------------------------- 密码保险箱
 
     function VaultView(props) {
@@ -10777,7 +11365,7 @@ window.__ModuleLoader__.load({
       var goById = function (id) {
         var key = String(id || '');
         if (key === 'home') return navigate({ kind: 'line', id: 'all' });
-        if (key === 'search' || key === 'notes' || key === 'vault' || key === 'classes') return navigate({ kind: 'util', id: key });
+        if (key === 'search' || key === 'notes' || key === 'vault' || key === 'classes' || key === 'experience') return navigate({ kind: 'util', id: key });
         if (key === 'feishu') return goFeishu();
         if (key === 'todos') return goTodo();
         if (key === 'sessions') {
@@ -10850,6 +11438,7 @@ window.__ModuleLoader__.load({
         { id: 'search', label: '搜索', icon: IconSearch },
         { id: 'notes', label: '笔记', icon: IconNote },
         { id: 'vault', label: '保险箱', icon: IconLock },
+        { id: 'experience', label: '经验库', icon: IconBook },
       ];
 
       // 第一列：业务线分组（全部 + 启用模块）+ 工具项 + 模块管理
@@ -11048,8 +11637,9 @@ window.__ModuleLoader__.load({
         : null;
 
       var tabKey = sel.kind + ':' + sel.id + (isModuleLine ? ':' + sub : '');
-      // 模块视图自己管滚动（消息/待办要撑满三栏），外层别再套一层滚动条
-      var subScrolls = isModuleLine;
+      // 模块视图自己管滚动（消息/待办要撑满三栏），外层别再套一层滚动条；
+      // 经验库同样是「左列表撑满、右详情自己滚」的布局，也交给视图自己管。
+      var subScrolls = isModuleLine || (sel.kind === 'util' && sel.id === 'experience');
 
       // 模块管理面板：全局注册表（新增模块、通知群、私聊路由）
       var adminPanel = adminOpen
@@ -11138,6 +11728,8 @@ window.__ModuleLoader__.load({
         } else if (sel.id === 'classes') {
           // 监听群聊分组：独立管理面板，不需要第二列
           body = h(GroupClassesPanel, { key: 'group-classes' });
+        } else if (sel.id === 'experience') {
+          body = h(ExperienceView, { key: 'experience', notify: notify });
         } else if (sel.id === 'notes') {
           body = h(NotesView, {
             data: data.state.data,
@@ -11381,6 +11973,7 @@ window.__ModuleLoader__.load({
                 title: '立刻拉一次飞书消息',
               }, '同步'),
               h(GhostButton, { onClick: function () { goFeishu({ toggleSettings: true }); }, title: '飞书采集设置' }, '设置'),
+          h(GhostButton, { onClick: function () { goById('experience'); }, title: '打开经验库：闭环沉淀的历史解法，可检索、标记过时' }, '经验库'),
               toast ? h('span', { style: { fontSize: 11.5, color: DC.accent, whiteSpace: 'nowrap' } }, toast) : null,
               h(GhostButton, { onClick: data.reload }, '刷新'),
             ),
@@ -11552,6 +12145,7 @@ window.__ModuleLoader__.load({
       GroupClassesPanel: GroupClassesPanel,
       DashboardView: DashboardView,
       NotesView: NotesView,
+      ExperienceView: ExperienceView,
       SessionsView: SessionsView,
       SearchView: SearchView,
       VaultView: VaultView,
