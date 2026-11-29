@@ -1516,7 +1516,7 @@ await wait(100);
 bridgeQ.dispose();
 fs.rmSync(questionRoot, { recursive: true, force: true });
 
-// ── 20. 群聊上下文：新话题自动注入一次 / 续聊不重复 / 显式指令强制拉取 ──
+// ── 20. 群聊上下文：默认不注入 / 显式指令才拉取（最多 30 条、不限时间窗）──
 const contextRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-context-'));
 fs.writeFileSync(
   path.join(contextRoot, 'config.json'),
@@ -1532,42 +1532,20 @@ contextChannel.contextRows = [
   { messageId: 'om_ctx_card', chatId: 'oc_ctx', msgType: 'interactive', text: '[卡片]', senderName: 'bot', time: now - 3 * 60 * 1000 },
 ];
 
-// 20a. 新话题首条：自动注入最近上下文（60 分钟内、跳过卡片、跳过当前消息）
+// 20a. 新话题首条：默认【不】拉群上下文
 const ctxCallsBefore = contextChannel.contextCalls.length;
 contextChannel.emitMessage(msg({ messageId: 'om_ctx_root', chatId: 'oc_ctx', text: '@_user_1 分析一下这个文件' }));
 await wait(250);
-assert.equal(contextChannel.contextCalls.length, ctxCallsBefore + 1, '新话题拉一次群上下文');
+assert.equal(contextChannel.contextCalls.length, ctxCallsBefore, '默认不拉群上下文');
 const ctxFollow = followups[followups.length - 1];
 const ctxText = String(ctxFollow.input.content[0].text);
-assert.ok(ctxText.startsWith('【群聊上下文'), '上下文拼在正文前：' + ctxText);
-assert.ok(ctxText.includes('刚上传了报告.pdf') && ctxText.includes('这个文件里第三段有问题'), '包含相近时间的历史消息');
-assert.ok(ctxText.includes('李四：') && ctxText.includes('王五：'), '格式：时间 发送人：内容');
-assert.ok(!ctxText.includes('两小时前的老消息'), '超过 60 分钟的消息不注入');
-assert.ok(!ctxText.includes('[卡片]'), '卡片消息不作为上下文');
-assert.ok(ctxText.includes('分析一下这个文件'), '用户提问保留在上下文之后');
+assert.ok(!ctxText.includes('【群聊上下文'), '默认不带上下文节：' + ctxText);
+assert.ok(ctxText.includes('分析一下这个文件'), '原提问保留');
 ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
 await wait(550);
 
-// 20b. 已有话题续聊：不重复注入
+// 20b. 显式指令：拉取最近 30 条（含 60 分钟以前的），跳过卡片/current
 const callsAfterFirst = contextChannel.contextCalls.length;
-contextChannel.emitMessage(
-  msg({
-    messageId: 'om_ctx_reply',
-    chatId: 'oc_ctx',
-    threadId: 'om_ctx_root',
-    text: '继续',
-    mentions: [],
-    time: now,
-  }),
-);
-await wait(250);
-assert.equal(contextChannel.contextCalls.length, callsAfterFirst, '续聊不重复拉上下文');
-const ctxReplyFollow = followups[followups.length - 1];
-assert.ok(!String(ctxReplyFollow.input.content[0].text).includes('【群聊上下文'), '续聊不带上下文节');
-ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
-await wait(550);
-
-// 20c. 显式指令：任何一轮都强制拉 20 条（时间窗放宽）
 contextChannel.emitMessage(
   msg({
     messageId: 'om_ctx_force',
@@ -1580,12 +1558,34 @@ contextChannel.emitMessage(
 );
 await wait(250);
 const forceCall = contextChannel.contextCalls[contextChannel.contextCalls.length - 1];
-assert.equal(contextChannel.contextCalls.length, callsAfterFirst + 1, '显式指令强制拉上下文');
-assert.ok(forceCall.limit >= 20, '显式指令按 20 条拉取：' + forceCall.limit);
+assert.equal(contextChannel.contextCalls.length, callsAfterFirst + 1, '显式指令才拉上下文');
+assert.equal(forceCall.limit, 35, '按 30 条拉取（+5 过滤余量）：' + forceCall.limit);
 const forceFollow = followups[followups.length - 1];
 const forceText = String(forceFollow.input.content[0].text);
 assert.ok(forceText.includes('【群聊上下文'), '显式指令注入上下文');
-assert.ok(forceText.includes('两小时前的老消息'), '显式指令不受 60 分钟时间窗限制');
+assert.ok(forceText.includes('两小时前的老消息'), '不受时间窗限制');
+assert.ok(forceText.includes('李四：') && forceText.includes('王五：'), '格式：时间 发送人：内容');
+assert.ok(!forceText.includes('[卡片]'), '卡片消息不作为上下文');
+assert.ok(forceText.includes('读取群消息上下文'), '原提问保留在上下文之后');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+
+// 20c. 续聊普通消息：仍然不注入
+const callsAfterForce = contextChannel.contextCalls.length;
+contextChannel.emitMessage(
+  msg({
+    messageId: 'om_ctx_reply',
+    chatId: 'oc_ctx',
+    threadId: 'om_ctx_root',
+    text: '继续',
+    mentions: [],
+    time: now,
+  }),
+);
+await wait(250);
+assert.equal(contextChannel.contextCalls.length, callsAfterForce, '续聊不拉上下文');
+const ctxReplyFollow = followups[followups.length - 1];
+assert.ok(!String(ctxReplyFollow.input.content[0].text).includes('【群聊上下文'), '续聊不带上下文节');
 ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
 await wait(550);
 
@@ -1595,15 +1595,15 @@ contextChannel.emitMessage(
   msg({
     messageId: 'om_ctx_fail',
     chatId: 'oc_ctx2',
-    text: '@_user_1 即使失败也要回答',
+    text: '@_user_1 读取群消息上下文 即使失败也要回答',
     time: now,
   }),
 );
 await wait(250);
 const failCtxFollow = followups[followups.length - 1];
-assert.equal(String(failCtxFollow.input.content[0].text), '即使失败也要回答', '上下文拉取失败时只保留正文');
-ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
-await wait(550);
+const failText = String(failCtxFollow.input.content[0].text);
+assert.ok(!failText.includes('【群聊上下文'), '上下文拉取失败时只保留正文');
+assert.ok(failText.includes('即使失败也要回答'), '失败时正文仍在');
 bridgeCtx.dispose();
 fs.rmSync(contextRoot, { recursive: true, force: true });
 

@@ -303,7 +303,7 @@ assert.deepEqual(lastFollow().input.content.map((b) => b.type), ['file'], '非�
 assert.equal(lastFollow().input.content[0].attachment.name, '报告.pdf');
 await endTurn();
 
-// ── 3) 群聊上下文 ────────────────────────────────────────────────
+// ── 3) 群聊上下文：默认不带，显式指令才拉（最多 30 条）─────────────
 const now = Date.now();
 channel.contextRows = [
   { messageId: 'om_ctx_old', msgType: 'text', text: '两小时前', senderName: '甲', time: now - 2 * 60 * 60 * 1000 },
@@ -311,46 +311,47 @@ channel.contextRows = [
   { messageId: 'om_ctx_b', msgType: 'post', text: '第三段有问题', senderName: '丙', time: now - 10 * 60 * 1000 },
   { messageId: 'om_ctx_card', msgType: 'interactive', text: '[卡片]', senderName: 'bot', time: now - 5 * 60 * 1000 },
 ];
-// 3a. 新话题首条注入一次（60 分钟内、跳过卡片）
+// 3a. 新话题首条：默认不注入
 const listBefore = channel.listCalls.length;
 channel.emit(base({ messageId: 'om_ctx_root', chatId: 'oc_ctx', text: '@_user_1 分析一下这个文件', time: now }));
 await wait(250);
-assert.equal(channel.listCalls.length, listBefore + 1, '新话题拉一次上下文');
+assert.equal(channel.listCalls.length, listBefore, '默认不拉上下文');
 const ctxText = String(lastFollow().input.content[0].text);
-assert.ok(ctxText.startsWith('【群聊上下文'), '上下文在正文前');
-assert.ok(ctxText.includes('乙：刚发的文件') && ctxText.includes('丙：第三段有问题'), '格式「时间 发送人：内容」');
-assert.ok(!ctxText.includes('两小时前'), '60 分钟外的消息不注入');
-assert.ok(!ctxText.includes('[卡片]'), '卡片消息被剔除');
-assert.ok(ctxText.endsWith('分析一下这个文件'), '原提问保留');
-assert.equal(channel.listCalls[channel.listCalls.length - 1].limit, 15, '自动模式请求 10+5 条');
+assert.ok(!ctxText.includes('【群聊上下文'), '默认不带上下文节');
+assert.ok(ctxText.includes('分析一下这个文件'), '原提问保留');
 await endTurn();
 
-// 3b. 续聊不重复
+// 3b. 续聊普通消息：也不注入
 const listAfterFirst = channel.listCalls.length;
 channel.emit(
   base({ messageId: 'om_ctx_cont', chatId: 'oc_ctx', threadId: 'om_ctx_root', text: '继续', mentions: [], time: now }),
 );
 await wait(250);
-assert.equal(channel.listCalls.length, listAfterFirst, '续聊不再拉上下文');
+assert.equal(channel.listCalls.length, listAfterFirst, '续聊不拉上下文');
 assert.ok(!String(lastFollow().input.content[0].text).includes('【群聊上下文'));
 await endTurn();
 
-// 3c. 显式指令强制 20 条（不受时间窗限制）
+// 3c. 显式指令：拉最近 30 条（不受时间窗限制）
 channel.emit(
   base({ messageId: 'om_ctx_force', chatId: 'oc_ctx', threadId: 'om_ctx_root', text: '读取群消息上下文', mentions: [], time: now }),
 );
 await wait(250);
-assert.equal(channel.listCalls.length, listAfterFirst + 1, '显式指令强制拉取');
-assert.equal(channel.listCalls[channel.listCalls.length - 1].limit, 25, '强制模式请求 20+5 条');
+assert.equal(channel.listCalls.length, listAfterFirst + 1, '显式指令才拉取');
+assert.equal(channel.listCalls[channel.listCalls.length - 1].limit, 35, '请求 30+5 条');
 const forceText = String(lastFollow().input.content[0].text);
-assert.ok(forceText.includes('两小时前'), '显式指令不受 60 分钟窗口限制');
+assert.ok(forceText.includes('【群聊上下文'), '注入上下文节');
+assert.ok(forceText.includes('两小时前'), '不受时间窗限制');
+assert.ok(!forceText.includes('[卡片]'), '卡片消息被剔除');
+assert.ok(forceText.includes('读取群消息上下文'), '原提问保留');
 await endTurn();
 
 // 3d. 拉取失败静默
 channel.listMessages = () => Promise.reject(new Error('list down'));
-channel.emit(base({ messageId: 'om_ctx_fail', chatId: 'oc_ctx2', text: '@_user_1 还是要答', time: now }));
+channel.emit(base({ messageId: 'om_ctx_fail', chatId: 'oc_ctx2', text: '@_user_1 读取群消息上下文 还是要答', time: now }));
 await wait(250);
-assert.equal(String(lastFollow().input.content[0].text), '还是要答', '上下文失败只保留正文');
+const failText = String(lastFollow().input.content[0].text);
+assert.ok(!failText.includes('【群聊上下文'), '上下文失败不注入');
+assert.ok(failText.includes('还是要答'), '上下文失败只保留正文');
 await endTurn();
 
 // ── 4) 交互卡片：点击后有反馈 ───────────────────────────────────
