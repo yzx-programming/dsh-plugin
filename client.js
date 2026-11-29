@@ -7047,6 +7047,51 @@ window.__ModuleLoader__.load({
       var dsec = function (label, node) {
         return h('div', { style: { marginTop: 12 } }, h('div', { style: { fontSize: 10.2, color: DC.dimmer, letterSpacing: 0.6, marginBottom: 4 } }, label), node);
       };
+      // 相似历史经验：只在详情面板打开一条待办时按需查一次（不随列表行发多余请求）。
+      // 文案参数用 id + summary：text 走服务端语义，id 用于切换待办时取消过期结果。
+      var [relatedExp, setRelatedExp] = useState({ todoId: '', status: 'idle', rows: [], error: '' });
+      // 连点两条待办时旧请求可能后到：只用「当前最新待办」的结果，避免把 A 的经验显示在 B 下面
+      var relatedReqRef = useRef('');
+      useEffect(
+        function () {
+          if (!selTodo) {
+            relatedReqRef.current = '';
+            setRelatedExp({ todoId: '', status: 'idle', rows: [], error: '' });
+            return;
+          }
+          var hit = null;
+          todos.forEach(function (r) {
+            if (r.id === selTodo) hit = r;
+          });
+          if (!hit && detailTodo && detailTodo.id === selTodo) hit = todoRowWithPatch(detailTodo);
+          if (!hit) return;
+          var text = String(hit.summary || hit.text || '').trim();
+          if (!text) {
+            relatedReqRef.current = '';
+            setRelatedExp({ todoId: selTodo, status: 'ready', rows: [], error: '' });
+            return;
+          }
+          var target = selTodo;
+          relatedReqRef.current = target;
+          setRelatedExp({ todoId: target, status: 'loading', rows: [], error: '' });
+          api('/experience/related?text=' + encodeURIComponent(text.slice(0, 200)) + '&limit=3')
+            .then(function (payload) {
+              if (relatedReqRef.current !== target) return;
+              setRelatedExp({
+                todoId: target,
+                status: 'ready',
+                rows: payload && Array.isArray(payload.rows) ? payload.rows : [],
+                error: '',
+              });
+            })
+            .catch(function (error) {
+              if (relatedReqRef.current !== target) return;
+              // 经验库不可用只在这个小卡片里提示，不打断待办详情
+              setRelatedExp({ todoId: target, status: 'error', rows: [], error: String((error && error.message) || error) });
+            });
+        },
+        [selTodo, detailTodo],
+      );
       var detailPanel = (function () {
         var item = null;
         todos.forEach(function (r) {
@@ -7130,6 +7175,60 @@ window.__ModuleLoader__.load({
           item.summary ? dsec('AI 摘要', h('div', { style: { fontSize: 12, color: DC.dim, lineHeight: 1.6 } }, item.summary)) : null,
           item.reason ? dsec('判断依据', h('div', { style: { fontSize: 11.6, color: DC.dimmer, lineHeight: 1.6 } }, item.reason)) : null,
           item.reply ? dsec('建议回复', h('div', { style: { fontSize: 12, color: DC.dim, lineHeight: 1.6 } }, item.reply)) : null,
+          // 相似历史经验：只在详情里出现；点一条跳到经验库页并打开该条（navigate util experience + openId）
+          relatedExp.status !== 'idle'
+            ? dsec(
+                '相似历史经验' + (relatedExp.status === 'ready' && relatedExp.rows.length ? ' ' + relatedExp.rows.length : ''),
+                relatedExp.status === 'loading'
+                  ? h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '正在找相似经验…')
+                  : relatedExp.status === 'error'
+                    ? h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '经验库暂时读不出来：' + relatedExp.error)
+                    : !relatedExp.rows.length
+                      ? h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '没有找到相似的历史经验')
+                      : h(
+                          'div',
+                          { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
+                          relatedExp.rows.map(function (exp) {
+                            return h(
+                              'button',
+                              {
+                                key: exp.id,
+                                onClick: function () {
+                                  if (props.goExperience) props.goExperience(exp.id);
+                                },
+                                title: '在经验库打开这条经验',
+                                style: {
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  gap: 2,
+                                  width: '100%',
+                                  textAlign: 'left',
+                                  border: '1px solid ' + DC.soft,
+                                  background: DC.card2,
+                                  borderRadius: 8,
+                                  padding: '6px 9px',
+                                  cursor: 'pointer',
+                                  color: DC.text,
+                                  fontFamily: 'inherit',
+                                },
+                              },
+                              h(
+                                'span',
+                                { style: { fontSize: 11.8, fontWeight: 600, lineHeight: 1.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                                exp.title || '(没标题)',
+                              ),
+                              h(
+                                'span',
+                                { style: { fontSize: 10.5, color: DC.dimmer, display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                                h(Pill, { color: DC.running }, exp.module || 'general'),
+                                h(Pill, { color: DC.dim }, categoryLabel(exp.category)),
+                                Number(exp.recur_count) > 1 ? h(Pill, { color: DC.accent }, '复发 ×' + exp.recur_count) : null,
+                              ),
+                            );
+                          }),
+                        ),
+              )
+            : null,
           item.source && item.source.quote
             ? dsec(
                 '来源消息',
@@ -7936,6 +8035,8 @@ window.__ModuleLoader__.load({
       var [rootDraft, setRootDraft] = useState('');
       var [configOpen, setConfigOpen] = useState(false);
       var [busy, setBusy] = useState('');
+      // 从「待办详情」的相似经验块跳过来时指定的经验 id：列表加载完自动打开它
+      var [focusId, setFocusId] = useState(String(props.openId || ''));
       var alive = useRef(true);
       var seqRef = useRef(0);
       var pickedRef = useRef('');
@@ -8044,6 +8145,63 @@ window.__ModuleLoader__.load({
             });
           });
       };
+
+      // 从待办详情跳进来的 target id：当前筛选/分页里找不到时按 id 单条补读（GET /experience/file）
+      var focusReqRef = useRef('');
+      // 已挂载时再次导航过来（props.openId 变化）：同步到 focusId，由下面的 effect 打开
+      useEffect(
+        function () {
+          if (props.openId) {
+            focusReqRef.current = '';
+            setFocusId(String(props.openId));
+          }
+        },
+        [props.openId],
+      );
+      useEffect(
+        function () {
+          if (!focusId) return;
+          if (alive.current === false) return;
+          var inPage = false;
+          (state.rows || []).forEach(function (row) {
+            if (row.id === focusId) inPage = true;
+          });
+          if (inPage) {
+            var hit = (state.rows || []).filter(function (row) { return row.id === focusId; })[0];
+            if (hit && pickedRef.current !== focusId) openRow(hit);
+            setFocusId('');
+            return;
+          }
+          // 列表还没加载完（loading）就等下一轮；加载完仍没有 → 按 id 补读一次
+          if (state.status !== 'ready' || focusReqRef.current === focusId) return;
+          focusReqRef.current = focusId;
+          api('/experience/file?id=' + encodeURIComponent(focusId))
+            .then(function (payload) {
+              if (!payload || !payload.ok || !payload.row) {
+                setFocusId('');
+                if (props.notify) props.notify('这条经验已不存在或读不出来');
+                return;
+              }
+              var row = payload.row;
+              pickedRef.current = row.id;
+              setDetailStatus('ready');
+              setPicked({
+                id: row.id,
+                title: row.title || '',
+                content: String(payload.content || ''),
+                path: String(payload.path || ''),
+                folder: String(payload.folder || ''),
+                absolutePath: String(payload.absolutePath || ''),
+                row: row,
+              });
+              setFocusId('');
+            })
+            .catch(function () {
+              setFocusId('');
+            });
+        },
+        [focusId, state.rows, state.status],
+      );
 
       var setStale = function (row, stale) {
         if (!row || !row.id) return;
@@ -10957,6 +11115,8 @@ window.__ModuleLoader__.load({
       var [search, setSearch] = useState('');
       var [feishuInit, setFeishuInit] = useState({ nonce: 0 });
       var [todoInit, setTodoInit] = useState(null);
+      // 经验库定位：从待办详情的「相似历史经验」跳过来时带经验 id，经验库页加载后自动打开
+      var [experienceInit, setExperienceInit] = useState('');
       var [autoShell, setAutoShell] = useState(null);
       var [sharedItems, setSharedItems] = useState([]);
       var [sharedItemsReady, setSharedItemsReady] = useState(false);
@@ -11294,6 +11454,9 @@ window.__ModuleLoader__.load({
       // keepInit：goFeishu / goTodo 自己刚写好定位参数，别被换线时的清空盖掉
       var navigate = function (targetSel, targetSub, opts) {
         if (!targetSel) return;
+        // 非 keepInit 的跳转统一清定位参数：即便目标已选中（不再走下面的 changed 分支）也要清，
+        // 否则上一条待办带过来的经验 openId 会残留到下一次打开经验库。
+        if (!(opts && opts.keepInit)) setExperienceInit('');
         var changed = !sel || targetSel.kind !== sel.kind || targetSel.id !== sel.id;
         // 离开某条模块线时，记住它停在哪个子菜单；切回来再恢复
         if (activeModule) rememberSub(activeModule.id, sub);
@@ -11334,6 +11497,11 @@ window.__ModuleLoader__.load({
         }
         if (id) setTodoInit({ id: id, nonce: Date.now() });
         navigate({ kind: 'line', id: target.id }, 'todos', { keepInit: true });
+      };
+
+      var goExperience = function (id) {
+        setExperienceInit(String(id || ''));
+        navigate({ kind: 'util', id: 'experience' }, null, { keepInit: true });
       };
 
       var goFeishu = function (patch) {
@@ -11729,7 +11897,8 @@ window.__ModuleLoader__.load({
           // 监听群聊分组：独立管理面板，不需要第二列
           body = h(GroupClassesPanel, { key: 'group-classes' });
         } else if (sel.id === 'experience') {
-          body = h(ExperienceView, { key: 'experience', notify: notify });
+          // openId：从待办详情的「相似历史经验」跳过来时要自动打开的那一条
+          body = h(ExperienceView, { key: 'experience', notify: notify, openId: experienceInit });
         } else if (sel.id === 'notes') {
           body = h(NotesView, {
             data: data.state.data,
@@ -11824,6 +11993,8 @@ window.__ModuleLoader__.load({
             },
             init: todoInit,
             moduleFilter: mod.id,
+            // 待办详情里的「相似历史经验」：点一条跳到经验库并打开该条
+            goExperience: goExperience,
           });
         } else if (sub === 'sessions') {
           content = h(SessionsView, {

@@ -69,7 +69,10 @@ DSH 桌面端的个人工作台：把飞书里的消息按「业务模块」归�
 - **索引**：`workbench.db` 的 `experiences` + `experiences_fts`（trigram，中文免分词；≥3 字走 MATCH，<3 字 LIKE 兜底）。启动时按 mtime 增量重建一次，也可在页面点「重建索引」。
 - **提炼（纯规则，不调 AI）**：解法=`action.answer`；命令=抽 ```` ``` ```` 代码块；标签=单号（NO.04782）/表名/错误码/模块/分类/文件名；文件=会话轨迹里写/改类工具的路径；根因留空（阶段 2 再上 AI 归纳）。
 - **幂等**：同 `todo_id + action_id` 再沉淀只更新解法、`recur_count + 1`，md 末尾追加 `## 复发 #N` 段。
-- **召回**：`GET /ai-workbench/api/experience/search|related`；`relatedExperiences` 通过 `feishuChannel.setExperienceResolver(fn)` 注入给 dsh-feishu，在 @bot prompt 里带 top-3（≤600 token，失败静默跳过）。
+- **召回**：`GET /ai-workbench/api/experience/search|related`。两个入口：
+  - 飞书 @bot（dsh-feishu 侧）：经 `feishuChannel.setExperienceResolver(fn)` 注入，`fn({ text, limit })` 同步返回 top-3，注入块 ≤600 token（resolver 抛错/500ms 超时/`bridge.experience:false` 都不注入）；
+  - 分诊 prompt（工作台侧）：`buildPrompt` / `buildPromptMulti` 在 SCHEMA 前注入 top-2（≤300 token），召回首条 id 记进 triage 的 `knownIssue`；
+  - 待办详情：按 summary 调 `/experience/related?text=&limit=3` 列「相似历史经验」，点一条跳到经验库并打开该条。
 - **降级**：SQLite/FTS5 不可用时照写文件，检索与列表返回空，闭环不受影响。
 
 ## 八、数据文件（`~/.dsh/ai-workbench/`）
