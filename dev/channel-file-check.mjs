@@ -1,7 +1,8 @@
 /**
  * 一次性校验（不连飞书、不碰真实 ~/.dsh、不重启 DSH）：
- * 1) sendMarkdownDoc：document.create → document.convert → documentBlockDescendant.create
- *    的顺序、parent 用 document_id、链接域名；失败路径都抛错（调用方降级）。
+ * 1) sendMarkdownDoc：document.create → document.convert → documentBlockChildren.create
+ *    （有创建块接口时）；parent 用 document_id、链接域名；失败路径都抛错（调用方降级）。
+ *    创建块失败回退创建嵌套块的细节见 dev/docx-write-check.mjs。
  * 2) fileTypeOf：扩展名 → im.file.create 的 file_type 映射。
  * 3) sendFile / sendImage：空文件 / 超限 / 未连接的报错顺序。
  *
@@ -34,14 +35,9 @@ const fakeClient = {
           };
         },
       },
-      documentBlockDescendant: {
+      documentBlockChildren: {
         async create({ data, path }) {
-          calls.push({
-            kind: 'descendant',
-            children_id: data.children_id,
-            blocks: (data.descendants || []).map((block) => block.block_id),
-            path,
-          });
+          calls.push({ kind: 'children', children: data.children.map((block) => block.block_type), path });
           return { code: 0, data: {} };
         },
       },
@@ -51,11 +47,10 @@ const fakeClient = {
 };
 
 const doc = await sendMarkdownDoc('对接文档', '# 对接说明\n\n- 一\n', { client: fakeClient });
-assert.deepEqual(calls.map((row) => row.kind), ['create', 'convert', 'descendant'], '顺序：建文档 → 转换 → 写块');
+assert.deepEqual(calls.map((row) => row.kind), ['create', 'convert', 'children'], '顺序：建文档 → 转换 → 写块');
 assert.equal(calls[0].title, '对接文档', '标题=文件名去扩展名');
 assert.equal(calls[1].content_type, 'markdown');
-assert.deepEqual(calls[2].children_id, ['b1', 'b2'], '一级块 id 全部挂上');
-assert.deepEqual(calls[2].blocks, ['b1', 'b2'], 'descendants 带块内容');
+assert.deepEqual(calls[2].children, [3, 2], '一级块按 block_type 写入');
 assert.deepEqual(calls[2].path, { document_id: 'doxcn_test', block_id: 'doxcn_test' }, 'parent 用 document_id');
 assert.equal(doc.documentId, 'doxcn_test');
 assert.equal(doc.url, 'https://acme.feishu.cn/docx/doxcn_test', '链接用企业域名');

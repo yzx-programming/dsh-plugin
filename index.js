@@ -266,7 +266,7 @@ export function apply(ctx) {
     sendFile,
     sendImage,
     fileTypeOf,
-    // 云文档（可选能力）：md → docx（建文档 + convert + descendant），返回 { documentId, url }
+    // 云文档（可选能力）：md → docx（建文档 + convert + 创建块，容器块回退创建嵌套块），返回 { documentId, url }
     sendMarkdownDoc,
     supportsDocx,
     docUrl,

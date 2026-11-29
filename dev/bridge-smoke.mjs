@@ -1834,12 +1834,13 @@ assert.equal(deliverChannel.docs[deliverChannel.docs.length - 1].folderToken, 'f
 const forcedAOff = await fileTool.execute({ path: '对接文档.md', as_doc: false }, { agent: filesAgent });
 assert.equal(forcedAOff.documentUrl, undefined, 'as_doc:false 覆盖群 A 的 true');
 
-// 非文件夹类错误不触发重试（避免多建一份文档）
+// 非文件夹类错误不触发重试（避免多建一份文档），降级结果带 code/log_id 诊断
 deliverChannel.failDoc = true;
 const attemptsBeforeOther = deliverChannel.docAttempts.length;
 const otherFail = await fileTool.execute({ path: '对接文档.md' }, { agent: filesAgent });
 assert.equal(otherFail.documentUrl, undefined, '其它云文档错误仍降级发文件');
 assert.equal(deliverChannel.docAttempts.length - attemptsBeforeOther, 1, '非 folder 错误只尝试一次');
+assert.match(String(otherFail.docError || ''), /log_id=/, '降级结果带 log_id 方便追查');
 deliverChannel.failDoc = false;
 
 // folder 无效 → 重试不带 folder → 成功且 folderFallback=true

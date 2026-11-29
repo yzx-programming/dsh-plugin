@@ -56,7 +56,7 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 | `sendFile(chatId, { buffer, name }, opts?)` | 上传并发**文件**消息：`file_type` 按扩展名映射（pdf/doc/xls/ppt/mp4/opus，其余一律 `stream`，md/txt/csv 走这条）；空文件 / >30MB 抛错；返回 messageId |
 | `sendImage(chatId, { buffer, name }, opts?)` | 上传并发**图片**消息（`im.image.create` + `msg_type:'image'`）；空图 / >10MB 抛错；返回 messageId |
 | `fileTypeOf(name)` | 扩展名 → `im.file.create` 的 `file_type` 映射（导出给调用方预判） |
-| `sendMarkdownDoc(title, markdown, opts?)` | md → 飞书云文档：`docx.document.create` → `document.convert` → `documentBlockDescendant.create`，返回 `{ documentId, url }`；失败抛错（调用方降级发文件） |
+| `sendMarkdownDoc(title, markdown, opts?)` | md → 飞书云文档：`docx.document.create` → `document.convert` → `documentBlockChildren.create`（创建块，普通块首选；表格等容器块或创建块失败时用 `documentBlockDescendant.create`），返回 `{ documentId, url }`；失败抛错（错误带 code/log_id/请求摘要，调用方降级发文件） |
 | `supportsDocx()` | 当前 SDK 是否带云文档接口 |
 | `docUrl(documentId, domain?)` | 云文档链接（企业域名取 `tenant.query`，拿不到用 `open.feishu.cn`） |
 | `updateMessage(messageId, { text })` | 更新已发送的文本消息 |
@@ -123,7 +123,7 @@ ai-workbench 不再自带通知 bot，改为消费本服务：
 - `im:chat:readonly`（读群信息）
 - `cardkit:card:write`（卡片实体与流式更新）
 - `contact:user.base:readonly`（读用户基础信息，发信人名字）
-- `docx:document`（**可选**：把 md 转成飞书云文档时用；不开则云文档转换失败、自动降级发 md 文件）
+- `docx:document`（**可选**：把 md 转成飞书云文档时用；创建文档/转换/写块都要它；不开则云文档转换失败、自动降级发 md 文件）
 
 事件订阅（**使用长连接**接收）：
 
@@ -143,6 +143,7 @@ cordis.patch.yml   bundle patch
 dev/bridge-smoke.mjs  对话桥离线冒烟测试（假 channel + 假 ctx，不连飞书）
 dev/workspace-attach-smoke.mjs  工作区解析/挂载离线冒烟测试（假 workspaceRegistry）
 dev/channel-file-check.mjs  文件/图片发送与 md→云文档的离线校验（假 docx Client）
+dev/docx-write-check.mjs    云文档写块契约校验（创建块成功 / 1770001 回退嵌套块 / 都失败 / 图片改写 / 白名单清洗）
 dev/attachment-question-check.mjs  附件入会话 + 问答卡片离线校验
 dev/quote-context-card-check.mjs  引用/群上下文/交互卡片离线校验
 ```
@@ -273,9 +274,18 @@ ctx.feishuChannel.setPresetResolver(({ chatId, chatType, sessionKey }) =>
 - **安全校验**（不满足直接抛中文错误，模型据此重试）：必须是普通文件（拒绝目录/符号链接）、
   文件非空、≤30MB、realpath 必须落在该会话 cwd / 已挂载工作区之内。
 - **md 转云文档**（可选）：`document.create` → `document.convert`（平台解析 Markdown，支持
-  标题/列表/代码块/引用）→ `documentBlockDescendant.create` 批量挂块，成功回一条
-  「📄 已生成云文档 + 链接」文本；失败（含未开通 `docx:document`）自动降级为发 md 文件。
-  链接域名取 `tenant.query` 的企业域名，拿不到时用 `https://open.feishu.cn/docx/<id>` 兜底。
+  标题/列表/代码块/引用）→ 按文档顺序分段写块：普通块用 `documentBlockChildren.create`
+  （创建块，每批 ≤50），表格等容器块用 `documentBlockDescendant.create`（创建嵌套块，
+  临时 block_id + children）；创建块失败时剩余段落整体回退嵌套块。成功回一条
+  「📄 已生成云文档 + 链接」文本；失败（含未开通 `docx:document`）自动降级为发 md 文件，
+  降级结果带 `docError`（code + log_id，便于追查）。
+  - convert 返回的是「查询形状」块，写前必须白名单清洗：只留 `block_type` + 该类型的
+    业务负载（text/style/elements 等），删掉 `block_id/parent_id/children/comment_ids/
+    style.sequence` 等只读字段，表格 `property.merge_info` 与 `table.cells` 也删——
+    这些混进去会报 `1770001 invalid param`。
+  - 图片在 convert 前被改写成纯文本链接 `[图片：alt](url)`：飞书 Image 块插入后还要
+    `drive.media.upload_all` + patch `replace_image`，缺 drive 权限会拖垮整篇写入。
+  - 链接域名取 `tenant.query` 的企业域名，拿不到时用 `https://open.feishu.cn/docx/<id>` 兜底。
 - **按群控制是否转云文档**：每个群单独开关 + 云文档生成到哪个文件夹（`folder_token`）。
   - 开关：`chats[key].asDoc`（true/false）→ `bridge.defaultAsDoc` → 旧字段 `bridge.mdAsDoc`；
     话题条目（`sessionKey`）优先于群条目，私聊自然只有群条目。
