@@ -53,6 +53,10 @@ function makeChannel() {
     contextRows: [], // listMessages 返回的群消息（时间升序）
     contextCalls: [], // listMessages 调用记录
     cardRobust: [], // updateCardRobust 调用记录（交互卡片）
+    files: [], // sendFile 调用记录（按需发文件工具）
+    images: [], // sendImage 调用记录
+    docs: [], // sendMarkdownDoc 调用记录（云文档）
+    failDoc: false, // 云文档失败（验证降级发文件）
     messageSubs: new Set(),
     cardSubs: new Set(),
     counter: 0,
@@ -115,6 +119,24 @@ function makeChannel() {
       if (this.failRobust) throw new Error('patch + cardkit failed');
       this.updates.push({ messageId, card, text: cardText(card), robust: true });
       return 'patch';
+    },
+    // 按需发文件：记录 buffer 字节数与文件名，返回可断言的 messageId。
+    async sendFile(chatId, { buffer, name } = {}, opts = {}) {
+      const id = 'om_file_' + ++this.counter;
+      this.files.push({ id, chatId, name, bytes: buffer ? buffer.length : 0, text: buffer ? buffer.toString('utf8') : '', opts });
+      return id;
+    },
+    async sendImage(chatId, { buffer, name } = {}, opts = {}) {
+      const id = 'om_image_' + ++this.counter;
+      this.images.push({ id, chatId, name, bytes: buffer ? buffer.length : 0, opts });
+      return id;
+    },
+    // 云文档：返回固定链接；failDoc=true 时抛错（验证降级）。
+    async sendMarkdownDoc(title, markdown) {
+      if (this.failDoc) throw new Error('docx permission denied');
+      const documentId = 'doxcn_' + title.replace(/[^\w一-龥-]/g, '_') + '_' + this.docs.length;
+      this.docs.push({ title, markdown, documentId });
+      return { documentId, url: 'https://example.feishu.cn/docx/' + documentId };
     },
     // 群消息上下文：按 chat_id 返回最近 rows（倒序，模拟飞书接口）。
     listMessages(chatId, { limit = 10 } = {}) {
@@ -246,11 +268,19 @@ const live = new Map();
 const creates = [];
 const mounts = [];
 const followups = [];
+const toolRegistrations = []; // agentCtx.tools.register 调用记录（feishu_send_file）
 function makeAgent(sessionId) {
   const agent = {
-    session: { id: sessionId },
+    session: { id: sessionId, header: {} },
     followups: [],
     cancels: [],
+    // agent 作用域的 tools 服务（注册按需发文件工具用）。
+    tools: {
+      register(definition) {
+        toolRegistrations.push({ sessionId, name: definition?.name, definition });
+        return () => {};
+      },
+    },
     // agent 作用域的瀑布监听（user-questions/request）；bridge 的 setup 往这里注册。
     questionHandlers: [],
     on(name, fn, options) {
@@ -285,7 +315,7 @@ const agents = {
   async create({ sessionId, meta, agentOptions, setup }) {
     if (live.has(sessionId)) throw new Error(`session "${sessionId}" already exists`);
     const agent = makeAgent(sessionId);
-    if (typeof setup === 'function') await setup({ agent, on: agent.on });
+    if (typeof setup === 'function') await setup({ agent, on: agent.on, tools: agent.tools });
     live.set(sessionId, agent);
     creates.push({ sessionId, meta, agentOptions });
     return {
@@ -298,7 +328,7 @@ const agents = {
   async resume({ resumeSessionId, agentOptions, setup }) {
     if (live.has(resumeSessionId)) throw new Error(`session "${resumeSessionId}" already exists`);
     const agent = makeAgent(resumeSessionId);
-    if (typeof setup === 'function') await setup({ agent, on: agent.on });
+    if (typeof setup === 'function') await setup({ agent, on: agent.on, tools: agent.tools });
     live.set(resumeSessionId, agent);
     creates.push({ sessionId: resumeSessionId, meta: { resumed: true }, agentOptions });
     return {
@@ -1606,6 +1636,182 @@ assert.ok(!failText.includes('【群聊上下文'), '上下文拉取失败时只
 assert.ok(failText.includes('即使失败也要回答'), '失败时正文仍在');
 bridgeCtx.dispose();
 fs.rmSync(contextRoot, { recursive: true, force: true });
+
+// ── 21. 按需发文件：feishu_send_file 工具（present 不再自动发送）──────
+const deliverRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-sendfile-'));
+fs.writeFileSync(
+  path.join(deliverRoot, 'config.json'),
+  JSON.stringify({ appId: 'app', appSecret: 'secret', bridge: { defaultPreset: 'standard', streaming: false } }),
+);
+// 会话工作区（真目录：realpath / 越界校验都要求存在）。
+const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-work-'));
+const workCwd = fs.realpathSync.native(workDir);
+fs.writeFileSync(path.join(workDir, '对接文档.md'), '# 对接说明\n\n- 第一项\n');
+fs.writeFileSync(path.join(workDir, '截图.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
+fs.writeFileSync(path.join(workDir, '空文件.txt'), '');
+// 越界文件：工作区外的兄弟目录（相对路径逃逸与绝对路径越界各测一次）。
+const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-outside-'));
+const outsideFile = path.join(outsideDir, '秘密.md');
+fs.writeFileSync(outsideFile, 'secret');
+const outsideRelative = path.join('..', path.basename(outsideDir), '秘密.md');
+// 超过 30MB：稀疏文件（写一个小文件再 truncate，避免真占 30MB 内存）。
+const bigFile = path.join(workDir, 'big.bin');
+fs.writeFileSync(bigFile, 'x');
+fs.truncateSync(bigFile, 30 * 1024 * 1024 + 1);
+
+const deliverChannel = makeChannel();
+const deliverCtx = {
+  on() {
+    return () => {};
+  },
+  get(name) {
+    return name === 'attachments' ? attachments : undefined;
+  },
+  agents: {
+    async create({ sessionId, meta, setup }) {
+      const agent = makeAgent(sessionId);
+      // 会话 header.cwd 决定工具里相对路径的基准与安全边界。
+      agent.session.header = { cwd: meta?.cwd };
+      if (typeof setup === 'function') await setup({ agent, on: agent.on, tools: agent.tools });
+      live.set(sessionId, agent);
+      creates.push({ sessionId, meta });
+      return { agent, async dispose() { live.delete(sessionId); } };
+    },
+    async resume({ resumeSessionId, setup }) {
+      const agent = makeAgent(resumeSessionId);
+      if (typeof setup === 'function') await setup({ agent, on: agent.on, tools: agent.tools });
+      live.set(resumeSessionId, agent);
+      return { agent, async dispose() { live.delete(resumeSessionId); } };
+    },
+    get(id) {
+      return live.get(id) || null;
+    },
+  },
+  agentDefaultModel: { currentSelection: () => ({ ...defaultSelection }) },
+  agentPresets: { async mount() {}, async list() { return []; } },
+};
+const deliverBridge = createBridge({ channel: deliverChannel, ctx: deliverCtx, root: deliverRoot });
+// 该群 cwd 指向真工作区（会话 header.cwd 也用它）。
+writeBridgeConfig({ chats: { oc_files: { cwd: workCwd } } }, deliverRoot);
+deliverBridge.reloadConfig();
+
+const toolRegistrationsBefore = toolRegistrations.length;
+deliverChannel.emitMessage(
+  msg({ messageId: 'om_files_root', chatId: 'oc_files', text: '@_user_1 写个对接文档' }),
+);
+await wait(300);
+const filesSession = sessionIdOfLatestCreate();
+const filesAgent = live.get(filesSession);
+assert.ok(filesAgent, '按需发文件会话已建立');
+const fileToolReg = toolRegistrations.slice(toolRegistrationsBefore).find((row) => row.sessionId === filesSession);
+assert.equal(fileToolReg?.name, 'feishu_send_file', 'agentCtx.tools.register 被调用且工具名正确');
+const fileTool = fileToolReg.definition;
+assert.equal(typeof fileTool.execute, 'function', '工具带 execute');
+assert.ok(String(fileTool.description).includes('仅在用户明确要求'), '描述强调按需调用');
+assert.equal(fileTool.parameters?.required?.[0], 'path', 'path 是必填参数');
+assert.equal(fileTool.parameters?.properties?.path?.type, 'string');
+assert.equal(fileTool.parameters?.properties?.as_doc?.type, 'boolean');
+
+// 21a. presented 事件不再触发自动发送
+const filesBeforePresented = deliverChannel.files.length;
+ctx.emit(
+  'session/event',
+  { id: filesSession },
+  { type: 'deliverables/presented', data: { turn: 1, callId: 'call_1', files: [{ path: '对接文档.md' }] } },
+);
+await wait(200);
+assert.equal(deliverChannel.files.length, filesBeforePresented, 'presented 事件不自动发送（按需才发）');
+
+// 21b. 模型调用工具：相对路径解析 → sendFile，reply 到当前话题
+const sent = await fileTool.execute({ path: '对接文档.md', message: '对接说明' }, { agent: filesAgent, signal: new AbortController().signal });
+const sentFile = deliverChannel.files[deliverChannel.files.length - 1];
+assert.equal(sent.sent, true);
+assert.equal(sent.name, '对接文档.md');
+assert.equal(sentFile.name, '对接文档.md', 'sendFile 收到文件名');
+assert.ok(sentFile.bytes > 0, 'sendFile 收到文件内容');
+assert.deepEqual(sentFile.opts, { replyToMessageId: 'om_files_root', thread: true }, '回复到当前话题');
+assert.equal(sent.messageId, sentFile.id, '返回 messageId');
+assert.equal(sent.documentUrl, undefined, '默认不发云文档');
+
+// 21c. 图片走 sendImage
+const imageSent = await fileTool.execute({ path: '截图.png' }, { agent: filesAgent });
+const sentImage = deliverChannel.images[deliverChannel.images.length - 1];
+assert.equal(imageSent.sent, true);
+assert.equal(sentImage.name, '截图.png', '图片走 sendImage');
+assert.deepEqual(sentImage.opts, { replyToMessageId: 'om_files_root', thread: true }, '图片也回复到话题');
+assert.equal(deliverChannel.files.filter((row) => row.name === '截图.png').length, 0, '图片不走 sendFile');
+
+// 21d. 越界 / 不存在 / 超限 / 空文件 → 抛清晰中文错误
+const expectRejects = async (args, pattern, label) => {
+  let message = '';
+  try {
+    await fileTool.execute(args, { agent: filesAgent });
+  } catch (error) {
+    message = String((error && error.message) || error);
+  }
+  assert.match(message, pattern, label + '：' + message);
+};
+await expectRejects({ path: outsideFile }, /越界/, '工作区外绝对路径');
+await expectRejects({ path: outsideRelative }, /越界/, '相对路径逃逸');
+await expectRejects({ path: '不存在.md' }, /不存在/, '不存在的文件');
+await expectRejects({ path: 'big.bin' }, /30MB/, '超过 30MB');
+await expectRejects({ path: '空文件.txt' }, /为空/, '空文件');
+await expectRejects({ path: '' }, /不能为空/, '空 path');
+// 目录也不是普通文件
+fs.mkdirSync(path.join(workDir, '子目录'));
+await expectRejects({ path: '子目录' }, /不是普通文件/, '目录');
+
+// 21e. md + mdAsDoc 配置：先云文档、失败降级发文件
+writeBridgeConfig({ toggles: { mdAsDoc: true } }, deliverRoot);
+deliverBridge.reloadConfig();
+const docSent = await fileTool.execute({ path: '对接文档.md', message: '云文档版' }, { agent: filesAgent });
+assert.ok(docSent.documentUrl, 'mdAsDoc 开启时返回云文档链接');
+assert.equal(deliverChannel.docs.length, 1, '调用一次 sendMarkdownDoc');
+assert.equal(deliverChannel.docs[0].title, '对接文档', '标题=文件名去扩展名');
+assert.ok(String(deliverChannel.docs[0].markdown).includes('# 对接说明'), '正文是 md 内容');
+const linkRow = deliverChannel.texts[deliverChannel.texts.length - 1];
+assert.ok(String(linkRow.text).includes(docSent.documentUrl), '话题里回了云文档链接');
+assert.deepEqual(linkRow.opts, { replyToMessageId: 'om_files_root', thread: true }, '链接回复到话题');
+const filesBeforeFallback = deliverChannel.files.length;
+
+// 云文档失败 → 降级发 md 文件
+deliverChannel.failDoc = true;
+const fallback = await fileTool.execute({ path: '对接文档.md' }, { agent: filesAgent });
+assert.equal(fallback.documentUrl, undefined, '云文档失败时不返回链接');
+assert.equal(deliverChannel.files.length, filesBeforeFallback + 1, '云文档失败降级发文件');
+assert.equal(deliverChannel.files[deliverChannel.files.length - 1].name, '对接文档.md');
+deliverChannel.failDoc = false;
+// 本次 as_doc:false 显式关掉云文档
+const noDoc = await fileTool.execute({ path: '对接文档.md', as_doc: false }, { agent: filesAgent });
+assert.equal(noDoc.documentUrl, undefined, 'as_doc:false 直接发文件');
+writeBridgeConfig({ toggles: { mdAsDoc: null } }, deliverRoot);
+deliverBridge.reloadConfig();
+
+// 21f. 没有进行中的 round 时用记录里的话题根构造 replyOpts
+ctx.emit('session/event', { id: filesSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(650);
+const afterRoundSent = await fileTool.execute({ path: '对接文档.md' }, { agent: filesAgent });
+const afterRoundFile = deliverChannel.files[deliverChannel.files.length - 1];
+assert.equal(afterRoundSent.sent, true);
+assert.ok(afterRoundFile.id.startsWith('om_file_'));
+assert.equal(afterRoundSent.messageId, afterRoundFile.id, '返回的 messageId 就是文件消息 id');
+assert.deepEqual(afterRoundFile.opts, { replyToMessageId: 'om_files_root', thread: true }, '轮次结束后按会话话题根回复');
+
+// 21g. sendDeliverables:false → 不注册工具
+writeBridgeConfig({ toggles: { sendDeliverables: false } }, deliverRoot);
+const offSendChannel = makeChannel();
+const offSendBridge = createBridge({ channel: offSendChannel, ctx: deliverCtx, root: deliverRoot });
+const regsBeforeOff = toolRegistrations.length;
+offSendChannel.emitMessage(msg({ messageId: 'om_files_off', chatId: 'oc_files2', text: '@_user_1 不发' }));
+await wait(300);
+assert.equal(toolRegistrations.length, regsBeforeOff, 'sendDeliverables:false 不注册 feishu_send_file');
+offSendBridge.dispose();
+writeBridgeConfig({ toggles: { sendDeliverables: null } }, deliverRoot);
+
+deliverBridge.dispose();
+fs.rmSync(deliverRoot, { recursive: true, force: true });
+fs.rmSync(workDir, { recursive: true, force: true });
+fs.rmSync(outsideDir, { recursive: true, force: true });
 
 // 清理临时目录
 try {

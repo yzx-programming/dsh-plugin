@@ -53,6 +53,12 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 | --- | --- |
 | `sendText(chatId, text, opts?)` | 发文本；`opts.replyToMessageId` 回复某条消息，`opts.thread` 回复到话题 |
 | `sendCard(chatId, card, opts?)` | 发交互卡片（`card` 是卡片 JSON 对象），opts 同上 |
+| `sendFile(chatId, { buffer, name }, opts?)` | 上传并发**文件**消息：`file_type` 按扩展名映射（pdf/doc/xls/ppt/mp4/opus，其余一律 `stream`，md/txt/csv 走这条）；空文件 / >30MB 抛错；返回 messageId |
+| `sendImage(chatId, { buffer, name }, opts?)` | 上传并发**图片**消息（`im.image.create` + `msg_type:'image'`）；空图 / >10MB 抛错；返回 messageId |
+| `fileTypeOf(name)` | 扩展名 → `im.file.create` 的 `file_type` 映射（导出给调用方预判） |
+| `sendMarkdownDoc(title, markdown, opts?)` | md → 飞书云文档：`docx.document.create` → `document.convert` → `documentBlockDescendant.create`，返回 `{ documentId, url }`；失败抛错（调用方降级发文件） |
+| `supportsDocx()` | 当前 SDK 是否带云文档接口 |
+| `docUrl(documentId, domain?)` | 云文档链接（企业域名取 `tenant.query`，拿不到用 `open.feishu.cn`） |
 | `updateMessage(messageId, { text })` | 更新已发送的文本消息 |
 | `updateCard(messageId, card)` | 更新已发送的卡片（`im.message.patch`，整卡替换，也是流式失败时的降级路径） |
 | `updateCardRobust(messageId, card, opts?)` | 交互卡片更新：先 patch，失败自动降级 `cardkit.card.idConvert` + `card.update`（1.0 → 2.0 包装）；两条都失败抛错 |
@@ -113,10 +119,11 @@ ai-workbench 不再自带通知 bot，改为消费本服务：
 - `im:message.p2p_msg:readonly`（读私聊消息）
 - `im:message:send_as_bot`（以机器人身份发消息）
 - `im:message:update`（更新已发消息，流式渲染用；卡片 patch 也走这一权限）
-- `im:resource`（读写消息里的图片/文件资源）
+- `im:resource`（读写消息里的图片/文件资源；**上传并发文件/图片消息也用它**，无需额外权限）
 - `im:chat:readonly`（读群信息）
 - `cardkit:card:write`（卡片实体与流式更新）
 - `contact:user.base:readonly`（读用户基础信息，发信人名字）
+- `docx:document`（**可选**：把 md 转成飞书云文档时用；不开则云文档转换失败、自动降级发 md 文件）
 
 事件订阅（**使用长连接**接收）：
 
@@ -135,6 +142,9 @@ client.js          浏览器设置页（settings.section 槽位：状态/凭证/
 cordis.patch.yml   bundle patch
 dev/bridge-smoke.mjs  对话桥离线冒烟测试（假 channel + 假 ctx，不连飞书）
 dev/workspace-attach-smoke.mjs  工作区解析/挂载离线冒烟测试（假 workspaceRegistry）
+dev/channel-file-check.mjs  文件/图片发送与 md→云文档的离线校验（假 docx Client）
+dev/attachment-question-check.mjs  附件入会话 + 问答卡片离线校验
+dev/quote-context-card-check.mjs  引用/群上下文/交互卡片离线校验
 ```
 
 ## 飞书 @bot 对话
@@ -199,6 +209,8 @@ dev/workspace-attach-smoke.mjs  工作区解析/挂载离线冒烟测试（假 w
     "showToolStatus": false, // 工具活动时追加「🔧 执行 …」状态行（默认关）
     "approval": true,        // 权限请求发飞书卡片（默认开）
     "questions": true,       // ask_user_question 转发到话题、卡片/文本回答（默认开）
+    "sendDeliverables": true, // 是否给飞书桥会话注册 feishu_send_file 工具（按需发文件，默认开）
+    "mdAsDoc": false,        // feishu_send_file 的默认 as_doc：.md 先转云文档（默认关）
     "maxImages": 4           // 同一消息最多入会话的图片数（默认 4，超出只给文本提示）
   }
 }
@@ -240,6 +252,27 @@ ctx.feishuChannel.setPresetResolver(({ chatId, chatType, sessionKey }) =>
   便于按飞书侧实际字段排查（同一 messageId 只打一次）。
 - 下载 / 存储失败、类型不支持、超过 `maxImages`：都不阻断，降级为正文里一行文本提示。
 - 需要权限 `im:resource`；同一条消息内图片最多 `maxImages` 张（默认 4，控制 token 成本）。
+
+### AI 生成文件按需发飞书（feishu_send_file）
+
+**不自动发送**：AI 写完 md / 生成报告后不会自己往群里丢文件。只有**用户明确要求**
+（「把它发到群里」「发到这个话题」）时，模型才会调用本插件注册的工具 `feishu_send_file`。
+
+- 工具注册在**飞书桥会话的 agent 作用域**（`makeSetup` 里 `agentCtx.tools.register`），
+  只对 @bot 开出来的会话可见；DSH 本地会话看不到它，长连接与本地工具集都不受影响。
+- 参数：`path`（必填，相对路径按会话工作目录解析；绝对路径必须在该目录内）、
+  `message`（可选说明）、`as_doc`（可选，仅 .md 生效）。
+- 行为：图片（png/jpg/jpeg/webp/gif）→ `sendImage`；其余 → `sendFile`；两者都 reply 到
+  当前话题（没有进行中的轮次时按该会话的话题根回复，私聊直接发 chatId）。
+- **安全校验**（不满足直接抛中文错误，模型据此重试）：必须是普通文件（拒绝目录/符号链接）、
+  文件非空、≤30MB、realpath 必须落在该会话 cwd / 已挂载工作区之内。
+- **md 转云文档**（可选，`as_doc:true` 或 `bridge.mdAsDoc:true`）：`document.create` →
+  `document.convert`（平台解析 Markdown，支持标题/列表/代码块/引用）→
+  `documentBlockDescendant.create` 批量挂块，成功回一条「📄 已生成云文档 + 链接」文本；
+  失败（含未开通 `docx:document`）自动降级为发 md 文件。链接域名取 `tenant.query` 的
+  企业域名，拿不到时用 `https://open.feishu.cn/docx/<id>` 兜底。
+- `bridge.sendDeliverables:false` 不注册该工具；`ctx.feishuChannel.sendFile/sendImage`
+  仍对外暴露，供工作台等其它插件**手动**发文件。
 
 ### 群聊上下文（按需注入）
 
@@ -285,5 +318,5 @@ host profile 决定，本插件不修改它）。
 ### 其他接口
 
 `ctx.feishuChannel.bridgeStatus()` 返回
-`{ enabled, sessions, active, pendingApprovals, pendingQuestions, defaultPreset, defaultProvider, defaultModel, routing, stats }`，
-便于排查当前桥接状态（`stats` 是累计轮次/回退/异常计数）。
+`{ enabled, sessions, active, pendingApprovals, pendingQuestions, defaultPreset, defaultProvider, defaultModel, sendDeliverables, mdAsDoc, routing, stats }`，
+便于排查当前桥接状态（`stats` 是累计轮次/回退/异常/按需发文件计数，含 `filesSent/filesFailed`）。

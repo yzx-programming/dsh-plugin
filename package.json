@@ -18,6 +18,14 @@
     "README.md"
   ],
   "license": "MIT",
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 <0.3.0-0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    }
+  },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "^1.77.0"
   },
