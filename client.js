@@ -81,7 +81,22 @@ window.__ModuleLoader__.load({
     }
 
     function emptyDraft() {
-      return { preset: '', cwd: '', provider: '', model: '' };
+      // asDoc 三态：'' 跟随默认 / 'on' 开启 / 'off' 关闭。
+      return { preset: '', cwd: '', provider: '', model: '', asDoc: '', docFolder: '' };
+    }
+
+    /** 配置里的 asDoc 布尔 → 下拉值；未配置 = 跟随默认。 */
+    function asDocChoice(value) {
+      if (value === true) return 'on';
+      if (value === false) return 'off';
+      return '';
+    }
+
+    /** 下拉值 → 写入 body 的值（'' 表示清除，回落默认）。 */
+    function asDocValueOf(choice) {
+      if (choice === 'on') return true;
+      if (choice === 'off') return false;
+      return null;
     }
 
     /**
@@ -383,6 +398,8 @@ window.__ModuleLoader__.load({
         defaultProvider: '',
         defaultModel: '',
         streaming: true,
+        defaultAsDoc: false,
+        defaultDocFolder: '',
       });
       var [defaultsStatus, setDefaultsStatus] = useState(null);
       var [credentials, setCredentials] = useState({ appId: '', appSecret: '' });
@@ -406,6 +423,9 @@ window.__ModuleLoader__.load({
           defaultProvider: stringOf(config.defaultProvider),
           defaultModel: stringOf(config.defaultModel),
           streaming: config.streaming !== false,
+          // defaultAsDoc 未配置时回落旧字段 mdAsDoc（与 bridge 的解析顺序一致）。
+          defaultAsDoc: config.defaultAsDoc === true || config.mdAsDoc === true,
+          defaultDocFolder: stringOf(config.defaultDocFolder),
         });
         var next = {};
         Object.keys(config.chats || {}).forEach(function (key) {
@@ -415,6 +435,8 @@ window.__ModuleLoader__.load({
             cwd: stringOf(row.cwd),
             provider: stringOf(row.provider),
             model: stringOf(row.model),
+            asDoc: asDocChoice(row.asDoc),
+            docFolder: stringOf(row.docFolder),
           };
         });
         setChatDrafts(next);
@@ -429,6 +451,8 @@ window.__ModuleLoader__.load({
           defaultProvider: stringOf(config.defaultProvider),
           defaultModel: stringOf(config.defaultModel),
           streaming: config.streaming !== false,
+          defaultAsDoc: config.defaultAsDoc === true || config.mdAsDoc === true,
+          defaultDocFolder: stringOf(config.defaultDocFolder),
         });
       };
 
@@ -565,6 +589,9 @@ window.__ModuleLoader__.load({
             defaultCwd: defaults.defaultCwd,
             defaultProvider: defaults.defaultProvider,
             defaultModel: defaults.defaultModel,
+            // 云文档：默认开关 + 文件夹 token（留空 = 机器人空间根目录）。
+            asDoc: defaults.defaultAsDoc === true,
+            docFolder: defaults.defaultDocFolder,
           },
           // 布尔开关单独走 toggles 段（与字符串字段的「空即清除」语义分开）。
           toggles: { streaming: defaults.streaming !== false },
@@ -654,6 +681,9 @@ window.__ModuleLoader__.load({
           cwd: draft.cwd,
           provider: draft.provider,
           model: draft.model,
+          // 云文档：asDoc 三态（null=跟随默认，落盘时清除）；文件夹留空 = 清除（回落默认/根目录）。
+          asDoc: asDocValueOf(draft.asDoc),
+          docFolder: draft.docFolder,
         };
         feishuApi('/bridge', { chats: patch })
           .then(function (result) {
@@ -680,6 +710,8 @@ window.__ModuleLoader__.load({
                 cwd: stringOf(saved.cwd),
                 provider: stringOf(saved.provider),
                 model: stringOf(saved.model),
+                asDoc: asDocChoice(saved.asDoc),
+                docFolder: stringOf(saved.docFolder),
               };
               return next;
             });
@@ -705,12 +737,19 @@ window.__ModuleLoader__.load({
       var listStyle = { display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 };
       var rowStyle = {
         display: 'grid',
-        gridTemplateColumns: 'minmax(120px, 1.2fr) minmax(0, 1.5fr) minmax(0, 1.1fr) minmax(0, 1.1fr) minmax(0, 1.1fr) auto',
+        gridTemplateColumns:
+          'minmax(120px, 1.2fr) minmax(0, 1.5fr) minmax(0, 1.1fr) minmax(0, 1.1fr) minmax(0, 1.1fr) minmax(100px, 0.9fr) minmax(0, 1.1fr) auto',
         gap: 8,
         alignItems: 'center',
         padding: '8px 6px',
         minWidth: 0,
       };
+      // 每群「转云文档」三态下拉：跟随默认 / 开启 / 关闭。
+      var AS_DOC_OPTIONS = [
+        { value: '', label: '跟随默认' },
+        { value: 'on', label: '开启' },
+        { value: 'off', label: '关闭' },
+      ];
       var chatRow = function (chat) {
         var chatId = String(chat.chatId || '');
         var draft = chatDrafts[chatId] || emptyDraft();
@@ -785,6 +824,24 @@ window.__ModuleLoader__.load({
             list: 'dsh-feishu-models',
             onChange: function (value) {
               setChatDraft(chatId, 'model', value);
+            },
+          }),
+          h(
+            'div',
+            { style: listStyle },
+            h(Select, {
+              value: draft.asDoc,
+              options: AS_DOC_OPTIONS,
+              onChange: function (value) {
+                setChatDraft(chatId, 'asDoc', value);
+              },
+            }),
+          ),
+          h(TextInput, {
+            value: draft.docFolder,
+            placeholder: '文件夹 token（留空=默认）',
+            onChange: function (value) {
+              setChatDraft(chatId, 'docFolder', value);
             },
           }),
           h(
@@ -946,6 +1003,39 @@ window.__ModuleLoader__.load({
           ),
           h(
             Field,
+            { label: '转云文档' },
+            h(
+              'div',
+              { style: { display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 } },
+              h(
+                'label',
+                { style: { display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, cursor: 'pointer' } },
+                h('input', {
+                  type: 'checkbox',
+                  checked: defaults.defaultAsDoc === true,
+                  onChange: function (event) {
+                    setDefault('defaultAsDoc', event.target.checked);
+                  },
+                }),
+                h('span', { style: { color: DC.dim } }, '默认把 .md 先转成飞书云文档（失败降级发文件）'),
+              ),
+              h(TextInput, {
+                value: defaults.defaultDocFolder,
+                placeholder: 'fldcnxxxxx（留空 = 机器人空间根目录）',
+                onChange: function (value) {
+                  setDefault('defaultDocFolder', value);
+                },
+              }),
+              h(
+                'span',
+                { style: { fontSize: 10.5, color: DC.dimmer, lineHeight: 1.6 } },
+                '文件夹 token 取自飞书云空间文件夹链接（docs/drive 目录 URL 的 folder 参数）或知识库节点；' +
+                  '留空则建在机器人所在空间根目录。需要 docx:document 权限。',
+              ),
+            ),
+          ),
+          h(
+            Field,
             { label: '流式卡片' },
             h(
               'label',
@@ -1028,6 +1118,8 @@ window.__ModuleLoader__.load({
                   h('span', null, '预设'),
                   h('span', null, 'provider'),
                   h('span', null, 'model'),
+                  h('span', null, '转云文档'),
+                  h('span', null, '文件夹 token'),
                   h('span', { style: { justifySelf: 'end' } }, ''),
                 ),
                 chats.map(chatRow),

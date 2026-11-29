@@ -56,7 +56,10 @@ function makeChannel() {
     files: [], // sendFile 调用记录（按需发文件工具）
     images: [], // sendImage 调用记录
     docs: [], // sendMarkdownDoc 调用记录（云文档）
+    docAttempts: [], // sendMarkdownDoc 全部尝试（含失败，验证 folder 重试次数）
     failDoc: false, // 云文档失败（验证降级发文件）
+    failDocFolder: false, // 云文档以「文件夹类」错误失败（验证重试后仍失败 → 降级发文件）
+    failFolders: new Set(), // 这些 folderToken 触发失败（验证 folder 降级重试）
     messageSubs: new Set(),
     cardSubs: new Set(),
     counter: 0,
@@ -131,11 +134,15 @@ function makeChannel() {
       this.images.push({ id, chatId, name, bytes: buffer ? buffer.length : 0, opts });
       return id;
     },
-    // 云文档：返回固定链接；failDoc=true 时抛错（验证降级）。
-    async sendMarkdownDoc(title, markdown) {
-      if (this.failDoc) throw new Error('docx permission denied');
+    // 云文档：返回固定链接；failDoc=true 时抛错（验证降级）；folderToken 在 failFolders 里时抛错（验证文件夹降级）。
+    async sendMarkdownDoc(title, markdown, opts = {}) {
+      const folderToken = String(opts?.folderToken || '');
+      this.docAttempts.push({ title, folderToken });
+      if (this.failDoc) throw new Error('docx convert failed');
+      if (this.failDocFolder) throw new Error('folder forbidden: 无权限');
+      if (folderToken && this.failFolders.has(folderToken)) throw new Error('folder_token invalid: ' + folderToken);
       const documentId = 'doxcn_' + title.replace(/[^\w一-龥-]/g, '_') + '_' + this.docs.length;
-      this.docs.push({ title, markdown, documentId });
+      this.docs.push({ title, markdown, documentId, folderToken });
       return { documentId, url: 'https://example.feishu.cn/docx/' + documentId };
     },
     // 群消息上下文：按 chat_id 返回最近 rows（倒序，模拟飞书接口）。
@@ -1732,6 +1739,7 @@ assert.ok(sentFile.bytes > 0, 'sendFile 收到文件内容');
 assert.deepEqual(sentFile.opts, { replyToMessageId: 'om_files_root', thread: true }, '回复到当前话题');
 assert.equal(sent.messageId, sentFile.id, '返回 messageId');
 assert.equal(sent.documentUrl, undefined, '默认不发云文档');
+assert.equal(deliverChannel.docAttempts.length, 0, '群未配置云文档时不尝试 sendMarkdownDoc');
 
 // 21c. 图片走 sendImage
 const imageSent = await fileTool.execute({ path: '截图.png' }, { agent: filesAgent });
@@ -1761,14 +1769,15 @@ await expectRejects({ path: '' }, /不能为空/, '空 path');
 fs.mkdirSync(path.join(workDir, '子目录'));
 await expectRejects({ path: '子目录' }, /不是普通文件/, '目录');
 
-// 21e. md + mdAsDoc 配置：先云文档、失败降级发文件
+// 21e. md + mdAsDoc 配置（legacy）：先云文档、失败降级发文件
 writeBridgeConfig({ toggles: { mdAsDoc: true } }, deliverRoot);
 deliverBridge.reloadConfig();
+const docsBefore21e = deliverChannel.docs.length;
 const docSent = await fileTool.execute({ path: '对接文档.md', message: '云文档版' }, { agent: filesAgent });
 assert.ok(docSent.documentUrl, 'mdAsDoc 开启时返回云文档链接');
-assert.equal(deliverChannel.docs.length, 1, '调用一次 sendMarkdownDoc');
-assert.equal(deliverChannel.docs[0].title, '对接文档', '标题=文件名去扩展名');
-assert.ok(String(deliverChannel.docs[0].markdown).includes('# 对接说明'), '正文是 md 内容');
+assert.equal(deliverChannel.docs.length, docsBefore21e + 1, '调用一次 sendMarkdownDoc');
+assert.equal(deliverChannel.docs[deliverChannel.docs.length - 1].title, '对接文档', '标题=文件名去扩展名');
+assert.ok(String(deliverChannel.docs[deliverChannel.docs.length - 1].markdown).includes('# 对接说明'), '正文是 md 内容');
 const linkRow = deliverChannel.texts[deliverChannel.texts.length - 1];
 assert.ok(String(linkRow.text).includes(docSent.documentUrl), '话题里回了云文档链接');
 assert.deepEqual(linkRow.opts, { replyToMessageId: 'om_files_root', thread: true }, '链接回复到话题');
@@ -1784,7 +1793,73 @@ deliverChannel.failDoc = false;
 // 本次 as_doc:false 显式关掉云文档
 const noDoc = await fileTool.execute({ path: '对接文档.md', as_doc: false }, { agent: filesAgent });
 assert.equal(noDoc.documentUrl, undefined, 'as_doc:false 直接发文件');
-writeBridgeConfig({ toggles: { mdAsDoc: null } }, deliverRoot);
+writeBridgeConfig({ toggles: { mdAsDoc: null, defaultAsDoc: null } }, deliverRoot);
+deliverBridge.reloadConfig();
+
+// 21h. 按群控制云文档：群 A 开 + 文件夹；群 B 关（全局开也不转）
+writeBridgeConfig(
+  {
+    toggles: { defaultAsDoc: true, mdAsDoc: null },
+    chats: {
+      oc_files: { cwd: workCwd, asDoc: true, docFolder: 'fldA' },
+      // 群 B：显式关闭，即使全局 defaultAsDoc=true 也不转云文档
+      oc_files_b: { cwd: workCwd, asDoc: false },
+    },
+  },
+  deliverRoot,
+);
+deliverBridge.reloadConfig();
+const settingsBeforeB = deliverChannel.docAttempts.length;
+deliverChannel.emitMessage(msg({ messageId: 'om_files_b', chatId: 'oc_files_b', text: '@_user_1 写个文档 B' }));
+await wait(300);
+const sessionB = sessionIdOfLatestCreate();
+const toolB = toolRegistrations.find((row) => row.sessionId === sessionB).definition;
+const sentB = await toolB.execute({ path: '对接文档.md' }, { agent: live.get(sessionB) });
+assert.equal(sentB.documentUrl, undefined, '群 B asDoc=false：不转云文档');
+assert.equal(deliverChannel.docAttempts.length, settingsBeforeB, '群 B 覆盖 false 时不调用 sendMarkdownDoc');
+
+// 群 A：省略 as_doc → 按群配置走云文档，且使用群文件夹 fldA
+const sentA = await fileTool.execute({ path: '对接文档.md' }, { agent: filesAgent });
+assert.ok(sentA.documentUrl, '群 A 省略 as_doc 时按群配置转云文档');
+const docA = deliverChannel.docs[deliverChannel.docs.length - 1];
+assert.equal(docA.folderToken, 'fldA', '群 A 云文档使用配置的 folder_token');
+assert.equal(sentA.folderFallback, undefined, '文件夹有效时不标记降级');
+
+// 显式 as_doc=true 覆盖群 B 的 false；显式 false 覆盖群 A 的 true
+writeBridgeConfig({ chats: { oc_files_b: { cwd: workCwd, asDoc: false, docFolder: 'fldB' } } }, deliverRoot);
+deliverBridge.reloadConfig();
+const forcedB = await toolB.execute({ path: '对接文档.md', as_doc: true }, { agent: live.get(sessionB) });
+assert.ok(forcedB.documentUrl, 'as_doc:true 覆盖群 B 的 false');
+assert.equal(deliverChannel.docs[deliverChannel.docs.length - 1].folderToken, 'fldB', '显式 true 仍使用群 B 文件夹');
+const forcedAOff = await fileTool.execute({ path: '对接文档.md', as_doc: false }, { agent: filesAgent });
+assert.equal(forcedAOff.documentUrl, undefined, 'as_doc:false 覆盖群 A 的 true');
+
+// 非文件夹类错误不触发重试（避免多建一份文档）
+deliverChannel.failDoc = true;
+const attemptsBeforeOther = deliverChannel.docAttempts.length;
+const otherFail = await fileTool.execute({ path: '对接文档.md' }, { agent: filesAgent });
+assert.equal(otherFail.documentUrl, undefined, '其它云文档错误仍降级发文件');
+assert.equal(deliverChannel.docAttempts.length - attemptsBeforeOther, 1, '非 folder 错误只尝试一次');
+deliverChannel.failDoc = false;
+
+// folder 无效 → 重试不带 folder → 成功且 folderFallback=true
+deliverChannel.failFolders.add('fldA');
+const retried = await fileTool.execute({ path: '对接文档.md' }, { agent: filesAgent });
+assert.ok(retried.documentUrl, '文件夹无效时重试根目录成功');
+assert.equal(retried.folderFallback, true, '降级时返回 folderFallback:true');
+assert.equal(deliverChannel.docAttempts[deliverChannel.docAttempts.length - 2].folderToken, 'fldA', '第一次带 fldA');
+assert.equal(deliverChannel.docAttempts[deliverChannel.docAttempts.length - 1].folderToken, '', '重试不带 folder');
+// 两次都失败 → 降级发 md 文件（folder 类错误：第一次 + 重试都失败）
+const filesBeforeDoubleFail = deliverChannel.files.length;
+deliverChannel.failDocFolder = true;
+const doubleFail = await fileTool.execute({ path: '对接文档.md' }, { agent: filesAgent });
+assert.equal(doubleFail.documentUrl, undefined, '两次都失败时不返回链接');
+assert.equal(doubleFail.folderFallback, undefined, '彻底失败时不标记 folderFallback');
+assert.equal(deliverChannel.files.length, filesBeforeDoubleFail + 1, '两次都失败降级 sendFile');
+deliverChannel.failFolders.clear();
+deliverChannel.failDoc = false;
+deliverChannel.failDocFolder = false;
+writeBridgeConfig({ toggles: { defaultAsDoc: null }, chats: { oc_files: { cwd: workCwd } } }, deliverRoot);
 deliverBridge.reloadConfig();
 
 // 21f. 没有进行中的 round 时用记录里的话题根构造 replyOpts

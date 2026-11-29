@@ -200,8 +200,14 @@ dev/quote-context-card-check.mjs  引用/群上下文/交互卡片离线校验
     "defaultProvider": "",
     "defaultModel": "",
     "defaultReasoningEffort": "",
+    "defaultAsDoc": false,      // 默认是否把 .md 先转成飞书云文档（默认关）
+    "defaultDocFolder": "",     // 云文档默认文件夹（folder_token；空 = 机器人空间根目录）
     "chats": {
-      "oc_xxx": { "preset": "quectel-platform", "cwd": "E:/work", "provider": "deepseek", "model": "deepseek-chat" },
+      "oc_xxx": {
+        "preset": "quectel-platform", "cwd": "E:/work", "provider": "deepseek", "model": "deepseek-chat",
+        "asDoc": true, "docFolder": "fldcnxxxxx"   // 该群转云文档 + 指定文件夹（留空 = 默认/根目录）
+      },
+      "oc_yyy": { "asDoc": false },                // 显式关掉：即使全局开启也不转
       "oc_xxx|om_topicRoot": { "preset": "workbench-analyst" }
     },
     "streaming": true,       // CardKit 原生流式卡片（打字机效果，默认开；false 走整卡 patch）
@@ -210,7 +216,7 @@ dev/quote-context-card-check.mjs  引用/群上下文/交互卡片离线校验
     "approval": true,        // 权限请求发飞书卡片（默认开）
     "questions": true,       // ask_user_question 转发到话题、卡片/文本回答（默认开）
     "sendDeliverables": true, // 是否给飞书桥会话注册 feishu_send_file 工具（按需发文件，默认开）
-    "mdAsDoc": false,        // feishu_send_file 的默认 as_doc：.md 先转云文档（默认关）
+    "mdAsDoc": false,        // 旧字段：feishu_send_file 的默认 as_doc（仍兼容，defaultAsDoc 优先）
     "maxImages": 4           // 同一消息最多入会话的图片数（默认 4，超出只给文本提示）
   }
 }
@@ -261,16 +267,25 @@ ctx.feishuChannel.setPresetResolver(({ chatId, chatType, sessionKey }) =>
 - 工具注册在**飞书桥会话的 agent 作用域**（`makeSetup` 里 `agentCtx.tools.register`），
   只对 @bot 开出来的会话可见；DSH 本地会话看不到它，长连接与本地工具集都不受影响。
 - 参数：`path`（必填，相对路径按会话工作目录解析；绝对路径必须在该目录内）、
-  `message`（可选说明）、`as_doc`（可选，仅 .md 生效）。
+  `message`（可选说明）、`as_doc`（可选，仅 .md 生效；省略时按当前群的配置决定）。
 - 行为：图片（png/jpg/jpeg/webp/gif）→ `sendImage`；其余 → `sendFile`；两者都 reply 到
   当前话题（没有进行中的轮次时按该会话的话题根回复，私聊直接发 chatId）。
 - **安全校验**（不满足直接抛中文错误，模型据此重试）：必须是普通文件（拒绝目录/符号链接）、
   文件非空、≤30MB、realpath 必须落在该会话 cwd / 已挂载工作区之内。
-- **md 转云文档**（可选，`as_doc:true` 或 `bridge.mdAsDoc:true`）：`document.create` →
-  `document.convert`（平台解析 Markdown，支持标题/列表/代码块/引用）→
-  `documentBlockDescendant.create` 批量挂块，成功回一条「📄 已生成云文档 + 链接」文本；
-  失败（含未开通 `docx:document`）自动降级为发 md 文件。链接域名取 `tenant.query` 的
-  企业域名，拿不到时用 `https://open.feishu.cn/docx/<id>` 兜底。
+- **md 转云文档**（可选）：`document.create` → `document.convert`（平台解析 Markdown，支持
+  标题/列表/代码块/引用）→ `documentBlockDescendant.create` 批量挂块，成功回一条
+  「📄 已生成云文档 + 链接」文本；失败（含未开通 `docx:document`）自动降级为发 md 文件。
+  链接域名取 `tenant.query` 的企业域名，拿不到时用 `https://open.feishu.cn/docx/<id>` 兜底。
+- **按群控制是否转云文档**：每个群单独开关 + 云文档生成到哪个文件夹（`folder_token`）。
+  - 开关：`chats[key].asDoc`（true/false）→ `bridge.defaultAsDoc` → 旧字段 `bridge.mdAsDoc`；
+    话题条目（`sessionKey`）优先于群条目，私聊自然只有群条目。
+  - 文件夹：`chats[key].docFolder`（话题条目优先）→ `bridge.defaultDocFolder`；空 = 机器人空间根目录。
+  - 工具参数 `as_doc` 三态：显式 `true`/`false` 优先；省略时按上面解析出的 asDoc 决定。
+  - 文件夹无效/无权限时**重试一次不带 folder_token**（建到根目录），成功则结果里带
+    `folderFallback: true` 并在话题里注明；两次都失败才降级为发 md 文件。
+  - `folder_token` 取自飞书云空间文件夹链接（`docs/drive` 目录 URL 的 folder 参数）或知识库节点；
+    需要应用具备 `docx:document` 权限。配置页「默认设置 → 转云文档」与每个群行的
+    「转云文档（跟随默认/开启/关闭）+ 文件夹 token」就是写这几个字段。
 - `bridge.sendDeliverables:false` 不注册该工具；`ctx.feishuChannel.sendFile/sendImage`
   仍对外暴露，供工作台等其它插件**手动**发文件。
 
