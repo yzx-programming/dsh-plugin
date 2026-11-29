@@ -62,6 +62,8 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 | `supportsStreamCard()` | 当前 SDK 是否支持 CardKit 流式（版本过旧为 false） |
 | `onMessage(fn)` | 订阅消息（拍平后的稳定形状），返回取消订阅函数 |
 | `onCardAction(fn)` | 订阅卡片按钮回调，返回取消订阅函数 |
+| `downloadResource(messageId, fileKey, type)` | 下载消息里的图片/文件，返回 `{ buffer, contentType }`；`type` 为 `'image'` / `'file'` |
+| `getMessage(messageId)` | 读一条消息（含原始 content JSON 与 media），用于取被引用消息的附件 |
 | `getClient()` | 底层 SDK Client（未连接为 null） |
 | `getBotOpenId()` | bot 自己的 open_id（识别 @机器人） |
 | `state()` | `{ configured, connected, error, botOpenId }` |
@@ -76,7 +78,9 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 ```js
 { messageId, chatId, chatType: 'group' | 'p2p',
   sender: { id, open_id, sender_type },
-  text, msgType, mentions, parentId, rootId, threadId, time }
+  text, msgType, mentions, parentId, rootId, threadId, time,
+  content,  // 原始 content JSON（对象）
+  media }   // [{ kind: 'image'|'file', key, name, messageId }]（post 富文本会展开）
 ```
 
 卡片回调形状：
@@ -191,7 +195,9 @@ dev/workspace-attach-smoke.mjs  工作区解析/挂载离线冒烟测试（假 w
     "streaming": true,       // CardKit 原生流式卡片（打字机效果，默认开；false 走整卡 patch）
     "streamDeltas": true,    // 逐字流式（false 则只用 durable assistant/message）
     "showToolStatus": false, // 工具活动时追加「🔧 执行 …」状态行（默认关）
-    "approval": true         // 权限请求发飞书卡片（默认开）
+    "approval": true,        // 权限请求发飞书卡片（默认开）
+    "questions": true,       // ask_user_question 转发到话题、卡片/文本回答（默认开）
+    "maxImages": 4           // 同一消息最多入会话的图片数（默认 4，超出只给文本提示）
   }
 }
 ```
@@ -214,6 +220,33 @@ ctx.feishuChannel.setPresetResolver(({ chatId, chatType, sessionKey }) =>
 );
 ```
 
+### 图片 / 文件入会话
+
+飞书里的图片、文件、富文本（post）消息不再丢弃：bridge 下载后写入宿主附件服务
+（`ctx.attachments`），以 `{type:'text'}` / `{type:'image', attachment}` /
+`{type:'file', attachment}` 内容块投进 DSH 会话（参考 dsh-acp 的批量准入做法）。
+
+- 图片按 `content-type` 映射 png/jpeg/webp/gif 后**批量** `saveImages`（不支持的类型跳过，
+  并在正文加一行提示）；批次失败回退逐张 `saveImage`；文件逐个 `saveFile`。
+- 「引用回复」会拉取被引用消息（`im.message.get`）：其附件一并入会话，正文作为
+  「引用：…」一行加在提问前。话题续聊（parentId 指话题根）不算引用，避免重复抄根消息。
+- 下载 / 存储失败、类型不支持、超过 `maxImages`：都不阻断，降级为正文里一行文本提示。
+- 需要权限 `im:resource`；同一条消息内图片最多 `maxImages` 张（默认 4，控制 token 成本）。
+
+### ask_user_question 转发
+
+宿主里 agent 调 `ask_user_question` 时，bridge 在该会话（`user-questions/request` 瀑布）
+注册 answerer（**`prepend: true`**，否则会被其它插件的全局转发桥抢先），把问题发成
+话题里的「需要你确认」卡片：
+
+- 每题一组按钮（选项 ≤5 个时）；已答题的按钮收掉并标「✅ 已回答」；多选逐个累积后按
+  「完成此题」；底部「按默认继续」把未答题按兜底 custom 收尾。
+- 也可在**同话题直接回复序号/文字**：单题回序号或选项文字，多题用「1=选项A；2=自定义文本」；
+  该话题有待答题时，文本优先当回答，不再作为新 prompt。
+- 8 分钟未回复 / `signal` 中止 / 卡片发不出去：返回兜底答案
+  `custom: '用户未回复，请按最可能假设继续并在结论中列出假设'`，每题都有条目。
+- 回答后卡片 `updateCard` 标记已回答（失败忽略）。`bridge.questions=false` 可关闭。
+
 ### 权限请求
 
 检测到 `approval/request`（宿主挂载 `@deepseek-ai/dsh-user-approval` 时）且
@@ -225,5 +258,5 @@ ctx.feishuChannel.setPresetResolver(({ chatId, chatType, sessionKey }) =>
 ### 其他接口
 
 `ctx.feishuChannel.bridgeStatus()` 返回
-`{ enabled, sessions, active, pendingApprovals, defaultPreset, defaultProvider, defaultModel, routing, stats }`，
+`{ enabled, sessions, active, pendingApprovals, pendingQuestions, defaultPreset, defaultProvider, defaultModel, routing, stats }`，
 便于排查当前桥接状态（`stats` 是累计轮次/回退/异常计数）。

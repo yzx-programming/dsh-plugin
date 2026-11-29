@@ -46,6 +46,9 @@ function makeChannel() {
     streamCardUpdates: [], // updateStreamCard 调用记录
     streamCloses: [], // closeStreamCard 调用记录
     streamOps: [], // 三类流式调用的全局有序记录（校验 sequence 顺序）
+    downloads: [], // downloadResource 调用记录
+    media: {}, // file_key → { buffer, contentType } 或 'fail'
+    quoted: {}, // message_id → getMessage 结果
     messageSubs: new Set(),
     cardSubs: new Set(),
     counter: 0,
@@ -134,6 +137,19 @@ function makeChannel() {
     getClient() {
       return null;
     },
+    // 附件下载：media[key] 为 'fail' 时抛错；否则返回 buffer + contentType（headers 大小写混合验证解析）。
+    downloadResource(messageId, fileKey, type) {
+      this.downloads.push({ messageId, fileKey, type });
+      const row = this.media[fileKey];
+      if (!row || row === 'fail') return Promise.reject(new Error('download failed: ' + fileKey));
+      return Promise.resolve({ buffer: row.buffer, contentType: row.contentType });
+    },
+    // 引用消息：按 messageId 取预设的原始消息；没有就拒绝。
+    getMessage(messageId) {
+      const row = this.quoted[messageId];
+      if (!row) return Promise.reject(new Error('message not found: ' + messageId));
+      return Promise.resolve(row);
+    },
     emitMessage(message) {
       for (const fn of [...this.messageSubs]) fn(message);
     },
@@ -145,6 +161,38 @@ function makeChannel() {
 const channel = makeChannel();
 
 // ── 假宿主 ctx / agents / agentPresets ───────────────────────────
+// 宿主附件服务（ctx.attachments）：图片批量/单张、文件逐个，返回可断言的 ref。
+const attachments = {
+  imageCalls: [],
+  saveImageCalls: [],
+  fileCalls: [],
+  failImages: false,
+  failBatchOnly: false,
+  failFiles: false,
+  async saveImages(inputs) {
+    attachments.imageCalls.push(inputs);
+    if (attachments.failImages || attachments.failBatchOnly) throw new Error('image admission failed');
+    return inputs.map((row, index) => ({
+      attachmentId: 'att_img_' + index,
+      mediaType: row.mediaType,
+      bytes: row.data.length,
+      width: 10,
+      height: 10,
+      name: row.name,
+    }));
+  },
+  async saveImage(input) {
+    attachments.saveImageCalls.push(input);
+    if (attachments.failImages) throw new Error('image admission failed');
+    return { attachmentId: 'att_img_single', mediaType: input.mediaType, bytes: input.data.length, width: 10, height: 10 };
+  },
+  async saveFile(input) {
+    attachments.fileCalls.push(input);
+    if (attachments.failFiles) throw new Error('file storage failed');
+    return { attachmentId: 'att_file', name: input.name || 'unnamed', bytes: input.data.length };
+  },
+};
+
 const listeners = new Map();
 const ctx = {
   on(name, fn) {
@@ -185,6 +233,18 @@ function makeAgent(sessionId) {
     session: { id: sessionId },
     followups: [],
     cancels: [],
+    // agent 作用域的瀑布监听（user-questions/request）；bridge 的 setup 往这里注册。
+    questionHandlers: [],
+    on(name, fn, options) {
+      if (name !== 'user-questions/request') return () => {};
+      const entry = { fn, options: options && typeof options === 'object' ? options : {} };
+      if (entry.options.prepend) agent.questionHandlers.unshift(entry);
+      else agent.questionHandlers.push(entry);
+      return () => {
+        const index = agent.questionHandlers.indexOf(entry);
+        if (index >= 0) agent.questionHandlers.splice(index, 1);
+      };
+    },
     followup(input) {
       agent.followups.push(input);
       followups.push({ sessionId, input });
@@ -195,11 +255,19 @@ function makeAgent(sessionId) {
   };
   return agent;
 }
+/** 模拟 agent 作用域的 user-questions/request 瀑布：依次调用该 agent 的监听者。 */
+function askUser(sessionId, request) {
+  const agent = live.get(sessionId);
+  const list = agent ? agent.questionHandlers.map((entry) => entry.fn) : [];
+  const terminal = () => Promise.reject(new Error('no user-questions answerer accepted the request'));
+  const next = (index) => (index >= list.length ? terminal() : list[index](request, () => next(index + 1)));
+  return next(0);
+}
 const agents = {
   async create({ sessionId, meta, agentOptions, setup }) {
     if (live.has(sessionId)) throw new Error(`session "${sessionId}" already exists`);
     const agent = makeAgent(sessionId);
-    if (typeof setup === 'function') await setup({ agent });
+    if (typeof setup === 'function') await setup({ agent, on: agent.on });
     live.set(sessionId, agent);
     creates.push({ sessionId, meta, agentOptions });
     return {
@@ -212,7 +280,7 @@ const agents = {
   async resume({ resumeSessionId, agentOptions, setup }) {
     if (live.has(resumeSessionId)) throw new Error(`session "${resumeSessionId}" already exists`);
     const agent = makeAgent(resumeSessionId);
-    if (typeof setup === 'function') await setup({ agent });
+    if (typeof setup === 'function') await setup({ agent, on: agent.on });
     live.set(resumeSessionId, agent);
     creates.push({ sessionId: resumeSessionId, meta: { resumed: true }, agentOptions });
     return {
@@ -227,6 +295,8 @@ const agents = {
   },
 };
 ctx.agents = agents;
+// 宿主附件服务：bridge 通过 ctx.get('attachments') 取。
+ctx.get = (name) => (name === 'attachments' ? attachments : undefined);
 // 宿主默认模型（agentDefaultModel 服务）：配置里没写模型时回退到它。
 const defaultSelection = { provider: 'host-provider', model: 'host-model', reasoningEffort: 'medium' };
 ctx.agentDefaultModel = {
@@ -961,6 +1031,364 @@ bridgeOff.dispose();
 bridgeS.dispose();
 fs.rmSync(streamOffRoot, { recursive: true, force: true });
 fs.rmSync(streamRoot, { recursive: true, force: true });
+
+// ── 18. 附件入会话：图片 / 文件 / 引用消息 / 下载失败降级 ──────────
+const mediaRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-media-'));
+fs.writeFileSync(
+  path.join(mediaRoot, 'config.json'),
+  JSON.stringify({ appId: 'app', appSecret: 'secret', bridge: { defaultPreset: 'standard', streaming: false } }),
+);
+const mediaChannel = makeChannel();
+mediaChannel.media = {
+  img_a: { buffer: Buffer.from([1, 2, 3]), contentType: 'image/png' },
+  img_b: { buffer: Buffer.from([4, 5]), contentType: 'IMAGE/JPEG; charset=binary' },
+  img_c: { buffer: Buffer.from([6]), contentType: 'image/webp' },
+  img_bad: { buffer: Buffer.from([7]), contentType: 'image/svg+xml' },
+  file_a: { buffer: Buffer.from('hello'), contentType: 'application/pdf' },
+};
+mediaChannel.quoted = {
+  om_quoted: {
+    messageId: 'om_quoted',
+    msgType: 'post',
+    content: { content: [[{ tag: 'text', text: '原消息正文' }, { tag: 'img', image_key: 'img_b' }]] },
+    text: '原消息正文',
+    media: [{ kind: 'image', key: 'img_b', name: '', messageId: 'om_quoted' }],
+  },
+};
+const bridgeM = createBridge({ channel: mediaChannel, ctx, root: mediaRoot });
+
+// 18a. 纯图片消息（@bot，无正文）→ followup content 含 image 块，且文本块不含占位「[图片]」
+const imageMsg = msg({
+  messageId: 'om_image_root',
+  chatId: 'oc_media',
+  text: '[图片]',
+  msgType: 'image',
+  content: { image_key: 'img_a' },
+  media: [{ kind: 'image', key: 'img_a', name: '', messageId: 'om_image_root' }],
+});
+mediaChannel.emitMessage(imageMsg);
+await wait(200);
+const imageFollow = followups[followups.length - 1];
+assert.ok(imageFollow, '纯图片消息也投递一轮');
+assert.equal(imageFollow.input.content[0].type, 'image', '纯图片消息 content 首个块是 image');
+assert.equal(imageFollow.input.content[0].attachment.attachmentId, 'att_img_0');
+assert.equal(attachments.imageCalls[attachments.imageCalls.length - 1][0].mediaType, 'image/png');
+assert.deepEqual(mediaChannel.downloads[mediaChannel.downloads.length - 1], {
+  messageId: 'om_image_root',
+  fileKey: 'img_a',
+  type: 'image',
+});
+assert.ok(!imageFollow.input.content.some((block) => block.type === 'text' && block.text.includes('[图片]')), '占位文案不入会话');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+
+// 18b. 图片 + 文件 + 正文同一消息（引用也有图）→ [text, image, image, file]，引用正文进文本块
+const beforeGather = attachments.imageCalls.length;
+const mixed = msg({
+  messageId: 'om_mixed',
+  chatId: 'oc_media',
+  threadId: 'om_image_root',
+  text: '看下这张图',
+  mentions: [],
+  parentId: 'om_quoted',
+  media: [
+    { kind: 'image', key: 'img_c', name: '', messageId: 'om_mixed' },
+    { kind: 'file', key: 'file_a', name: '报告.pdf', messageId: 'om_mixed' },
+  ],
+});
+mediaChannel.emitMessage(mixed);
+await wait(200);
+const mixedFollow = followups[followups.length - 1];
+const mixedContent = mixedFollow.input.content;
+assert.equal(mixedContent[0].type, 'text', '正文在前');
+assert.ok(mixedContent[0].text.includes('看下这张图'), '保留用户正文');
+assert.ok(mixedContent[0].text.includes('引用：'), '被引用消息的文本作为「引用：…」上下文');
+assert.equal(mixedContent.filter((block) => block.type === 'image').length, 2, '本体图片 + 被引用图片都进会话');
+assert.equal(mixedContent.filter((block) => block.type === 'file').length, 1, '文件块入会话');
+assert.equal(mixedContent.filter((block) => block.type === 'file')[0].attachment.name, '报告.pdf');
+assert.equal(attachments.imageCalls.length, beforeGather + 1, '图片一次批量保存');
+assert.equal(attachments.imageCalls[attachments.imageCalls.length - 1].length, 2, '两张图同一批次');
+assert.equal(attachments.fileCalls[attachments.fileCalls.length - 1].name, '报告.pdf');
+const quotedDownload = mediaChannel.downloads.find((row) => row.fileKey === 'img_b');
+assert.equal(quotedDownload?.messageId, 'om_quoted', '被引用图片用被引用消息的 id 下载');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+
+// 18b2. 纯文件消息（无正文）→ 只有 file 块；文件名保留
+mediaChannel.emitMessage(
+  msg({
+    messageId: 'om_file_only',
+    chatId: 'oc_media',
+    threadId: 'om_image_root',
+    text: '[文件]',
+    msgType: 'file',
+    content: { file_key: 'file_a', file_name: '报告.pdf' },
+    mentions: [],
+    media: [{ kind: 'file', key: 'file_a', name: '报告.pdf', messageId: 'om_file_only' }],
+  }),
+);
+await wait(200);
+const fileOnlyFollow = followups[followups.length - 1];
+assert.deepEqual(fileOnlyFollow.input.content.map((block) => block.type), ['file'], '纯文件消息只有 file 块');
+assert.equal(fileOnlyFollow.input.content[0].attachment.name, '报告.pdf');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+
+// 18c. 下载失败 / 类型不支持：降级为文本提示，不阻断
+mediaChannel.media.img_fail = 'fail';
+const degrade = msg({
+  messageId: 'om_degrade',
+  chatId: 'oc_media',
+  threadId: 'om_image_root',
+  text: '这两张图',
+  mentions: [],
+  media: [
+    { kind: 'image', key: 'img_fail', name: '坏图.png', messageId: 'om_degrade' },
+    { kind: 'image', key: 'img_bad', name: '', messageId: 'om_degrade' },
+  ],
+});
+mediaChannel.emitMessage(degrade);
+await wait(200);
+const degradeFollow = followups[followups.length - 1];
+assert.equal(degradeFollow.input.content.length, 1, '全部降级后只有文本块');
+assert.equal(degradeFollow.input.content[0].type, 'text');
+assert.ok(degradeFollow.input.content[0].text.includes('下载失败'), '下载失败有文本提示：' + degradeFollow.input.content[0].text);
+assert.ok(degradeFollow.input.content[0].text.includes('类型不支持'), '不支持的类型有文本提示');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+
+// 18d. 图片超过 maxImages：只入前 N 张 + 一行超限提示
+const manyMedia = [];
+for (let i = 0; i < 6; i += 1) {
+  const key = 'img_many_' + i;
+  mediaChannel.media[key] = { buffer: Buffer.from([i]), contentType: 'image/gif' };
+  manyMedia.push({ kind: 'image', key, name: '', messageId: 'om_many' });
+}
+mediaChannel.emitMessage(
+  msg({ messageId: 'om_many', chatId: 'oc_media', threadId: 'om_image_root', text: '六张', mentions: [], media: manyMedia }),
+);
+await wait(200);
+const manyFollow = followups[followups.length - 1];
+assert.equal(manyFollow.input.content.filter((block) => block.type === 'image').length, 4, '默认最多 4 张图入会话');
+assert.ok(String(manyFollow.input.content[0].text).includes('图片过多'), '超限有提示');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+
+// 18e. 图片批次保存失败 → 单张 saveImage 兜底；文件保存失败 → 文本提示且不阻断
+attachments.failBatchOnly = true;
+mediaChannel.media.img_single = { buffer: Buffer.from([9]), contentType: 'image/png' };
+mediaChannel.emitMessage(
+  msg({
+    messageId: 'om_single',
+    chatId: 'oc_media',
+    threadId: 'om_image_root',
+    text: '单张兜底',
+    mentions: [],
+    media: [{ kind: 'image', key: 'img_single', name: '', messageId: 'om_single' }],
+  }),
+);
+await wait(200);
+const singleFollow = followups[followups.length - 1];
+assert.ok(singleFollow.input.content.some((block) => block.type === 'image'), '批量失败后单张保存成功');
+attachments.failBatchOnly = false;
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(650);
+
+attachments.failFiles = true;
+mediaChannel.emitMessage(
+  msg({
+    messageId: 'om_file_fail',
+    chatId: 'oc_media',
+    threadId: 'om_image_root',
+    text: '文件坏了',
+    mentions: [],
+    media: [{ kind: 'file', key: 'file_a', name: '坏文件.bin', messageId: 'om_file_fail' }],
+  }),
+);
+await wait(200);
+const fileFailFollow = followups[followups.length - 1];
+assert.equal(fileFailFollow.input.content.filter((block) => block.type === 'file').length, 0, '文件失败不入会话');
+assert.ok(String(fileFailFollow.input.content[0].text).includes('存储失败'), '文件存储失败有提示');
+attachments.failFiles = false;
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+bridgeM.dispose();
+fs.rmSync(mediaRoot, { recursive: true, force: true });
+
+// ── 19. ask_user_question 转发：卡片按钮 / 文本 / 超时 / 多题兜底 ──
+const questionRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-question-'));
+fs.writeFileSync(
+  path.join(questionRoot, 'config.json'),
+  JSON.stringify({ appId: 'app', appSecret: 'secret', bridge: { defaultPreset: 'standard', streaming: false } }),
+);
+const questionChannel = makeChannel();
+// 超时设短一点，验证 8 分钟缺省逻辑之外的超时兜底（默认值由 QUESTION_TIMEOUT_MS 保证）。
+const bridgeQ = createBridge({ channel: questionChannel, ctx, root: questionRoot, questionTimeoutMs: 1200 });
+
+questionChannel.emitMessage(msg({ messageId: 'om_q_root2', chatId: 'oc_questions', text: '@_user_1 问我' }));
+await wait(200);
+const questionSession = sessionIdOfLatestCreate();
+const liveAgent = live.get(questionSession);
+assert.ok(liveAgent.questionHandlers.length >= 1, 'setup 注册了 user-questions answerer');
+assert.equal(liveAgent.questionHandlers[0].options.prepend, true, 'answerer 必须 prepend');
+
+// 19a. 单题 + 选项按钮
+const q1 = {
+  questions: [
+    {
+      id: 'q1',
+      question: '用哪个分支？',
+      header: '分支',
+      options: [{ label: 'main' }, { label: 'feature', description: '新功能' }],
+    },
+  ],
+  agent: { session: { id: questionSession } },
+  signal: new AbortController().signal,
+};
+const cardsBeforeQ = questionChannel.cards.filter((row) => row.card?.header?.title?.content).length;
+const answerPromise = askUser(questionSession, q1);
+await wait(120);
+const qCards = questionChannel.cards.filter((row) => row.card?.header?.title?.content);
+assert.equal(qCards.length, cardsBeforeQ + 1, '问答卡片已发出');
+const qCardRow = qCards[qCards.length - 1];
+assert.equal(qCardRow.card.header.title.content, '需要你确认');
+assert.deepEqual(qCardRow.opts, { replyToMessageId: 'om_q_root2', thread: true }, '问答卡片回复到话题');
+const buttons = qCardRow.card.elements.flatMap((row) => (row.tag === 'action' ? row.actions : []));
+const mainButton = buttons.find((row) => row.value.label === 'main');
+assert.ok(mainButton, '选项按钮带 label');
+assert.equal(mainButton.value.action, 'feishu-answer');
+assert.ok(mainButton.value.requestId.startsWith('fq_'), 'requestId 前缀');
+questionChannel.emitCard({ value: mainButton.value, chatId: 'oc_questions', messageId: qCardRow.id });
+const answer1 = await answerPromise;
+assert.deepEqual(answer1, { answers: [{ id: 'q1', selected: ['main'] }] }, '按钮回答形状正确');
+await wait(50);
+assert.ok(
+  questionChannel.updates.some((row) => row.messageId === qCardRow.id && String(row.text).includes('已回答')),
+  '回答后卡片标记已回答',
+);
+assert.equal(bridgeQ.status().pendingQuestions, 0, 'requestId 已清理');
+
+// 19b. 同话题文本回答（序号）+ 不触发新一轮
+const followBeforeText = followups.length;
+const q2 = { questions: [{ id: 'q2', question: '选哪个？', options: [{ label: 'A' }, { label: 'B' }] }] };
+const answerPromise2 = askUser(questionSession, q2);
+await wait(120);
+questionChannel.emitMessage(
+  msg({ messageId: 'om_text_answer', chatId: 'oc_questions', threadId: 'om_q_root2', text: '2', mentions: [] }),
+);
+const answer2 = await answerPromise2;
+assert.deepEqual(answer2, { answers: [{ id: 'q2', selected: ['B'] }] }, '文本序号解析为选项 B');
+await wait(100);
+assert.equal(followups.length, followBeforeText, '回答文本不当作新 prompt');
+
+// 19c. 多题文本回答「1=A；2=自定义文本」+ 缺题兜底
+const q3 = {
+  questions: [
+    { id: 'qa', question: '第一题', options: [{ label: 'A' }, { label: 'B' }] },
+    { id: 'qb', question: '第二题', options: [{ label: 'X' }, { label: 'Y' }] },
+  ],
+};
+const answerPromise3 = askUser(questionSession, q3);
+await wait(120);
+questionChannel.emitMessage(
+  msg({
+    messageId: 'om_multi_answer',
+    chatId: 'oc_questions',
+    threadId: 'om_q_root2',
+    text: '1=A；2=随便写点什么',
+    mentions: [],
+  }),
+);
+const answer3 = await answerPromise3;
+assert.deepEqual(
+  answer3.answers,
+  [
+    { id: 'qa', selected: ['A'] },
+    { id: 'qb', selected: [], custom: '随便写点什么' },
+  ],
+  '多题文本回答按序号分段',
+);
+
+// 19d. 多题默认兜底：只回第一题文本 → 其余题给兜底 custom
+const answerPromise4 = askUser(questionSession, q3);
+await wait(120);
+questionChannel.emitMessage(
+  msg({ messageId: 'om_partial_answer', chatId: 'oc_questions', threadId: 'om_q_root2', text: '1=B', mentions: [] }),
+);
+const answer4 = await answerPromise4;
+assert.equal(answer4.answers[0].selected[0], 'B');
+assert.ok(answer4.answers[1].custom.includes('用户未回复'), '未答的题给兜底 custom');
+
+// 19e. 多题逐题按钮：第一题点完还有第二轮卡片刷新，第二题点完才返回
+const q4 = {
+  questions: [
+    { id: 'm1', question: '多选一', options: [{ label: 'P' }] },
+    { id: 'm2', question: '多选二', options: [{ label: 'Q' }] },
+  ],
+};
+const answerPromise5 = askUser(questionSession, q4);
+await wait(120);
+const q4Row = questionChannel.cards.filter((row) => row.card?.header?.title?.content).pop();
+const q4Buttons = q4Row.card.elements.flatMap((row) => (row.tag === 'action' ? row.actions : []));
+questionChannel.emitCard({ value: q4Buttons.find((row) => row.value.label === 'P').value, chatId: 'oc_questions' });
+await wait(80);
+const refreshed = [...questionChannel.updates].reverse().find((row) => row.messageId === q4Row.id);
+assert.ok(refreshed?.card, '逐题进度刷新卡片');
+const refreshedButtons = refreshed.card.elements.flatMap((row) => (row.tag === 'action' ? row.actions : []));
+assert.ok(!refreshedButtons.some((row) => row.value.label === 'P'), '已答题的按钮收掉');
+questionChannel.emitCard({ value: refreshedButtons.find((row) => row.value.label === 'Q').value, chatId: 'oc_questions' });
+const answer5 = await answerPromise5;
+assert.deepEqual(
+  answer5.answers,
+  [
+    { id: 'm1', selected: ['P'] },
+    { id: 'm2', selected: ['Q'] },
+  ],
+  '多题逐题点按钮',
+);
+
+// 19f. 超时兜底（questionTimeoutMs=1200）
+const answerPromise6 = askUser(questionSession, {
+  questions: [{ id: 'slow', question: '等不到', options: [{ label: 'Z' }] }],
+});
+// 兜底定时器是 unref 的：用普通 wait 保住事件循环，等它到点。
+await wait(1500);
+const answer6 = await answerPromise6;
+assert.equal(answer6.answers.length, 1);
+assert.ok(answer6.answers[0].custom.includes('用户未回复'), '超时返回兜底 custom');
+assert.equal(bridgeQ.status().pendingQuestions, 0, '超时后 requestId 清理');
+
+// 19g. signal abort → 立即兜底并清理
+const abortController = new AbortController();
+const answerPromise7 = askUser(questionSession, {
+  questions: [{ id: 'ab', question: '会被取消', options: [{ label: 'Z' }] }],
+  signal: abortController.signal,
+});
+await wait(120);
+abortController.abort();
+const answer7 = await answerPromise7;
+assert.ok(answer7.answers[0].custom.includes('用户未回复'), 'abort 也返回兜底答案');
+assert.equal(bridgeQ.status().pendingQuestions, 0, 'abort 后 requestId 清理');
+
+// 19h. config.questions=false → 不注册 answerer
+const noQRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-noq-'));
+fs.writeFileSync(
+  path.join(noQRoot, 'config.json'),
+  JSON.stringify({ appId: 'app', bridge: { defaultPreset: 'standard', streaming: false, questions: false } }),
+);
+const noQChannel = makeChannel();
+const bridgeNoQ = createBridge({ channel: noQChannel, ctx, root: noQRoot });
+noQChannel.emitMessage(msg({ messageId: 'om_noq_root', chatId: 'oc_noq', text: '@_user_1 不转发' }));
+await wait(200);
+const noQAgent = live.get(sessionIdOfLatestCreate());
+assert.equal(noQAgent.questionHandlers.length, 0, 'questions:false 不注册 answerer');
+bridgeNoQ.dispose();
+fs.rmSync(noQRoot, { recursive: true, force: true });
+
+questionChannel.emitMessage(msg({ messageId: 'om_q_end', chatId: 'oc_questions', threadId: 'om_q_root2', text: '/stop', mentions: [] }));
+await wait(100);
+bridgeQ.dispose();
+fs.rmSync(questionRoot, { recursive: true, force: true });
 
 // 清理临时目录
 try {

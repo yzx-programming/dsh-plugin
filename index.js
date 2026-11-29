@@ -13,8 +13,10 @@ import { createBridge } from './lib/bridge.js';
 import {
   closeStreamCard,
   createStreamCard,
+  downloadResource,
   getBotOpenId,
   getClient,
+  getMessage,
   onCardAction,
   onMessage,
   restart,
@@ -260,6 +262,9 @@ export function apply(ctx) {
     updateStreamCard,
     closeStreamCard,
     supportsStreamCard,
+    // 附件：按 message_id + file_key 下载图片/文件；读被引用消息（含 content JSON）
+    downloadResource,
+    getMessage,
     // 订阅：返回取消订阅函数
     onMessage,
     onCardAction,
