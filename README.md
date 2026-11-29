@@ -54,7 +54,12 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 | `sendText(chatId, text, opts?)` | 发文本；`opts.replyToMessageId` 回复某条消息，`opts.thread` 回复到话题 |
 | `sendCard(chatId, card, opts?)` | 发交互卡片（`card` 是卡片 JSON 对象），opts 同上 |
 | `updateMessage(messageId, { text })` | 更新已发送的文本消息 |
-| `updateCard(messageId, card)` | 更新已发送的卡片（`im.message.patch`，对话桥流式渲染用） |
+| `updateCard(messageId, card)` | 更新已发送的卡片（`im.message.patch`，整卡替换，也是流式失败时的降级路径） |
+| `createStreamCard(chatId, cardJson, opts?)` | 创建 CardKit 卡片实体并发消息，返回 `{ messageId, cardId }`；cardJson 须为卡片 JSON 2.0 |
+| `streamCardText(cardId, elementId, text, sequence)` | 流式写全量文本（打字机效果），`sequence` 每卡严格递增 |
+| `updateStreamCard(cardId, cardJson, sequence)` | 整卡刷新卡片实体（收尾换 header 颜色用） |
+| `closeStreamCard(cardId, sequence, summary?)` | 结束流式（`streaming_mode:false`），必须调用 |
+| `supportsStreamCard()` | 当前 SDK 是否支持 CardKit 流式（版本过旧为 false） |
 | `onMessage(fn)` | 订阅消息（拍平后的稳定形状），返回取消订阅函数 |
 | `onCardAction(fn)` | 订阅卡片按钮回调，返回取消订阅函数 |
 | `getClient()` | 底层 SDK Client（未连接为 null） |
@@ -80,7 +85,7 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 { action, actionId, value, operator, chatId, messageId }
 ```
 
-`sendText` / `sendCard` / `updateMessage` / `updateCard` 在未连接时**直接抛错**，由调用方自己兜（例如记状态、跳过本次发送）。
+`sendText` / `sendCard` / `updateMessage` / `updateCard` 在未连接时**直接抛错**，由调用方自己兜（例如记状态、跳过本次发送）。流式卡片四个接口同理。
 
 ### 被 ai-workbench 复用（集成说明）
 
@@ -129,7 +134,7 @@ dev/workspace-attach-smoke.mjs  工作区解析/挂载离线冒烟测试（假 w
 ## 飞书 @bot 对话
 
 群聊里 @机器人（或私聊直接发消息）即可在宿主进程内起一个真实 DSH 会话，
-回答**流式**渲染在话题里（同一张卡片反复 patch 更新，支持 Markdown）。
+回答**流式**渲染在话题里（飞书 CardKit 原生打字机效果，对标 CodeM）。
 
 - **群聊**：只有 @bot 才响应；首条回复用 `reply_in_thread` 自动开话题，
   话题根记为 `threadId`（没有则用触发消息的 `messageId`）。
@@ -138,12 +143,18 @@ dev/workspace-attach-smoke.mjs  工作区解析/挂载离线冒烟测试（假 w
 - **会话键**：群聊 `chatId + '|' + 话题根`，私聊 `chatId`；
   映射落在 `~/.dsh/dsh-feishu/sessions.json`，重启后优先 `agents.resume`
   恢复同一会话（失败再按同一 id 新建）。
-- **流式**：立即回一张「思考中…」占位卡片拿 `messageId`；之后
+- **流式（CardKit 打字机）**：每轮先 `cardkit.v1.card.create` 创建卡片实体
+  （卡片 JSON **2.0**，`config.streaming_mode:true`，markdown 元素 `element_id:'md'`，
+  header 标题取 bot 名称、生成中为蓝色），再发消息引用 `card_id`；之后
   `agent/assistant-stream` 的文本增量 + `session/event` 的 `assistant/message`
-  累积，**每 800ms 最多 `updateCard` 一次**（`im.message.patch`）；`turn/end`
-  定稿为完整 Markdown（`lark_md`，`**加粗**` 等正常渲染，超长截断并标注）。
-  更新失败（消息类型不允许等）自动回退成发新卡片。渲染前会去掉开头的
-  「建议会话名称：…」机器标记行（QHR 等预设会输出）。
+  累积成**全量文本**，**每 400ms 最多 `cardElement.content` 一次**（平台按前缀差异
+  自动做打字机输出）。`turn/end` 时先补最后一次全量文本，再 `card.settings`
+  关闭流式（header 换默认色；出错换红色），`sequence` 每卡严格递增、settings 永远最后。
+  Markdown 走 markdown 组件的 `lark_md` 能力（`**加粗**`、列表、代码块等由飞书自渲染），
+  超长截断并标注。渲染前会去掉开头的「建议会话名称：…」机器标记行（QHR 等预设会输出）。
+- **降级链**：`bridge.streaming:false` → 整卡 patch；创建流式卡片失败 → 普通卡片 + 整卡 patch；
+  `cardElement.content` 某次失败 → 同一轮剩余更新回退 `updateCard`；patch 再失败 → 补发新卡片。
+  降级只记 warn/error，用户无感。
 - **工作区**：会话 cwd 命中宿主已有工作区（`workspaceRegistry`）时直接复用，
   否则注册一个（标题取目录名）；会话建/恢复成功后 `attachSession` 挂进去，
   于是出现在 DSH 侧边栏的工作区文件夹里。attach 失败只记 warn 不阻断。
@@ -177,6 +188,7 @@ dev/workspace-attach-smoke.mjs  工作区解析/挂载离线冒烟测试（假 w
       "oc_xxx": { "preset": "quectel-platform", "cwd": "E:/work", "provider": "deepseek", "model": "deepseek-chat" },
       "oc_xxx|om_topicRoot": { "preset": "workbench-analyst" }
     },
+    "streaming": true,       // CardKit 原生流式卡片（打字机效果，默认开；false 走整卡 patch）
     "streamDeltas": true,    // 逐字流式（false 则只用 durable assistant/message）
     "showToolStatus": false, // 工具活动时追加「🔧 执行 …」状态行（默认关）
     "approval": true         // 权限请求发飞书卡片（默认开）

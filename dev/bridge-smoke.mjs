@@ -19,10 +19,20 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-bridge-'));
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ── 假飞书通道 ────────────────────────────────────────────────────
-/** 从卡片里取出 lark_md 正文（占位/回答/错误都用这种单元素卡片）。 */
+/**
+ * 从卡片里取出正文：兼容卡片 1.0（elements[].text.content）与
+ * 卡片 2.0 流式结构（body.elements[].content，markdown 元素）。
+ */
 function cardText(card) {
-  const elements = Array.isArray(card?.elements) ? card.elements : [];
-  return elements.map((row) => String(row?.text?.content || '')).filter(Boolean).join('\n');
+  const elements = Array.isArray(card?.body?.elements)
+    ? card.body.elements
+    : Array.isArray(card?.elements)
+      ? card.elements
+      : [];
+  return elements
+    .map((row) => String(row?.content ?? row?.text?.content ?? ''))
+    .filter(Boolean)
+    .join('\n');
 }
 
 function makeChannel() {
@@ -31,9 +41,17 @@ function makeChannel() {
     updates: [],
     cards: [],
     texts: [],
+    streamCards: [], // createStreamCard 调用记录
+    streamUpdates: [], // streamCardText 调用记录
+    streamCardUpdates: [], // updateStreamCard 调用记录
+    streamCloses: [], // closeStreamCard 调用记录
+    streamOps: [], // 三类流式调用的全局有序记录（校验 sequence 顺序）
     messageSubs: new Set(),
     cardSubs: new Set(),
     counter: 0,
+    failStream: false, // createStreamCard 失败
+    failStreamText: false, // streamCardText / updateStreamCard 失败
+    failStreamClose: false, // closeStreamCard 失败
     async sendText(chatId, text, opts = {}) {
       const id = 'om_sent_' + ++this.counter;
       this.texts.push({ id, chatId, text, opts });
@@ -46,6 +64,34 @@ function makeChannel() {
       this.messages.push({ id, chatId, card, text: cardText(card), opts });
       return id;
     },
+    async createStreamCard(chatId, cardJson, opts = {}) {
+      if (this.failStream) throw new Error('cardkit card.create failed');
+      const n = ++this.counter;
+      const messageId = 'om_stream_' + n;
+      const cardId = 'card_' + n;
+      this.streamCards.push({ messageId, cardId, chatId, card: cardJson, opts });
+      this.cards.push({ id: messageId, chatId, card: cardJson, opts, stream: true });
+      this.messages.push({ id: messageId, chatId, card: cardJson, text: cardText(cardJson), opts, stream: true });
+      return { messageId, cardId };
+    },
+    async streamCardText(cardId, elementId, text, sequence) {
+      if (this.failStreamText) throw new Error('cardkit cardElement.content failed');
+      this.streamUpdates.push({ cardId, elementId, text, sequence });
+      this.streamOps.push({ kind: 'content', cardId, sequence });
+      return true;
+    },
+    async updateStreamCard(cardId, cardJson, sequence) {
+      if (this.failStreamText) throw new Error('cardkit card.update failed');
+      this.streamCardUpdates.push({ cardId, card: cardJson, sequence });
+      this.streamOps.push({ kind: 'update', cardId, sequence });
+      return true;
+    },
+    async closeStreamCard(cardId, sequence, summary) {
+      this.streamCloses.push({ cardId, sequence, summary });
+      this.streamOps.push({ kind: 'settings', cardId, sequence });
+      if (this.failStreamClose) throw new Error('cardkit card.settings failed');
+      return true;
+    },
     async updateMessage(messageId, { text } = {}) {
       if (this.failUpdates) throw new Error('message type not updatable');
       this.updates.push({ messageId, text });
@@ -55,6 +101,24 @@ function makeChannel() {
       if (this.failUpdates) throw new Error('card patch failed');
       this.updates.push({ messageId, card, text: cardText(card) });
       return messageId;
+    },
+    messageIdOfCard(cardId) {
+      const row = this.streamCards.find((item) => item.cardId === cardId);
+      return row ? row.messageId : '';
+    },
+    streamUpdatesOf(messageId) {
+      const card = this.streamCards.find((item) => item.messageId === messageId);
+      if (!card) return [];
+      return this.streamUpdates.filter((row) => row.cardId === card.cardId);
+    },
+    streamTextOf(messageId) {
+      const rows = this.streamUpdatesOf(messageId);
+      return rows.length ? rows[rows.length - 1].text : '';
+    },
+    closeOf(messageId) {
+      const card = this.streamCards.find((item) => item.messageId === messageId);
+      if (!card) return null;
+      return this.streamCloses.find((row) => row.cardId === card.cardId) || null;
     },
     onMessage(fn) {
       this.messageSubs.add(fn);
@@ -190,6 +254,8 @@ fs.writeFileSync(
       appSecret: 'secret',
       bridge: {
         defaultPreset: 'standard',
+        // 主测试块保持整卡 patch 路径（覆盖降级语义）；流式路径在第 17 节单独开。
+        streaming: false,
         chats: {
           oc_chat: { preset: 'cfg-chat', provider: 'chat-provider', model: 'chat-model', reasoningEffort: 'high' },
           'oc_chat|om_topic_resolver': { preset: 'cfg-topic', provider: 'topic-provider', model: 'topic-model' },
@@ -557,9 +623,26 @@ assert.equal(savedFile.appId, 'app', '写 bridge 不丢凭证');
 assert.equal(savedFile.appSecret, 'secret');
 bridge3.dispose();
 
+// 13b. 布尔开关：streaming 默认开；toggles 落盘/清除；非法类型拒绝
+const toggleRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-toggle-'));
+fs.writeFileSync(path.join(toggleRoot, 'config.json'), JSON.stringify({ appId: 'app' }));
+assert.equal(readBridgeConfig(toggleRoot).streaming, true, 'streaming 缺省为 true');
+const offCfg = writeBridgeConfig({ toggles: { streaming: false } }, toggleRoot);
+assert.equal(offCfg.streaming, false, 'toggles.streaming=false 落盘');
+const toggleFile = JSON.parse(fs.readFileSync(path.join(toggleRoot, 'config.json'), 'utf8'));
+assert.equal(toggleFile.bridge.streaming, false, '写进 config.json 的 bridge 段');
+assert.equal(toggleFile.appId, 'app', '写 toggles 不丢凭证');
+writeBridgeConfig({ toggles: { streaming: null } }, toggleRoot);
+assert.equal(readBridgeConfig(toggleRoot).streaming, true, 'null 清除开关，回默认 true');
+assert.throws(() => writeBridgeConfig({ toggles: { streaming: 'yes' } }, toggleRoot), /布尔/, '非布尔值拒绝');
+fs.rmSync(toggleRoot, { recursive: true, force: true });
+
 // ── 14. 无模型来源 → 明确的中文错误（不静默建一个不可用会话）─────
 const noModelRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-nomodel-'));
-fs.writeFileSync(path.join(noModelRoot, 'config.json'), JSON.stringify({ bridge: { defaultPreset: 'standard' } }));
+fs.writeFileSync(
+  path.join(noModelRoot, 'config.json'),
+  JSON.stringify({ bridge: { defaultPreset: 'standard', streaming: false } }),
+);
 const noModelCtx = {
   on() {
     return () => {};
@@ -649,6 +732,235 @@ const longContent = String(findUpdate(longRoundId)?.card?.elements?.[0]?.text?.c
 assert.ok(longContent.length <= 12000, `卡片正文截到上限内（实际 ${longContent.length}）`);
 assert.ok(longContent.endsWith('…（已截断）'), '截断有明确标注');
 bridge5.dispose();
+
+// ── 17. CardKit 原生流式卡片（打字机）────────────────────────────
+// 独立数据目录 + 独立 channel，避免与上面 patch 路径的计数混在一起。
+const streamRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-stream-'));
+fs.writeFileSync(
+  path.join(streamRoot, 'config.json'),
+  JSON.stringify({ appId: 'app', appSecret: 'secret', bridge: { defaultPreset: 'standard', streaming: true } }),
+);
+const streamChannel = makeChannel();
+const bridgeS = createBridge({ channel: streamChannel, ctx, root: streamRoot });
+
+streamChannel.emitMessage(msg({ messageId: 'om_st_stream_root', chatId: 'oc_stream', text: '@_user_1 流式' }));
+await wait(250);
+assert.equal(streamChannel.streamCards.length, 1, '每轮创建一张流式卡片实体');
+const streamCardRow = streamChannel.streamCards[0];
+assert.equal(streamCardRow.chatId, 'oc_stream');
+assert.deepEqual(streamCardRow.opts, { replyToMessageId: 'om_st_stream_root', thread: true }, '流式卡片回复到话题');
+const streamSpec = streamCardRow.card;
+assert.equal(streamSpec.schema, '2.0', '卡片 JSON 2.0 结构');
+assert.equal(streamSpec.config?.streaming_mode, true, '开启流式模式');
+assert.ok(streamSpec.config?.streaming_config?.print_strategy === 'fast', '打字机输出策略');
+assert.equal(streamSpec.header?.title?.content, 'DSH', 'header 标题（无 bot 名称时的兜底）');
+assert.equal(streamSpec.header?.template, 'blue', '生成中 header 为蓝色');
+const mdElement = streamSpec.body?.elements?.[0];
+assert.equal(mdElement?.tag, 'markdown');
+assert.equal(mdElement?.element_id, 'md', 'markdown 元素带全局唯一 element_id');
+assert.equal(mdElement?.content, '思考中…', '占位文案在 markdown 元素里');
+
+const streamSession = sessionIdOfLatestCreate();
+const streamRoundId = streamCardRow.messageId;
+ctx.emit('agent/assistant-stream', {
+  agent: { session: { id: streamSession } },
+  frame: { type: 'start', attemptId: 's1', revision: 1, turn: 1, step: 1 },
+});
+ctx.emit('agent/assistant-stream', {
+  agent: { session: { id: streamSession } },
+  frame: { type: 'chunk', attemptId: 's1', revision: 2, index: 0, time: Date.now(), chunk: { type: 'text-delta', index: 0, text: '流式' } },
+});
+await wait(600);
+assert.ok(streamChannel.streamUpdatesOf(streamRoundId).length >= 1, '流式内容已写入（400ms 节流）');
+assert.ok(streamChannel.streamTextOf(streamRoundId).includes('流式'), '写入的是全量文本');
+const partialSeq = streamChannel.streamUpdatesOf(streamRoundId).map((row) => row.sequence);
+assert.deepEqual(partialSeq, [...partialSeq].sort((a, b) => a - b), '流式 content 的 sequence 递增');
+
+ctx.emit(
+  'session/event',
+  { id: streamSession },
+  { type: 'assistant/message', data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: '流式回答完成。' }] } } },
+);
+ctx.emit('session/event', { id: streamSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(650);
+assert.equal(streamChannel.streamTextOf(streamRoundId), '流式回答完成。', '最终内容以全量文本写入');
+const ops = streamChannel.streamOps.filter((row) => row.cardId === streamCardRow.cardId);
+assert.ok(ops.length >= 2, 'content + settings 至少两次调用');
+assert.equal(ops[ops.length - 1].kind, 'settings', 'settings（关流式）必须是最后一次调用');
+const seqs = ops.map((row) => row.sequence);
+assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b), '同一卡片 sequence 严格递增');
+assert.equal(new Set(seqs).size, seqs.length, '同一卡片 sequence 不重复');
+const closeRow = streamChannel.closeOf(streamRoundId);
+assert.ok(closeRow, '结束后必须关闭流式卡片');
+assert.ok(closeRow.sequence === Math.max(...seqs), 'settings 用最大 sequence');
+const finalSpec = streamChannel.streamCardUpdates[streamChannel.streamCardUpdates.length - 1];
+assert.equal(finalSpec?.card?.header?.template, 'default', '完成时 header 换默认色');
+assert.ok(String(finalSpec?.card?.body?.elements?.[0]?.content || '').includes('流式回答完成。'), '收尾全量刷新带最新正文');
+assert.equal(streamChannel.cards.filter((row) => row.id === streamRoundId).length, 1, '没有重复发消息');
+assert.equal(streamChannel.updates.filter((row) => row.messageId === streamRoundId).length, 0, '流式成功时不走 patch');
+
+// 17b. /stop：流式卡片也必须被关闭
+streamChannel.emitMessage(msg({ messageId: 'om_st_stop_root', chatId: 'oc_stream_stop', text: '@_user_1 长任务' }));
+await wait(250);
+const stopStreamRow = streamChannel.streamCards[streamChannel.streamCards.length - 1];
+const stopStreamSession = sessionIdOfLatestCreate();
+ctx.emit('agent/assistant-stream', {
+  agent: { session: { id: stopStreamSession } },
+  frame: { type: 'chunk', attemptId: 's2', revision: 1, index: 0, time: Date.now(), chunk: { type: 'text-delta', index: 0, text: '半截' } },
+});
+await wait(500);
+streamChannel.emitMessage(
+  msg({ messageId: 'om_st_stop_cmd', chatId: 'oc_stream_stop', threadId: 'om_st_stop_root', text: '/stop', mentions: [] }),
+);
+await wait(200);
+ctx.emit('session/event', { id: stopStreamSession }, { type: 'turn/end', data: { turn: 2, reason: { kind: 'aborted', reason: { kind: 'user' } } } });
+await wait(650);
+const stopClose = streamChannel.closeOf(stopStreamRow.messageId);
+assert.ok(stopClose, '/stop 后流式卡片被关闭');
+assert.equal(streamChannel.streamTextOf(stopStreamRow.messageId), '半截\n\n⏹ 已停止', '停止后写入完整终态');
+
+// 17c. 出错：最终卡片 header 换红
+streamChannel.emitMessage(msg({ messageId: 'om_st_err_root', chatId: 'oc_stream_err', text: '@_user_1 出错' }));
+await wait(250);
+const errStreamRow = streamChannel.streamCards[streamChannel.streamCards.length - 1];
+const errStreamSession = sessionIdOfLatestCreate();
+ctx.emit(
+  'session/event',
+  { id: errStreamSession },
+  { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { message: '流式炸了' } } } },
+);
+await wait(650);
+const errUpdate = [...streamChannel.streamCardUpdates].reverse().find((row) => row.cardId === errStreamRow.cardId);
+assert.equal(errUpdate?.card?.header?.template, 'red', '出错时 header 红色');
+assert.ok(streamChannel.closeOf(errStreamRow.messageId), '出错也关闭流式卡片');
+
+// 17d. 流式调用失败 → 回退整卡 patch，且仍关闭流式
+streamChannel.failStreamText = true;
+streamChannel.emitMessage(msg({ messageId: 'om_st_fail_root', chatId: 'oc_stream_fail', text: '@_user_1 降级' }));
+await wait(250);
+const failStreamRow = streamChannel.streamCards[streamChannel.streamCards.length - 1];
+const failStreamSession = sessionIdOfLatestCreate();
+ctx.emit('agent/assistant-stream', {
+  agent: { session: { id: failStreamSession } },
+  frame: { type: 'start', attemptId: 's3', revision: 1, turn: 1, step: 1 },
+});
+ctx.emit('agent/assistant-stream', {
+  agent: { session: { id: failStreamSession } },
+  frame: { type: 'chunk', attemptId: 's3', revision: 2, index: 0, time: Date.now(), chunk: { type: 'text-delta', index: 0, text: '降级输出' } },
+});
+await wait(600);
+ctx.emit('session/event', { id: failStreamSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(650);
+const failPatch = [...streamChannel.updates].reverse().find((row) => row.messageId === failStreamRow.messageId);
+assert.ok(failPatch, '流式失败时回退整卡 patch');
+assert.equal(failPatch?.text, '降级输出', 'patch 路径承载完整正文');
+assert.equal(failPatch?.card?.elements?.[0]?.text?.tag, 'lark_md', '降级卡片仍是 lark_md 1.0 结构');
+assert.ok(streamChannel.closeOf(failStreamRow.messageId), '降级后仍关闭流式卡片');
+streamChannel.failStreamText = false;
+
+// 17e. 创建流式卡片失败 → 回退普通 sendCard（整卡 patch 路径）
+streamChannel.failStream = true;
+streamChannel.emitMessage(msg({ messageId: 'om_st_create_fail', chatId: 'oc_stream_cfail', text: '@_user_1 建卡失败' }));
+await wait(250);
+const cFailSession = sessionIdOfLatestCreate();
+const cFailMessage = streamChannel.messages[streamChannel.messages.length - 1];
+assert.ok(cFailMessage.id.startsWith('om_card_'), '创建失败时回退普通卡片消息');
+assert.ok(isMarkdownCard(cFailMessage.card), '回退消息是 1.0 markdown 卡片');
+ctx.emit('session/event', { id: cFailSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(650);
+assert.equal(
+  [...streamChannel.updates].reverse().find((row) => row.messageId === cFailMessage.id)?.text,
+  '（本轮没有产出正文）',
+  '回退后走整卡 patch',
+);
+streamChannel.failStream = false;
+
+// 17f. closeStreamCard 失败不影响定稿（只记 warn）
+streamChannel.failStreamClose = true;
+streamChannel.emitMessage(msg({ messageId: 'om_st_close_fail', chatId: 'oc_stream_closefail', text: '@_user_1 关流失败' }));
+await wait(250);
+const cCloseSession = sessionIdOfLatestCreate();
+const cCloseRow = streamChannel.streamCards[streamChannel.streamCards.length - 1];
+ctx.emit('session/event', { id: cCloseSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(650);
+assert.ok(streamChannel.closeOf(cCloseRow.messageId), '关闭流式的调用发生过');
+assert.equal(bridgeS.status().active, 0, '关闭失败也不阻塞轮次收尾');
+streamChannel.failStreamClose = false;
+
+// 17h. 并发安全：密集 chunk + 定稿同时压下来，同一张卡的 sequence 仍严格递增
+// （flush 全部串在 round.flushChain 上；settings 一定最后）。
+streamChannel.emitMessage(msg({ messageId: 'om_st_race_root', chatId: 'oc_stream_race', text: '@_user_1 并发' }));
+await wait(250);
+const raceRow = streamChannel.streamCards[streamChannel.streamCards.length - 1];
+const raceSession = sessionIdOfLatestCreate();
+ctx.emit('agent/assistant-stream', {
+  agent: { session: { id: raceSession } },
+  frame: { type: 'start', attemptId: 's4', revision: 1, turn: 1, step: 1 },
+});
+for (let i = 0; i < 40; i += 1) {
+  ctx.emit('agent/assistant-stream', {
+    agent: { session: { id: raceSession } },
+    frame: { type: 'chunk', attemptId: 's4', revision: i + 2, index: i, time: Date.now(), chunk: { type: 'text-delta', index: 0, text: String(i % 10) } },
+  });
+}
+// 节流定时器还在飞时立刻定稿：flushChain 必须把定稿排在在途 content 之后。
+ctx.emit('session/event', { id: raceSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(800);
+const raceOps = streamChannel.streamOps.filter((row) => row.cardId === raceRow.cardId);
+assert.ok(raceOps.length >= 2, '并发流式有多次调用');
+const raceSeqs = raceOps.map((row) => row.sequence);
+assert.deepEqual(raceSeqs, [...raceSeqs].sort((a, b) => a - b), '并发下 sequence 严格递增');
+assert.equal(new Set(raceSeqs).size, raceSeqs.length, '并发下 sequence 不重复');
+assert.equal(raceOps[raceOps.length - 1].kind, 'settings', '并发下 settings 仍是最后一次调用');
+assert.equal(streamChannel.streamTextOf(raceRow.messageId), '0123456789012345678901234567890123456789', '定稿文本完整');
+assert.ok(
+  streamChannel.streamUpdates.every((row) => Number.isInteger(row.sequence) && row.sequence > 0),
+  '每个 sequence 都是正整数',
+);
+assert.ok(
+  streamChannel.streamUpdates.every((row) => row.text.length <= 12000),
+  '流式写入也遵守 MARKDOWN_MAX 截断',
+);
+
+// 17h2. 流式正文超长 → 截断后写入（单元素超限平台会拒绝）
+streamChannel.emitMessage(msg({ messageId: 'om_st_long_root', chatId: 'oc_stream_long', text: '@_user_1 超长流式' }));
+await wait(250);
+const longStreamRow = streamChannel.streamCards[streamChannel.streamCards.length - 1];
+const longStreamSession = sessionIdOfLatestCreate();
+ctx.emit(
+  'session/event',
+  { id: longStreamSession },
+  {
+    type: 'assistant/message',
+    data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'y'.repeat(20000) }] } },
+  },
+);
+ctx.emit('session/event', { id: longStreamSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(650);
+const longStreamText = streamChannel.streamTextOf(longStreamRow.messageId);
+assert.ok(longStreamText.length <= 12000, `流式正文截到上限内（实际 ${longStreamText.length}）`);
+assert.ok(longStreamText.endsWith('…（已截断）'), '流式截断有标注');
+
+// 17g. 配置 streaming:false → 完全不走 CardKit
+const streamOffRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-streamoff-'));
+fs.writeFileSync(
+  path.join(streamOffRoot, 'config.json'),
+  JSON.stringify({ appId: 'app', appSecret: 'secret', bridge: { defaultPreset: 'standard', streaming: false } }),
+);
+const offChannel = makeChannel();
+const bridgeOff = createBridge({ channel: offChannel, ctx, root: streamOffRoot });
+offChannel.emitMessage(msg({ messageId: 'om_off_root', chatId: 'oc_off', text: '@_user_1 关闭流式' }));
+await wait(250);
+assert.equal(offChannel.streamCards.length, 0, 'streaming:false 不创建卡片实体');
+assert.ok(offChannel.messages.length === 1 && isMarkdownCard(offChannel.messages[0].card), '走普通卡片消息');
+const offSession = sessionIdOfLatestCreate();
+ctx.emit('session/event', { id: offSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(650);
+assert.ok(offChannel.updates.length >= 1, 'streaming:false 走整卡 patch');
+bridgeOff.dispose();
+bridgeS.dispose();
+fs.rmSync(streamOffRoot, { recursive: true, force: true });
+fs.rmSync(streamRoot, { recursive: true, force: true });
 
 // 清理临时目录
 try {

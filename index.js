@@ -11,6 +11,8 @@
 import { readBridgeConfig, readCreds, writeBridgeConfig, writeCreds, clearCreds } from './lib/credentials.js';
 import { createBridge } from './lib/bridge.js';
 import {
+  closeStreamCard,
+  createStreamCard,
   getBotOpenId,
   getClient,
   onCardAction,
@@ -21,8 +23,11 @@ import {
   start,
   state,
   stop,
+  streamCardText,
+  supportsStreamCard,
   updateCard,
   updateMessage,
+  updateStreamCard,
 } from './lib/channel.js';
 
 export const name = 'dsh-feishu';
@@ -249,6 +254,12 @@ export function apply(ctx) {
     sendCard,
     updateMessage,
     updateCard,
+    // CardKit 流式卡片（打字机效果）：创建实体 → 流式写内容 → 关闭流式
+    createStreamCard,
+    streamCardText,
+    updateStreamCard,
+    closeStreamCard,
+    supportsStreamCard,
     // 订阅：返回取消订阅函数
     onMessage,
     onCardAction,

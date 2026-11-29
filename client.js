@@ -377,7 +377,13 @@ window.__ModuleLoader__.load({
       var [meta, setMeta] = useState({ presets: [], workspaces: [], models: [], defaultSelection: {}, bridgeConfig: null });
       var [metaError, setMetaError] = useState('');
       // 默认设置草稿（保存后以服务端回包为准）
-      var [defaults, setDefaults] = useState({ defaultPreset: '', defaultCwd: '', defaultProvider: '', defaultModel: '' });
+      var [defaults, setDefaults] = useState({
+        defaultPreset: '',
+        defaultCwd: '',
+        defaultProvider: '',
+        defaultModel: '',
+        streaming: true,
+      });
       var [defaultsStatus, setDefaultsStatus] = useState(null);
       var [credentials, setCredentials] = useState({ appId: '', appSecret: '' });
       var [credStatus, setCredStatus] = useState(null);
@@ -399,6 +405,7 @@ window.__ModuleLoader__.load({
           defaultCwd: stringOf(config.defaultCwd),
           defaultProvider: stringOf(config.defaultProvider),
           defaultModel: stringOf(config.defaultModel),
+          streaming: config.streaming !== false,
         });
         var next = {};
         Object.keys(config.chats || {}).forEach(function (key) {
@@ -421,6 +428,7 @@ window.__ModuleLoader__.load({
           defaultCwd: stringOf(config.defaultCwd),
           defaultProvider: stringOf(config.defaultProvider),
           defaultModel: stringOf(config.defaultModel),
+          streaming: config.streaming !== false,
         });
       };
 
@@ -558,6 +566,8 @@ window.__ModuleLoader__.load({
             defaultProvider: defaults.defaultProvider,
             defaultModel: defaults.defaultModel,
           },
+          // 布尔开关单独走 toggles 段（与字符串字段的「空即清除」语义分开）。
+          toggles: { streaming: defaults.streaming !== false },
         })
           .then(function (result) {
             if (!alive.current) return;
@@ -933,6 +943,26 @@ window.__ModuleLoader__.load({
             'span',
             { style: { fontSize: 11, color: DC.dimmer, paddingLeft: 88, lineHeight: 1.7 } },
             '宿主默认模型：' + hostDefaultText + '。两项都留空 = 跟随宿主默认；只填一项不会生效。',
+          ),
+          h(
+            Field,
+            { label: '流式卡片' },
+            h(
+              'label',
+              { style: { display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, cursor: 'pointer' } },
+              h('input', {
+                type: 'checkbox',
+                checked: defaults.streaming !== false,
+                onChange: function (event) {
+                  setDefault('streaming', event.target.checked);
+                },
+              }),
+              h(
+                'span',
+                { style: { color: DC.dim } },
+                '飞书 CardKit 打字机效果（关闭则整卡刷新）',
+              ),
+            ),
           ),
           h(
             'div',
