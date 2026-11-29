@@ -49,6 +49,10 @@ function makeChannel() {
     downloads: [], // downloadResource 调用记录
     media: {}, // file_key → { buffer, contentType } 或 'fail'
     quoted: {}, // message_id → getMessage 结果
+    quotedCalls: [], // getMessage 调用记录
+    contextRows: [], // listMessages 返回的群消息（时间升序）
+    contextCalls: [], // listMessages 调用记录
+    cardRobust: [], // updateCardRobust 调用记录（交互卡片）
     messageSubs: new Set(),
     cardSubs: new Set(),
     counter: 0,
@@ -105,6 +109,19 @@ function makeChannel() {
       this.updates.push({ messageId, card, text: cardText(card) });
       return messageId;
     },
+    // 交互卡片更新：先记 robustness 调用；failRobust=true 时抛错（验证 bridge 不影响主流程）。
+    async updateCardRobust(messageId, card, opts = {}) {
+      this.cardRobust.push({ messageId, card, text: cardText(card), opts, via: 'patch' });
+      if (this.failRobust) throw new Error('patch + cardkit failed');
+      this.updates.push({ messageId, card, text: cardText(card), robust: true });
+      return 'patch';
+    },
+    // 群消息上下文：按 chat_id 返回最近 rows（倒序，模拟飞书接口）。
+    listMessages(chatId, { limit = 10 } = {}) {
+      this.contextCalls.push({ chatId, limit });
+      const rows = this.contextRows.filter((row) => !row.chatId || row.chatId === chatId);
+      return Promise.resolve(rows.slice(-limit).reverse());
+    },
     messageIdOfCard(cardId) {
       const row = this.streamCards.find((item) => item.cardId === cardId);
       return row ? row.messageId : '';
@@ -146,6 +163,7 @@ function makeChannel() {
     },
     // 引用消息：按 messageId 取预设的原始消息；没有就拒绝。
     getMessage(messageId) {
+      this.quotedCalls.push(messageId);
       const row = this.quoted[messageId];
       if (!row) return Promise.reject(new Error('message not found: ' + messageId));
       return Promise.resolve(row);
@@ -537,8 +555,7 @@ await wait(550);
 
 // ── 7. 权限请求 → 卡片按钮 → 回传结果 ─────────────────────────────
 channel.emitMessage(msg({ messageId: 'om_approval', chatId: 'oc_approval', text: '@_user_1 需要许可' }));
-await wait(150);
-const approvalSession = sessionIdOfLatestCreate();
+await wait(150);const approvalSession = sessionIdOfLatestCreate();
 const approvalPromise = ctx.waterfall('approval/request', {
   agent: { session: { id: approvalSession } },
   toolName: 'bash',
@@ -556,6 +573,15 @@ const decision = await approvalPromise;
 assert.equal(decision, 'allowed-once', '卡片允许回传 allowed-once');
 await wait(100);
 assert.ok(channel.messages.some((row) => row.text === '✅ 已允许一次'));
+// 点击后卡片必须立刻被更新为「已允许」状态（updateCardRobust），按钮置灰。
+const approvalUpdate = [...channel.cardRobust].reverse().find((row) => row.messageId === approvalCards()[0].id);
+assert.ok(approvalUpdate, '权限卡片点击后调用 updateCardRobust');
+assert.ok(String(approvalUpdate.text).includes('已允许'), '权限卡片更新为已允许：' + approvalUpdate.text);
+assert.equal(approvalUpdate.card.header.template, 'green', '已允许 header 绿色');
+assert.ok(
+  approvalUpdate.card.elements[1].actions.every((row) => row.disabled === true),
+  '已允许后按钮全部 disabled',
+);
 ctx.emit('session/event', { id: approvalSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
 await wait(550);
 
@@ -1212,6 +1238,89 @@ assert.ok(String(fileFailFollow.input.content[0].text).includes('存储失败'),
 attachments.failFiles = false;
 ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
 await wait(550);
+
+// 18f. 话题续聊（parentId == 话题根）不拉引用；引用回复拉取；空引用静默跳过
+const quotedCallsBefore = mediaChannel.quotedCalls.length;
+mediaChannel.emitMessage(
+  msg({
+    messageId: 'om_topic_cont',
+    chatId: 'oc_media',
+    threadId: 'om_image_root',
+    parentId: 'om_image_root', // 话题内回复：parentId 就是话题根
+    text: '话题里继续聊',
+    mentions: [],
+  }),
+);
+await wait(200);
+assert.equal(mediaChannel.quotedCalls.length, quotedCallsBefore, '话题续聊不拉被引用消息');
+const topicFollow = followups[followups.length - 1];
+assert.equal(topicFollow.input.content.length, 1, '话题续聊只有文本块');
+assert.ok(!String(topicFollow.input.content[0].text).includes('引用：'), '话题续聊不抄根消息');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+
+// 普通群回复某条消息（parentId ≠ 话题根）：拉引用。
+mediaChannel.quoted.om_plain_quote = {
+  messageId: 'om_plain_quote',
+  msgType: 'text',
+  text: '被引用的普通消息',
+  media: [],
+};
+mediaChannel.emitMessage(
+  msg({
+    messageId: 'om_reply_root',
+    chatId: 'oc_quote',
+    text: '@_user_1 回复这条消息',
+    parentId: 'om_plain_quote',
+  }),
+);
+await wait(200);
+const replyFollow = followups[followups.length - 1];
+assert.ok(String(replyFollow.input.content[0].text).includes('引用：被引用的普通消息'), '引用正文进入会话');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+
+// 被引用消息没有 media 也没有正文：静默跳过（不写「引用：」空行，也不报错）。
+mediaChannel.quoted.om_empty_quote = { messageId: 'om_empty_quote', msgType: 'text', text: '', media: [] };
+mediaChannel.emitMessage(
+  msg({
+    messageId: 'om_empty_quote_reply',
+    chatId: 'oc_quote',
+    threadId: 'om_reply_root',
+    text: '引用了空消息',
+    mentions: [],
+    parentId: 'om_empty_quote',
+  }),
+);
+await wait(200);
+const emptyQuoteFollow = followups[followups.length - 1];
+assert.equal(emptyQuoteFollow.input.content.length, 1, '空引用只有文本块');
+assert.ok(!String(emptyQuoteFollow.input.content[0].text).includes('引用：'), '空引用不产生「引用：」行');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+
+// 18g. 飞书把 2.5KB png 识别成 file 消息：按 content-type/文件头走图片通道
+mediaChannel.media.file_png = { buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]), contentType: '' };
+mediaChannel.emitMessage(
+  msg({
+    messageId: 'om_png_as_file',
+    chatId: 'oc_media',
+    threadId: 'om_image_root',
+    text: '[文件]',
+    msgType: 'file',
+    mentions: [],
+    content: { file_key: 'file_png', file_name: '截图.png' },
+    media: [{ kind: 'file', key: 'file_png', name: '截图.png', messageId: 'om_png_as_file' }],
+  }),
+);
+await wait(200);
+const pngFollow = followups[followups.length - 1];
+assert.equal(pngFollow.input.content[0].type, 'image', 'file 类型的 png 走图片块');
+assert.equal(pngFollow.input.content[0].attachment.mediaType, 'image/png');
+assert.equal(attachments.imageCalls[attachments.imageCalls.length - 1][0].mediaType, 'image/png');
+assert.equal(attachments.fileCalls.filter((row) => row.name === '截图.png').length, 0, '不再走文件块');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
 bridgeM.dispose();
 fs.rmSync(mediaRoot, { recursive: true, force: true });
 
@@ -1246,12 +1355,14 @@ const q1 = {
   signal: new AbortController().signal,
 };
 const cardsBeforeQ = questionChannel.cards.filter((row) => row.card?.header?.title?.content).length;
+const robustBeforeQ = questionChannel.cardRobust.length;
 const answerPromise = askUser(questionSession, q1);
 await wait(120);
 const qCards = questionChannel.cards.filter((row) => row.card?.header?.title?.content);
 assert.equal(qCards.length, cardsBeforeQ + 1, '问答卡片已发出');
 const qCardRow = qCards[qCards.length - 1];
 assert.equal(qCardRow.card.header.title.content, '需要你确认');
+assert.equal(qCardRow.card.config.update_multi, true, '问答卡片带 update_multi（可被 patch 更新）');
 assert.deepEqual(qCardRow.opts, { replyToMessageId: 'om_q_root2', thread: true }, '问答卡片回复到话题');
 const buttons = qCardRow.card.elements.flatMap((row) => (row.tag === 'action' ? row.actions : []));
 const mainButton = buttons.find((row) => row.value.label === 'main');
@@ -1261,10 +1372,25 @@ assert.ok(mainButton.value.requestId.startsWith('fq_'), 'requestId 前缀');
 questionChannel.emitCard({ value: mainButton.value, chatId: 'oc_questions', messageId: qCardRow.id });
 const answer1 = await answerPromise;
 assert.deepEqual(answer1, { answers: [{ id: 'q1', selected: ['main'] }] }, '按钮回答形状正确');
-await wait(50);
+await wait(80);
+// 点击后必须走 updateCardRobust：先「处理中…」再「已完成」，且按钮收掉。
+const robustRows = questionChannel.cardRobust.slice(robustBeforeQ).filter((row) => row.messageId === qCardRow.id);
+assert.ok(robustRows.length >= 1, '点击后调用 updateCardRobust（不是裸 updateCard）');
+assert.ok(
+  robustRows.some((row) => String(row.text).includes('处理中')),
+  '点击立刻显示「处理中…」：' + robustRows.map((row) => row.text).join(' | '),
+);
 assert.ok(
   questionChannel.updates.some((row) => row.messageId === qCardRow.id && String(row.text).includes('已回答')),
   '回答后卡片标记已回答',
+);
+const lastRobust = robustRows[robustRows.length - 1];
+assert.ok(String(lastRobust.text).includes('已完成'), '定稿后卡片显示「已完成」');
+assert.equal(lastRobust.card.header.template, 'green', '已完成 header 绿色');
+const doneButtons = lastRobust.card.elements.flatMap((row) => (row.tag === 'action' ? row.actions : []));
+assert.ok(
+  !doneButtons.some((row) => row.value.label === 'main'),
+  '已完成卡片不再有选项按钮',
 );
 assert.equal(bridgeQ.status().pendingQuestions, 0, 'requestId 已清理');
 
@@ -1389,6 +1515,97 @@ questionChannel.emitMessage(msg({ messageId: 'om_q_end', chatId: 'oc_questions',
 await wait(100);
 bridgeQ.dispose();
 fs.rmSync(questionRoot, { recursive: true, force: true });
+
+// ── 20. 群聊上下文：新话题自动注入一次 / 续聊不重复 / 显式指令强制拉取 ──
+const contextRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-context-'));
+fs.writeFileSync(
+  path.join(contextRoot, 'config.json'),
+  JSON.stringify({ appId: 'app', appSecret: 'secret', bridge: { defaultPreset: 'standard', streaming: false } }),
+);
+const contextChannel = makeChannel();
+const bridgeCtx = createBridge({ channel: contextChannel, ctx, root: contextRoot });
+const now = Date.now();
+contextChannel.contextRows = [
+  { messageId: 'om_ctx_old', chatId: 'oc_ctx', msgType: 'text', text: '两小时前的老消息', senderName: '张三', time: now - 2 * 60 * 60 * 1000 },
+  { messageId: 'om_ctx_1', chatId: 'oc_ctx', msgType: 'text', text: '刚上传了报告.pdf', senderName: '李四', time: now - 10 * 60 * 1000 },
+  { messageId: 'om_ctx_2', chatId: 'oc_ctx', msgType: 'text', text: '这个文件里第三段有问题', senderName: '王五', time: now - 5 * 60 * 1000 },
+  { messageId: 'om_ctx_card', chatId: 'oc_ctx', msgType: 'interactive', text: '[卡片]', senderName: 'bot', time: now - 3 * 60 * 1000 },
+];
+
+// 20a. 新话题首条：自动注入最近上下文（60 分钟内、跳过卡片、跳过当前消息）
+const ctxCallsBefore = contextChannel.contextCalls.length;
+contextChannel.emitMessage(msg({ messageId: 'om_ctx_root', chatId: 'oc_ctx', text: '@_user_1 分析一下这个文件' }));
+await wait(250);
+assert.equal(contextChannel.contextCalls.length, ctxCallsBefore + 1, '新话题拉一次群上下文');
+const ctxFollow = followups[followups.length - 1];
+const ctxText = String(ctxFollow.input.content[0].text);
+assert.ok(ctxText.startsWith('【群聊上下文'), '上下文拼在正文前：' + ctxText);
+assert.ok(ctxText.includes('刚上传了报告.pdf') && ctxText.includes('这个文件里第三段有问题'), '包含相近时间的历史消息');
+assert.ok(ctxText.includes('李四：') && ctxText.includes('王五：'), '格式：时间 发送人：内容');
+assert.ok(!ctxText.includes('两小时前的老消息'), '超过 60 分钟的消息不注入');
+assert.ok(!ctxText.includes('[卡片]'), '卡片消息不作为上下文');
+assert.ok(ctxText.includes('分析一下这个文件'), '用户提问保留在上下文之后');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+
+// 20b. 已有话题续聊：不重复注入
+const callsAfterFirst = contextChannel.contextCalls.length;
+contextChannel.emitMessage(
+  msg({
+    messageId: 'om_ctx_reply',
+    chatId: 'oc_ctx',
+    threadId: 'om_ctx_root',
+    text: '继续',
+    mentions: [],
+    time: now,
+  }),
+);
+await wait(250);
+assert.equal(contextChannel.contextCalls.length, callsAfterFirst, '续聊不重复拉上下文');
+const ctxReplyFollow = followups[followups.length - 1];
+assert.ok(!String(ctxReplyFollow.input.content[0].text).includes('【群聊上下文'), '续聊不带上下文节');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+
+// 20c. 显式指令：任何一轮都强制拉 20 条（时间窗放宽）
+contextChannel.emitMessage(
+  msg({
+    messageId: 'om_ctx_force',
+    chatId: 'oc_ctx',
+    threadId: 'om_ctx_root',
+    text: '读取群消息上下文',
+    mentions: [],
+    time: now,
+  }),
+);
+await wait(250);
+const forceCall = contextChannel.contextCalls[contextChannel.contextCalls.length - 1];
+assert.equal(contextChannel.contextCalls.length, callsAfterFirst + 1, '显式指令强制拉上下文');
+assert.ok(forceCall.limit >= 20, '显式指令按 20 条拉取：' + forceCall.limit);
+const forceFollow = followups[followups.length - 1];
+const forceText = String(forceFollow.input.content[0].text);
+assert.ok(forceText.includes('【群聊上下文'), '显式指令注入上下文');
+assert.ok(forceText.includes('两小时前的老消息'), '显式指令不受 60 分钟时间窗限制');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+
+// 20d. 拉取失败：静默，不阻断本轮
+contextChannel.listMessages = () => Promise.reject(new Error('list api down'));
+contextChannel.emitMessage(
+  msg({
+    messageId: 'om_ctx_fail',
+    chatId: 'oc_ctx2',
+    text: '@_user_1 即使失败也要回答',
+    time: now,
+  }),
+);
+await wait(250);
+const failCtxFollow = followups[followups.length - 1];
+assert.equal(String(failCtxFollow.input.content[0].text), '即使失败也要回答', '上下文拉取失败时只保留正文');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+bridgeCtx.dispose();
+fs.rmSync(contextRoot, { recursive: true, force: true });
 
 // 清理临时目录
 try {

@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { createBridge } from '../lib/bridge.js';
-import { normalizeMessage, collectMedia } from '../lib/channel.js';
+import { normalizeMessage, collectMedia, updateCardRobust } from '../lib/channel.js';
 
 // 临时 HOME：任何 dataRoot() 调用都落在这里（bridge 显式传 root，双保险）。
 process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'feishu-home-'));
@@ -63,6 +63,35 @@ assert.deepEqual(
   [{ kind: 'image', key: 'z', name: '', messageId: 'm4' }],
   '语言包形式也认',
 );
+// parent_id/root_id/thread_id 既可能拍在 message 里，也可能在同一事件上层。
+const relationA = normalizeMessage({
+  message: {
+    message_id: 'm5',
+    chat_id: 'oc_1',
+    message_type: 'text',
+    content: JSON.stringify({ text: 'hi' }),
+    parent_id: 'pa',
+    root_id: 'ro',
+    thread_id: 'th',
+  },
+});
+assert.equal(relationA.parentId, 'pa');
+assert.equal(relationA.rootId, 'ro');
+assert.equal(relationA.threadId, 'th');
+const relationB = normalizeMessage({
+  parent_id: 'pa2',
+  root_id: 'ro2',
+  thread_id: 'th2',
+  message: { message_id: 'm6', chat_id: 'oc_1', message_type: 'text', content: JSON.stringify({ text: 'hi' }) },
+});
+assert.equal(relationB.parentId, 'pa2', '事件上层的 parent_id 也认');
+assert.equal(relationB.rootId, 'ro2');
+assert.equal(relationB.threadId, 'th2');
+// content 是对象（而不是 JSON 字符串）时也能解析出 media。
+const objectContent = normalizeMessage({
+  message: { message_id: 'm7', chat_id: 'oc_1', message_type: 'image', content: { image_key: 'ok' } },
+});
+assert.deepEqual(objectContent.media, [{ kind: 'image', key: 'ok', name: '', messageId: 'm7' }], 'content 直接是对象也认');
 console.log('ok: normalizeMessage / collectMedia');
 
 // ── 2) 假宿主 ───────────────────────────────────────────────────
@@ -292,6 +321,74 @@ assert.ok(degrade.some((block) => block.type === 'image'), '批量失败后逐�
 assert.equal(attachments.saveImageCalls.length, 1);
 attachments.failBatch = false;
 console.log('ok: download/save fallback');
+
+// ── 7) updateCardRobust：patch 失败 → idConvert + card.update 降级 ─────
+function makeCardClient({ patchFails = true, cardUpdateFails = false } = {}) {
+  const calls = { patch: [], convert: [], update: [] };
+  return {
+    calls,
+    async request(payload) {
+      calls.patch.push(payload);
+      if (patchFails) throw new Error('patch rejected');
+      return { code: 0 };
+    },
+    cardkit: {
+      v1: {
+        card: {
+          async idConvert(payload) {
+            calls.convert.push(payload);
+            return { code: 0, data: { card_id: 'card_from_msg' } };
+          },
+          async update(payload) {
+            calls.update.push(payload);
+            if (cardUpdateFails) throw new Error('card update rejected');
+            return { code: 0, data: {} };
+          },
+        },
+      },
+    },
+  };
+}
+const cardJson = { config: { wide_screen_mode: true, update_multi: true }, elements: [{ tag: 'div', text: { tag: 'lark_md', content: 'hi' } }] };
+
+// 7a. patch 成功 → 返回 'patch'，不走 cardkit
+{
+  const client = makeCardClient({ patchFails: false });
+  const via = await updateCardRobust('om_c1', cardJson, { client });
+  assert.equal(via, 'patch');
+  assert.equal(client.calls.convert.length, 0, 'patch 成功不转 card_id');
+}
+// 7b. patch 失败 → idConvert + card.update（2.0 包装）
+{
+  const client = makeCardClient({ patchFails: true });
+  const via = await updateCardRobust('om_c2', cardJson, { client });
+  assert.equal(via, 'cardkit', 'patch 失败降级 cardkit');
+  assert.deepEqual(client.calls.convert[0], { data: { message_id: 'om_c2' } }, 'idConvert 用 message_id');
+  const update = client.calls.update[0];
+  assert.equal(update.path.card_id, 'card_from_msg', 'card.update 用转换出的 card_id');
+  const spec = JSON.parse(update.data.card.data);
+  assert.equal(spec.schema, '2.0', '1.0 卡片被包装成 2.0');
+  assert.equal(spec.body.elements.length, cardJson.elements.length, '元素数量不变');
+  assert.deepEqual(spec.body.elements[0], { tag: 'markdown', content: 'hi' }, 'div + lark_md → 2.0 markdown');
+  assert.equal(spec.config.update_multi, true, '2.0 也带 update_multi');
+  assert.ok(update.data.sequence >= 1, '带递增 sequence');
+}
+// 7c. 已知 cardId 时跳过 idConvert；两条路都失败 → 抛错并带上两条链路
+{
+  const client = makeCardClient({ patchFails: true });
+  await updateCardRobust('om_c3', cardJson, { client, cardId: 'known_card', sequence: 5 });
+  assert.equal(client.calls.convert.length, 0, '已知 cardId 不再 idConvert');
+  assert.equal(client.calls.update[0].data.sequence, 5);
+}
+{
+  const client = makeCardClient({ patchFails: true, cardUpdateFails: true });
+  await assert.rejects(
+    () => updateCardRobust('om_c4', cardJson, { client }),
+    /patch \+ cardkit 均失败.*card update rejected.*patch: patch rejected/,
+    '两条路都失败时错误信息含完整链路',
+  );
+}
+console.log('ok: updateCardRobust fallback');
 
 bridge.dispose();
 console.log('one-off check: all assertions passed');

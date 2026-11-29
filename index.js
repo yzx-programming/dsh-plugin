@@ -17,6 +17,7 @@ import {
   getBotOpenId,
   getClient,
   getMessage,
+  listMessages,
   onCardAction,
   onMessage,
   restart,
@@ -28,6 +29,7 @@ import {
   streamCardText,
   supportsStreamCard,
   updateCard,
+  updateCardRobust,
   updateMessage,
   updateStreamCard,
 } from './lib/channel.js';
@@ -256,6 +258,8 @@ export function apply(ctx) {
     sendCard,
     updateMessage,
     updateCard,
+    // 交互卡片更新：patch 失败时自动降级 cardkit.card.update（idConvert + card.update）
+    updateCardRobust,
     // CardKit 流式卡片（打字机效果）：创建实体 → 流式写内容 → 关闭流式
     createStreamCard,
     streamCardText,
@@ -265,6 +269,8 @@ export function apply(ctx) {
     // 附件：按 message_id + file_key 下载图片/文件；读被引用消息（含 content JSON）
     downloadResource,
     getMessage,
+    // 群聊上下文：按 chat_id 读最近消息（时间升序）
+    listMessages,
     // 订阅：返回取消订阅函数
     onMessage,
     onCardAction,

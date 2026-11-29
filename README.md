@@ -55,6 +55,7 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 | `sendCard(chatId, card, opts?)` | 发交互卡片（`card` 是卡片 JSON 对象），opts 同上 |
 | `updateMessage(messageId, { text })` | 更新已发送的文本消息 |
 | `updateCard(messageId, card)` | 更新已发送的卡片（`im.message.patch`，整卡替换，也是流式失败时的降级路径） |
+| `updateCardRobust(messageId, card, opts?)` | 交互卡片更新：先 patch，失败自动降级 `cardkit.card.idConvert` + `card.update`（1.0 → 2.0 包装）；两条都失败抛错 |
 | `createStreamCard(chatId, cardJson, opts?)` | 创建 CardKit 卡片实体并发消息，返回 `{ messageId, cardId }`；cardJson 须为卡片 JSON 2.0 |
 | `streamCardText(cardId, elementId, text, sequence)` | 流式写全量文本（打字机效果），`sequence` 每卡严格递增 |
 | `updateStreamCard(cardId, cardJson, sequence)` | 整卡刷新卡片实体（收尾换 header 颜色用） |
@@ -63,7 +64,8 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 | `onMessage(fn)` | 订阅消息（拍平后的稳定形状），返回取消订阅函数 |
 | `onCardAction(fn)` | 订阅卡片按钮回调，返回取消订阅函数 |
 | `downloadResource(messageId, fileKey, type)` | 下载消息里的图片/文件，返回 `{ buffer, contentType }`；`type` 为 `'image'` / `'file'` |
-| `getMessage(messageId)` | 读一条消息（含原始 content JSON 与 media），用于取被引用消息的附件 |
+| `getMessage(messageId)` | 读一条消息（含原始 content JSON 与 media、parent/root/thread），用于取被引用消息的附件 |
+| `listMessages(chatId, { limit?, startTime?, endTime? })` | 读会话最近消息（`im.message.list` 按时间倒序，结果升序返回），群聊上下文用 |
 | `getClient()` | 底层 SDK Client（未连接为 null） |
 | `getBotOpenId()` | bot 自己的 open_id（识别 @机器人） |
 | `state()` | `{ configured, connected, error, botOpenId }` |
@@ -89,7 +91,7 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 { action, actionId, value, operator, chatId, messageId }
 ```
 
-`sendText` / `sendCard` / `updateMessage` / `updateCard` 在未连接时**直接抛错**，由调用方自己兜（例如记状态、跳过本次发送）。流式卡片四个接口同理。
+`sendText` / `sendCard` / `updateMessage` / `updateCard` / `updateCardRobust` 在未连接时**直接抛错**，由调用方自己兜（例如记状态、跳过本次发送）。流式卡片四个接口同理。
 
 ### 被 ai-workbench 复用（集成说明）
 
@@ -228,10 +230,29 @@ ctx.feishuChannel.setPresetResolver(({ chatId, chatType, sessionKey }) =>
 
 - 图片按 `content-type` 映射 png/jpeg/webp/gif 后**批量** `saveImages`（不支持的类型跳过，
   并在正文加一行提示）；批次失败回退逐张 `saveImage`；文件逐个 `saveFile`。
+- 飞书把小图识别成 `file` 消息（例如 2.5KB 的 png）时，按 content-type / 扩展名 / 文件头探测，
+  是 png/jpeg/webp/gif 就走 `saveImages`（图片块），否则仍按文件块。
 - 「引用回复」会拉取被引用消息（`im.message.get`）：其附件一并入会话，正文作为
-  「引用：…」一行加在提问前。话题续聊（parentId 指话题根）不算引用，避免重复抄根消息。
+  「引用：…」一行加在提问前。判定规则：`parentId` 存在且 ≠ 本条 messageId，且 ≠ 本会话
+  已知话题根（sessionKey 里 `|` 后面那段）——**等于话题根才算话题续聊**（不拉引用），
+  其余都按引用拉取；被引用消息既无附件也无正文时静默跳过。每次判定会打一行
+  `[dsh-feishu] 引用判定 messageId=… parentId=… threadId=… rootId=… → quote|topic-continuation|…`
+  便于按飞书侧实际字段排查（同一 messageId 只打一次）。
 - 下载 / 存储失败、类型不支持、超过 `maxImages`：都不阻断，降级为正文里一行文本提示。
 - 需要权限 `im:resource`；同一条消息内图片最多 `maxImages` 张（默认 4，控制 token 成本）。
+
+### 群聊上下文
+
+群里 @bot 让它「分析一下这个文件」时，bridge 会把群里的前后文一并带上：
+
+- **新话题首条**（该 sessionKey 第一次出现）：用 `im.message.list`（按 chat_id，时间倒序）
+  拉最近消息，只保留与当前消息 **60 分钟内** 的，最多 10 条，格式化成
+  「【群聊上下文（最近 N 条…）】」一节（每行「HH:MM 发送人：内容」）拼在提问前；
+  总长超约 3000 字时丢最早的整行。拉取失败静默跳过，不影响本轮。
+- **显式指令**：消息文本包含「群消息上下文 / 群聊上下文 / group context」等关键词时，
+  不论是否新话题都强制拉最近 20 条（不受 60 分钟时间窗限制）。
+- **已有话题的续聊不重复加**（只在 sessionKey 新建那一轮加一次）。
+- 卡片 / 系统消息与当前消息本身会被剔除。
 
 ### ask_user_question 转发
 
@@ -245,15 +266,20 @@ ctx.feishuChannel.setPresetResolver(({ chatId, chatType, sessionKey }) =>
   该话题有待答题时，文本优先当回答，不再作为新 prompt。
 - 8 分钟未回复 / `signal` 中止 / 卡片发不出去：返回兜底答案
   `custom: '用户未回复，请按最可能假设继续并在结论中列出假设'`，每题都有条目。
-- 回答后卡片 `updateCard` 标记已回答（失败忽略）。`bridge.questions=false` 可关闭。
+- 点击有即时反馈：点选项先刷成「⏳ 已选择：…（处理中…）」并收掉按钮，定稿后整卡刷成
+  「✅ 已回答 / ✅ 已完成」（header 转绿）。更新走 `updateCardRobust`：`im.message.patch`
+  失败时自动降级 `cardkit.card.idConvert` + `card.update`；两路都失败只记 warn，不影响回答。
+- 卡片 JSON 都带 `config.update_multi: true`（飞书要求非独享卡片才允许更新）。
+  `bridge.questions=false` 可关闭。
 
 ### 权限请求
 
 检测到 `approval/request`（宿主挂载 `@deepseek-ai/dsh-user-approval` 时）且
 该会话有进行中的轮次，会发一张「允许一次 / 拒绝」卡片回话题；按钮回调经
-`card.action.trigger` 回传 `allowed-once` / `rejected`。卡片发送失败或请求信号
-中止时回退为 `unavailable`，以框架默认策略为准（默认权限策略仍由 host profile
-决定，本插件不修改它）。
+`card.action.trigger` 回传 `allowed-once` / `rejected`。点击后卡片立刻换成
+「✅ 已允许 / ❌ 已拒绝」（header 换色 + 按钮全部 disabled），同样走 `updateCardRobust`。
+卡片发送失败或请求信号中止时回退为 `unavailable`，以框架默认策略为准（默认权限策略仍由
+host profile 决定，本插件不修改它）。
 
 ### 其他接口
 
