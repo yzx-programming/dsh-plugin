@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { createBridge, cleanRenderedText } from '../lib/bridge.js';
+import { createBridge, cleanRenderedText, formatExperienceBlock } from '../lib/bridge.js';
 import { readBridgeConfig, writeBridgeConfig } from '../lib/credentials.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-bridge-'));
@@ -1888,6 +1888,134 @@ deliverBridge.dispose();
 fs.rmSync(deliverRoot, { recursive: true, force: true });
 fs.rmSync(workDir, { recursive: true, force: true });
 fs.rmSync(outsideDir, { recursive: true, force: true });
+
+// ── 22. 历史经验召回：resolver 注入 → @bot 正文前注入提示块 ─────────
+const expRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-exp-'));
+fs.writeFileSync(
+  path.join(expRoot, 'config.json'),
+  JSON.stringify({ appId: 'app', appSecret: 'secret', bridge: { defaultPreset: 'standard', streaming: false } }),
+);
+const expChannel = makeChannel();
+const expBridge = createBridge({ channel: expChannel, ctx, root: expRoot });
+/** 取最近一次投进 agent 的文本（experience 注入断言都以它为准）。 */
+const lastFollowText = () => String(followups[followups.length - 1]?.input?.content?.[0]?.text || '');
+
+// 22a. 未注入 resolver：不召回、不报错，正文原样
+followups.length = 0;
+expChannel.emitMessage(msg({ messageId: 'om_exp_none', chatId: 'oc_exp', text: '@_user_1 没有经验也要回答' }));
+await wait(200);
+assert.equal(followups.length, 1, '未注入 resolver 照常投递');
+assert.ok(!lastFollowText().includes('【历史经验'), '未注入 resolver 不注入提示块');
+assert.ok(lastFollowText().includes('没有经验也要回答'), '正文原样保留');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+
+// 22b. 注入 resolver：返回 2 条 → 提示块出现在正文前、格式正确
+const expCalls = [];
+expBridge.setExperienceResolver((input) => {
+  expCalls.push(input || {});
+  return [
+    { id: 'exp_1', title: '请假余额不扣减', module: 'qhr', category: 'bug', root_cause: '审批流回写失败', solution: '重跑余额同步任务' },
+    { id: 'exp_2', title: '审批人配错', module: 'qhr', category: 'bug', root_cause: '岗位映射过期', solution: '更新组织岗位映射' },
+  ];
+});
+followups.length = 0;
+expChannel.emitMessage(msg({ messageId: 'om_exp_hit', chatId: 'oc_exp2', text: '@_user_1 请假余额又没有扣' }));
+await wait(200);
+const hitText = lastFollowText();
+assert.equal(expCalls.length, 1, '每轮只调用一次 resolver');
+assert.equal(expCalls[0].limit, 3, '默认召回上限 3');
+assert.equal(expCalls[0].text, '请假余额又没有扣', 'resolver 收到清洗后的提问正文');
+assert.ok(hitText.startsWith('【历史经验（仅供参考，可能过时；与当前证据冲突时以当前证据为准）】'), '提示块在正文前');
+assert.ok(hitText.includes('1) [qhr/bug] 请假余额不扣减 → 根因：审批流回写失败；解法：重跑余额同步任务'), '条目格式：序号 [模块/分类] 标题 → 根因；解法');
+assert.ok(hitText.includes('2) [qhr/bug] 审批人配错'), '第二条也注入');
+assert.ok(hitText.indexOf('请假余额又没有扣') > hitText.indexOf('【历史经验'), '提问正文在提示块之后');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+// 清掉 resolver：下一轮不再注入（null 清除，与 setPresetResolver 一致）
+expBridge.setExperienceResolver(null);
+followups.length = 0;
+expChannel.emitMessage(msg({ messageId: 'om_exp_cleared', chatId: 'oc_exp3', text: '@_user_1 清除后还有经验吗' }));
+await wait(200);
+assert.ok(!lastFollowText().includes('【历史经验'), 'setExperienceResolver(null) 后不再注入');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+
+// 22c. resolver 抛错 / 超时 → 不注入、不阻断本轮
+expBridge.setExperienceResolver(() => {
+  throw new Error('experience db down');
+});
+followups.length = 0;
+expChannel.emitMessage(msg({ messageId: 'om_exp_throw', chatId: 'oc_exp4', text: '@_user_1 抛错也要回答' }));
+await wait(250);
+assert.ok(!lastFollowText().includes('【历史经验'), 'resolver 抛错不注入');
+assert.ok(lastFollowText().includes('抛错也要回答'), '抛错时正文仍在（不阻断）');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+// 同步 resolver 若意外返回 Promise（慢查询），500ms 超时后放行；这里用 800ms 的假慢查询
+expBridge.setExperienceResolver(
+  () => new Promise((resolve) => setTimeout(() => resolve([
+    { title: '迟到的经验', module: 'qhr', category: 'bug', solution: '不该出现' },
+  ]), 800)),
+);
+followups.length = 0;
+const slowStarted = Date.now();
+expChannel.emitMessage(msg({ messageId: 'om_exp_slow', chatId: 'oc_exp5', text: '@_user_1 慢 resolver' }));
+await wait(700);
+assert.ok(Date.now() - slowStarted < 2000, '慢 resolver 不拖垮本轮');
+assert.ok(!lastFollowText().includes('迟到的经验'), '超时后不注入迟到的经验');
+assert.ok(lastFollowText().includes('慢 resolver'), '超时后正文仍在');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(700); // 让迟到的 Promise 落定，避免残留计时器干扰后续断言
+
+// 22d. experience:false → 不调用 resolver
+writeBridgeConfig({ toggles: { experience: false } }, expRoot);
+expBridge.reloadConfig();
+let offCalls = 0;
+expBridge.setExperienceResolver(() => {
+  offCalls += 1;
+  return [{ title: '关掉的', module: 'qhr', category: 'bug', solution: '不该出现' }];
+});
+followups.length = 0;
+expChannel.emitMessage(msg({ messageId: 'om_exp_off', chatId: 'oc_exp6', text: '@_user_1 关掉经验召回' }));
+await wait(200);
+assert.equal(offCalls, 0, 'experience:false 不调用 resolver');
+assert.ok(!lastFollowText().includes('【历史经验'), 'experience:false 不注入');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+writeBridgeConfig({ toggles: { experience: null } }, expRoot);
+expBridge.reloadConfig();
+
+// 22e. 超长 solution 被截断且总量受控（formatExperienceBlock 纯函数断言）
+const longSolution = '长'.repeat(1000);
+const block = formatExperienceBlock([
+  { title: '标题'.repeat(40), module: 'qhr', category: 'bug', root_cause: '根因'.repeat(100), solution: longSolution },
+  { title: '第二条', module: 'qhr', category: 'bug', solution: '第二条解法' },
+  { title: '第三条', module: 'qhr', category: 'bug', solution: '第三条解法' },
+  { title: '第四条', module: 'qhr', category: 'bug', solution: '第四条解法' },
+]);
+const blockLines = block.split('\n');
+assert.equal(blockLines[0], '【历史经验（仅供参考，可能过时；与当前证据冲突时以当前证据为准）】');
+assert.ok(blockLines.length >= 2 && blockLines.length <= 5, '条数受正文和上限约束（不会无限追加）');
+assert.ok(!block.includes(longSolution), '超长 solution 被截断');
+assert.ok(blockLines.slice(1).every((line) => line.length < 400), '每条都压在一行内且长度受控');
+assert.ok(block.length <= 900, '整块不超过字符预算（≈600 token）：' + block.length);
+// 空输入 → 空串（调用方据此不注入）
+assert.equal(formatExperienceBlock([]), '');
+assert.equal(formatExperienceBlock(null), '');
+
+// 22f. 空正文（纯附件消息）不触发召回
+let emptyCalls = 0;
+expBridge.setExperienceResolver(() => {
+  emptyCalls += 1;
+  return [];
+});
+expChannel.emitMessage(msg({ messageId: 'om_exp_media', chatId: 'oc_exp7', text: '[图片]', msgType: 'image', media: [] }));
+await wait(200);
+assert.equal(emptyCalls, 0, '没有提问正文时不召回经验');
+
+expBridge.dispose();
+fs.rmSync(expRoot, { recursive: true, force: true });
 
 // 清理临时目录
 try {

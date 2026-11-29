@@ -79,6 +79,7 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 | `setCredentials({ appId, appSecret })` | 校验并落盘凭证 → 重启连接 |
 | `clearCredentials()` | 清除凭证并断开连接 |
 | `setPresetResolver(fn)` | 对话桥的预设/工作目录/模型路由（见下文） |
+| `setExperienceResolver(fn)` | 历史经验召回：@bot 对话前 `fn({ text, limit })` → 经验数组（见下文） |
 | `bridgeStatus()` | 对话桥运行状态 |
 
 消息回调形状：
@@ -107,6 +108,10 @@ ai-workbench 不再自带通知 bot，改为消费本服务：
 - 工作台用它 `onMessage` 把推送消息即时入库（REST 轮询仍保留作补漏），用 `onCardAction` 推进交互卡片闭环，用 `sendCard` 发待办/完成卡片。
 - 未装/未连接时工作台全部降级：采集照常，发卡失败只记 `action.error`。
 - 它还会通过 `setPresetResolver` 注入业务模块路由：`moduleOfChat(chatId, chatId)` → `{preset, cwd}`，让飞书 @bot 对话按工作台模块选预设；插件停用时注入的 resolver 会被置回 null。
+- 同时通过 `setExperienceResolver` 注入历史经验召回：每轮 @bot 对话在提问正文前注入一段
+  `【历史经验（仅供参考，可能过时；与当前证据冲突时以当前证据为准）】\n1) [模块/分类] 标题 → 根因：…；解法：…`
+  （最多 3 条、约 600 token 封顶、按整条裁剪）；resolver 是同步函数，bridge 侧 `Promise.resolve` 包一层并加
+  **500ms 超时**，未注入 / 超时 / 抛错 / `bridge.experience:false` 时一律不注入、不影响本轮。停用时同样置回 null。
 
 对应的工作台接口：`GET /ai-workbench/api/notify/state` 转发本服务的 `state()`；`POST /notify/clear` / `POST /notify/restart` 经服务对象调用 `clearCredentials()` / `restart()`（本插件的 HTTP 另有 state/meta/chats/credentials/restart/bridge）。
 
@@ -217,6 +222,7 @@ dev/quote-context-card-check.mjs  引用/群上下文/交互卡片离线校验
     "approval": true,        // 权限请求发飞书卡片（默认开）
     "questions": true,       // ask_user_question 转发到话题、卡片/文本回答（默认开）
     "sendDeliverables": true, // 是否给飞书桥会话注册 feishu_send_file 工具（按需发文件，默认开）
+    "experience": true,      // @bot 对话前召回历史经验注入 prompt（默认开；工作台注入 resolver 后才生效）
     "mdAsDoc": false,        // 旧字段：feishu_send_file 的默认 as_doc（仍兼容，defaultAsDoc 优先）
     "maxImages": 4           // 同一消息最多入会话的图片数（默认 4，超出只给文本提示）
   }

@@ -257,6 +257,7 @@ export function apply(ctx) {
 
   let bridge = null;
   let presetResolver = null; // bridge 还没建好时先存着，建好后补挂
+  let experienceResolver = null; // 经验召回 resolver（工作台侧注入），同样等 bridge 建好后补挂
 
   const service = {
     // 发送：未连接时直接抛错，由调用方自己兜
@@ -311,6 +312,15 @@ export function apply(ctx) {
     setPresetResolver(fn) {
       presetResolver = typeof fn === 'function' ? fn : null;
       bridge?.setPresetResolver(presetResolver);
+    },
+    /**
+     * 历史经验召回：@bot 对话前按正文找相似经验注入 prompt。
+     * fn({ text, limit }) → [{ title, module, category, root_cause, solution, ... }]；null 清除。
+     * resolver 未注入或注入空值时 bridge 自然不召回，不影响对话。
+     */
+    setExperienceResolver(fn) {
+      experienceResolver = typeof fn === 'function' ? fn : null;
+      bridge?.setExperienceResolver(experienceResolver);
     },
     /** 对话桥运行状态（会话数、进行中的轮次、待决策权限）。 */
     bridgeStatus() {
@@ -372,6 +382,7 @@ export function apply(ctx) {
     try {
       bridge = createBridge({ channel: service, ctx });
       if (presetResolver) bridge.setPresetResolver(presetResolver);
+      if (experienceResolver) bridge.setExperienceResolver(experienceResolver);
     } catch (error) {
       console.error('[dsh-feishu] 对话桥启动失败：' + String((error && error.message) || error));
       bridge = null;
