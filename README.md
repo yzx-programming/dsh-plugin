@@ -79,8 +79,12 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 | `setCredentials({ appId, appSecret })` | 校验并落盘凭证 → 重启连接 |
 | `clearCredentials()` | 清除凭证并断开连接 |
 | `setPresetResolver(fn)` | 对话桥的预设/工作目录/模型路由（见下文） |
-| `setExperienceResolver(fn)` | 历史经验召回：@bot 对话前 `fn({ text, limit })` → 经验数组（见下文） |
+| `setExperienceResolver(fn)` | 历史经验召回：@bot 对话前 `fn({ text, chatId, chatName, module, limit })` → 经验数组（见下文） |
+| `setExperienceRecorder(fn)` | 经验沉淀：回答定稿后 `fn({ chatId, chatName, sessionKey, sessionId, question, answer, module, preset })`（见下文） |
 | `bridgeStatus()` | 对话桥运行状态 |
+
+群名来源：飞书消息事件不带群名，bridge 只从 `listChats()` 成功后缓存的群里取（也可调用 `bridge.rememberChatName(chatId, name)` 主动登记）；
+拿不到时 `chatName` 为空串，由工作台按 `chatId` 映射业务模块。
 
 消息回调形状：
 
@@ -112,6 +116,14 @@ ai-workbench 不再自带通知 bot，改为消费本服务：
   `【历史经验（仅供参考，可能过时；与当前证据冲突时以当前证据为准）】\n1) [模块/分类] 标题 → 根因：…；解法：…`
   （最多 3 条、约 600 token 封顶、按整条裁剪）；resolver 是同步函数，bridge 侧 `Promise.resolve` 包一层并加
   **500ms 超时**，未注入 / 超时 / 抛错 / `bridge.experience:false` 时一律不注入、不影响本轮。停用时同样置回 null。
+  **契约**：`experienceResolver({ text, chatId, chatName, module, limit })` —— `chatId`/`chatName` 供工作台把群映射到
+  业务模块（群名来自 `rememberChatName` 登记或 `listChats` 缓存，拿不到是空串）；`module` 是该群显式覆盖
+  `bridge.chats[key].experienceModule`（话题条目优先于群条目），未配为空串，由工作台 `moduleOfChat` 自己解析。
+- 通过 `setExperienceRecorder` 注入经验沉淀：一轮回答定稿（`turn/end` 后 400ms 稳定、正文非空且 ≥80 字）后回调
+  `experienceRecorder({ chatId, chatName, sessionKey, sessionId, question, answer, module, preset })`；
+  `question` 是清洗后的原始提问（不含注入的群上下文/历史经验），`answer` 是本轮最终正文。异步、不阻塞、失败静默，
+  同一轮只回调一次；`bridge.experienceRecord:false` 或 recorder 未注入时不回调。工作台把它写成
+  `source='feishu-bridge'` 的经验，写失败绝不影响对话。停用时同样置回 null。
 
 对应的工作台接口：`GET /ai-workbench/api/notify/state` 转发本服务的 `state()`；`POST /notify/clear` / `POST /notify/restart` 经服务对象调用 `clearCredentials()` / `restart()`（本插件的 HTTP 另有 state/meta/chats/credentials/restart/bridge）。
 
@@ -211,7 +223,8 @@ dev/quote-context-card-check.mjs  引用/群上下文/交互卡片离线校验
     "chats": {
       "oc_xxx": {
         "preset": "quectel-platform", "cwd": "E:/work", "provider": "deepseek", "model": "deepseek-chat",
-        "asDoc": true, "docFolder": "fldcnxxxxx"   // 该群转云文档 + 指定文件夹（留空 = 默认/根目录）
+        "asDoc": true, "docFolder": "fldcnxxxxx",  // 该群转云文档 + 指定文件夹（留空 = 默认/根目录）
+        "experienceModule": "qhr"                  // 该群固定按 qhr 经验库召回/沉淀（覆盖工作台 moduleOfChat）
       },
       "oc_yyy": { "asDoc": false },                // 显式关掉：即使全局开启也不转
       "oc_xxx|om_topicRoot": { "preset": "workbench-analyst" }
@@ -223,6 +236,7 @@ dev/quote-context-card-check.mjs  引用/群上下文/交互卡片离线校验
     "questions": true,       // ask_user_question 转发到话题、卡片/文本回答（默认开）
     "sendDeliverables": true, // 是否给飞书桥会话注册 feishu_send_file 工具（按需发文件，默认开）
     "experience": true,      // @bot 对话前召回历史经验注入 prompt（默认开；工作台注入 resolver 后才生效）
+    "experienceRecord": true, // @bot 回答定稿后沉淀进经验库（默认开；≥80 字才记，注入 recorder 后才生效）
     "mdAsDoc": false,        // 旧字段：feishu_send_file 的默认 as_doc（仍兼容，defaultAsDoc 优先）
     "maxImages": 4           // 同一消息最多入会话的图片数（默认 4，超出只给文本提示）
   }

@@ -2014,6 +2014,127 @@ expChannel.emitMessage(msg({ messageId: 'om_exp_media', chatId: 'oc_exp7', text:
 await wait(200);
 assert.equal(emptyCalls, 0, '没有提问正文时不召回经验');
 
+// 22g. resolver 契约补全：chatId / chatName 传下去；配置 experienceModule 时以显式模块覆盖
+expBridge.rememberChatName('oc_exp8', 'QHR问题群');
+writeBridgeConfig({ chats: { oc_exp8: { experienceModule: 'qhr' } } }, expRoot);
+expBridge.reloadConfig();
+const mappedCalls = [];
+expBridge.setExperienceResolver((input) => {
+  mappedCalls.push(input || {});
+  return [];
+});
+followups.length = 0;
+expChannel.emitMessage(msg({ messageId: 'om_exp_mod', chatId: 'oc_exp8', text: '@_user_1 请假余额没扣' }));
+await wait(200);
+assert.equal(mappedCalls.length, 1, '按群覆盖配置后仍只召回一次');
+assert.equal(mappedCalls[0].chatId, 'oc_exp8', 'resolver 收到 chatId');
+assert.equal(mappedCalls[0].chatName, 'QHR问题群', 'resolver 收到 chatName（登记过的群名）');
+assert.equal(mappedCalls[0].module, 'qhr', 'chats[key].experienceModule 覆盖模块');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(600);
+// 未配置 experienceModule 的群：module 传空串（交工作台 moduleOfChat 解析）
+const plainCalls = [];
+expBridge.setExperienceResolver((input) => {
+  plainCalls.push(input || {});
+  return [];
+});
+followups.length = 0;
+expChannel.emitMessage(msg({ messageId: 'om_exp_nomod', chatId: 'oc_exp9', text: '@_user_1 没配模块' }));
+await wait(200);
+assert.equal(plainCalls[0].chatId, 'oc_exp9');
+assert.equal(plainCalls[0].chatName, '', '没登记群名时 chatName 是空串');
+assert.equal(plainCalls[0].module, '', '未配置覆盖时 module 为空串');
+ctx.emit('session/event', { id: sessionIdOfLatestCreate() }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(600);
+writeBridgeConfig({ chats: { oc_exp8: null } }, expRoot);
+expBridge.reloadConfig();
+
+// 22h. 经验沉淀：定稿后 recorder 收到完整参数，同一轮只回调一次
+const recordCalls = [];
+expBridge.setExperienceResolver(null); // 沉淀断言只看 recorder，关掉召回噪声
+expBridge.setExperienceRecorder((input) => {
+  recordCalls.push(input || {});
+});
+const longAnswer = '这是本轮沉淀用的回答正文。'.repeat(10); // > 80 字
+followups.length = 0;
+expChannel.emitMessage(msg({ messageId: 'om_rec_hit', chatId: 'oc_rec1', text: '@_user_1 帮我看下审批流为什么没回写' }));
+await wait(200);
+const recSession = sessionIdOfLatestCreate();
+ctx.emit('session/event', { id: recSession }, {
+  type: 'assistant/message',
+  data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: longAnswer }] } },
+});
+ctx.emit('session/event', { id: recSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(600);
+assert.equal(recordCalls.length, 1, '定稿后回调一次 recorder');
+assert.equal(recordCalls[0].chatId, 'oc_rec1', 'recorder 收到 chatId');
+assert.equal(recordCalls[0].sessionId, recSession, 'recorder 收到 sessionId');
+assert.ok(recordCalls[0].sessionKey.includes('oc_rec1'), 'recorder 收到 sessionKey');
+assert.equal(recordCalls[0].question, '帮我看下审批流为什么没回写', 'question 是清洗后的提问正文');
+assert.ok(recordCalls[0].answer.includes('这是本轮沉淀用的回答正文'), 'answer 是定稿正文');
+assert.ok(recordCalls[0].answer.length > 80, 'answer 超阈值');
+assert.equal(typeof recordCalls[0].chatName, 'string', 'chatName 字段存在（拿不到就是空串）');
+assert.equal(typeof recordCalls[0].module, 'string', 'module 字段存在（未配就是空串）');
+// 同一轮再发一次 turn/end（重复到达）：仍只记一次
+ctx.emit('session/event', { id: recSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+assert.equal(recordCalls.length, 1, '同轮重复定稿不重复沉淀');
+
+// 22i. 短回答（< 80 字）不沉淀
+followups.length = 0;
+expChannel.emitMessage(msg({ messageId: 'om_rec_short', chatId: 'oc_rec2', text: '@_user_1 随便问一句' }));
+await wait(200);
+const shortSession = sessionIdOfLatestCreate();
+ctx.emit('session/event', { id: shortSession }, {
+  type: 'assistant/message',
+  data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: '好的，收到。' }] } },
+});
+ctx.emit('session/event', { id: shortSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(600);
+assert.equal(recordCalls.length, 1, '短回答不沉淀');
+
+// 22j. recorder 抛错/返回 rejected Promise：不阻断本轮（卡片照常定稿）
+let throwingCalls = 0;
+expBridge.setExperienceRecorder(() => {
+  throwingCalls += 1;
+  throw new Error('experience store down');
+});
+followups.length = 0;
+expChannel.emitMessage(msg({ messageId: 'om_rec_throw', chatId: 'oc_rec3', text: '@_user_1 沉淀抛错也别断' }));
+await wait(200);
+const throwSession = sessionIdOfLatestCreate();
+ctx.emit('session/event', { id: throwSession }, {
+  type: 'assistant/message',
+  data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: longAnswer }] } },
+});
+ctx.emit('session/event', { id: throwSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(600);
+assert.equal(throwingCalls, 1, 'recorder 确实被调用（抛错前）');
+const roundCard = [...expChannel.updates].reverse().find((row) => String(row.text || '').includes('这是本轮沉淀用的回答正文'));
+
+assert.ok(roundCard && roundCard.text.includes('这是本轮沉淀用的回答正文'), 'recorder 抛错时定稿照常');
+
+// 22k. experienceRecord:false → 不回调 recorder
+writeBridgeConfig({ toggles: { experienceRecord: false } }, expRoot);
+expBridge.reloadConfig();
+const offRecordCalls = [];
+expBridge.setExperienceRecorder((input) => {
+  offRecordCalls.push(input || {});
+});
+followups.length = 0;
+expChannel.emitMessage(msg({ messageId: 'om_rec_off', chatId: 'oc_rec4', text: '@_user_1 关掉沉淀' }));
+await wait(200);
+const recordOffSession = sessionIdOfLatestCreate();
+ctx.emit('session/event', { id: recordOffSession }, {
+  type: 'assistant/message',
+  data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: longAnswer }] } },
+});
+ctx.emit('session/event', { id: recordOffSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(600);
+assert.equal(offRecordCalls.length, 0, 'experienceRecord:false 不回调 recorder');
+writeBridgeConfig({ toggles: { experienceRecord: null } }, expRoot);
+expBridge.reloadConfig();
+
 expBridge.dispose();
 fs.rmSync(expRoot, { recursive: true, force: true });
 

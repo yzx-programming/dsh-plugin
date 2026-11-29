@@ -258,6 +258,7 @@ export function apply(ctx) {
   let bridge = null;
   let presetResolver = null; // bridge 还没建好时先存着，建好后补挂
   let experienceResolver = null; // 经验召回 resolver（工作台侧注入），同样等 bridge 建好后补挂
+  let experienceRecorder = null; // 经验沉淀 recorder（工作台侧注入），同上
 
   const service = {
     // 发送：未连接时直接抛错，由调用方自己兜
@@ -322,6 +323,15 @@ export function apply(ctx) {
       experienceResolver = typeof fn === 'function' ? fn : null;
       bridge?.setExperienceResolver(experienceResolver);
     },
+    /**
+     * 经验沉淀：@bot 一轮回答定稿后回调工作台写经验库。
+     * fn({ chatId, chatName, sessionKey, sessionId, question, answer, module, preset })；null 清除。
+     * recorder 允许异步（返回 Promise），bridge 侧不等待、失败静默，绝不阻断对话。
+     */
+    setExperienceRecorder(fn) {
+      experienceRecorder = typeof fn === 'function' ? fn : null;
+      bridge?.setExperienceRecorder(experienceRecorder);
+    },
     /** 对话桥运行状态（会话数、进行中的轮次、待决策权限）。 */
     bridgeStatus() {
       return bridge ? bridge.status() : { enabled: false, sessions: 0, active: 0, pendingApprovals: 0 };
@@ -383,6 +393,7 @@ export function apply(ctx) {
       bridge = createBridge({ channel: service, ctx });
       if (presetResolver) bridge.setPresetResolver(presetResolver);
       if (experienceResolver) bridge.setExperienceResolver(experienceResolver);
+      if (experienceRecorder) bridge.setExperienceRecorder(experienceRecorder);
     } catch (error) {
       console.error('[dsh-feishu] 对话桥启动失败：' + String((error && error.message) || error));
       bridge = null;
