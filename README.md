@@ -53,7 +53,8 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 | --- | --- |
 | `sendText(chatId, text, opts?)` | 发文本；`opts.replyToMessageId` 回复某条消息，`opts.thread` 回复到话题 |
 | `sendCard(chatId, card, opts?)` | 发交互卡片（`card` 是卡片 JSON 对象），opts 同上 |
-| `updateMessage(messageId, { text })` | 更新已发送的文本消息（流式输出用） |
+| `updateMessage(messageId, { text })` | 更新已发送的文本消息 |
+| `updateCard(messageId, card)` | 更新已发送的卡片（`im.message.patch`，对话桥流式渲染用） |
 | `onMessage(fn)` | 订阅消息（拍平后的稳定形状），返回取消订阅函数 |
 | `onCardAction(fn)` | 订阅卡片按钮回调，返回取消订阅函数 |
 | `getClient()` | 底层 SDK Client（未连接为 null） |
@@ -79,7 +80,7 @@ DSH 的飞书专属通道插件：**整个宿主里唯一的一条飞书长连�
 { action, actionId, value, operator, chatId, messageId }
 ```
 
-`sendText` / `sendCard` / `updateMessage` 在未连接时**直接抛错**，由调用方自己兜（例如记状态、跳过本次发送）。
+`sendText` / `sendCard` / `updateMessage` / `updateCard` 在未连接时**直接抛错**，由调用方自己兜（例如记状态、跳过本次发送）。
 
 ### 被 ai-workbench 复用（集成说明）
 
@@ -100,7 +101,7 @@ ai-workbench 不再自带通知 bot，改为消费本服务：
 - `im:message:group_msg`（读群消息，群聊需在开发者后台勾选「接收群聊中所有消息」）
 - `im:message.p2p_msg:readonly`（读私聊消息）
 - `im:message:send_as_bot`（以机器人身份发消息）
-- `im:message:update`（更新已发消息，流式卡片/文本用）
+- `im:message:update`（更新已发消息，流式渲染用；卡片 patch 也走这一权限）
 - `im:resource`（读写消息里的图片/文件资源）
 - `im:chat:readonly`（读群信息）
 - `cardkit:card:write`（卡片实体与流式更新）
@@ -122,12 +123,13 @@ lib/bridge.js      对话桥：话题/会话映射、串行队列、流式节流
 client.js          浏览器设置页（settings.section 槽位：状态/凭证/默认/逐群覆盖）
 cordis.patch.yml   bundle patch
 dev/bridge-smoke.mjs  对话桥离线冒烟测试（假 channel + 假 ctx，不连飞书）
+dev/workspace-attach-smoke.mjs  工作区解析/挂载离线冒烟测试（假 workspaceRegistry）
 ```
 
 ## 飞书 @bot 对话
 
 群聊里 @机器人（或私聊直接发消息）即可在宿主进程内起一个真实 DSH 会话，
-回答**流式**渲染在话题里（同一条消息反复更新，不是一次性卡片）。
+回答**流式**渲染在话题里（同一张卡片反复 patch 更新，支持 Markdown）。
 
 - **群聊**：只有 @bot 才响应；首条回复用 `reply_in_thread` 自动开话题，
   话题根记为 `threadId`（没有则用触发消息的 `messageId`）。
@@ -136,10 +138,15 @@ dev/bridge-smoke.mjs  对话桥离线冒烟测试（假 channel + 假 ctx，不�
 - **会话键**：群聊 `chatId + '|' + 话题根`，私聊 `chatId`；
   映射落在 `~/.dsh/dsh-feishu/sessions.json`，重启后优先 `agents.resume`
   恢复同一会话（失败再按同一 id 新建）。
-- **流式**：立即回一条「思考中…」占位消息拿 `messageId`；之后
+- **流式**：立即回一张「思考中…」占位卡片拿 `messageId`；之后
   `agent/assistant-stream` 的文本增量 + `session/event` 的 `assistant/message`
-  累积，**每 800ms 最多更新一次**；`turn/end` 定稿为完整纯文本。
-  更新失败（消息类型不允许等）自动回退成发新消息。
+  累积，**每 800ms 最多 `updateCard` 一次**（`im.message.patch`）；`turn/end`
+  定稿为完整 Markdown（`lark_md`，`**加粗**` 等正常渲染，超长截断并标注）。
+  更新失败（消息类型不允许等）自动回退成发新卡片。渲染前会去掉开头的
+  「建议会话名称：…」机器标记行（QHR 等预设会输出）。
+- **工作区**：会话 cwd 命中宿主已有工作区（`workspaceRegistry`）时直接复用，
+  否则注册一个（标题取目录名）；会话建/恢复成功后 `attachSession` 挂进去，
+  于是出现在 DSH 侧边栏的工作区文件夹里。attach 失败只记 warn 不阻断。
 - **并发**：同一话题的消息串行排队，前一轮 `turn/end` 后才投下一条，
   不会让 `followup` 交错；不同话题/会话互不串台（事件严格按 sessionId 过滤）。
 

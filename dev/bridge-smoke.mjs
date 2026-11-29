@@ -12,13 +12,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { createBridge } from '../lib/bridge.js';
+import { createBridge, cleanRenderedText } from '../lib/bridge.js';
 import { readBridgeConfig, writeBridgeConfig } from '../lib/credentials.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feishu-bridge-'));
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ── 假飞书通道 ────────────────────────────────────────────────────
+/** 从卡片里取出 lark_md 正文（占位/回答/错误都用这种单元素卡片）。 */
+function cardText(card) {
+  const elements = Array.isArray(card?.elements) ? card.elements : [];
+  return elements.map((row) => String(row?.text?.content || '')).filter(Boolean).join('\n');
+}
+
 function makeChannel() {
   return {
     messages: [],
@@ -37,11 +43,17 @@ function makeChannel() {
     async sendCard(chatId, card, opts = {}) {
       const id = 'om_card_' + ++this.counter;
       this.cards.push({ id, chatId, card, opts });
+      this.messages.push({ id, chatId, card, text: cardText(card), opts });
       return id;
     },
     async updateMessage(messageId, { text } = {}) {
       if (this.failUpdates) throw new Error('message type not updatable');
       this.updates.push({ messageId, text });
+      return messageId;
+    },
+    async updateCard(messageId, card) {
+      if (this.failUpdates) throw new Error('card patch failed');
+      this.updates.push({ messageId, card, text: cardText(card) });
       return messageId;
     },
     onMessage(fn) {
@@ -210,6 +222,14 @@ const msg = (overrides) => ({
 const lastUpdate = () => channel.updates[channel.updates.length - 1];
 const findUpdate = (id) => [...channel.updates].reverse().find((row) => row.messageId === id);
 const sessionIdOfLatestCreate = () => creates[creates.length - 1]?.sessionId;
+/** 某张卡片是否是 markdownCard 形状的单 lark_md 卡片。 */
+const isMarkdownCard = (card) =>
+  card?.config?.wide_screen_mode === true &&
+  Array.isArray(card.elements) &&
+  card.elements.length === 1 &&
+  card.elements[0]?.tag === 'div' &&
+  card.elements[0]?.text?.tag === 'lark_md';
+const markdownCardOf = (row) => row?.card;
 
 // ── 1. 群消息 @bot → 建会话 → 流式节流 → turn/end 定稿 ────────────
 const m1 = msg({ messageId: 'om_user_1' });
@@ -218,6 +238,9 @@ await wait(150);
 assert.equal(channel.messages.length, 1, '首条回复占位消息');
 assert.equal(channel.messages[0].text, '思考中…');
 assert.deepEqual(channel.messages[0].opts, { replyToMessageId: 'om_user_1', thread: true });
+assert.ok(isMarkdownCard(channel.cards[0].card), '占位消息是一张 markdown 卡片');
+assert.equal(channel.cards[0].card.elements[0].text.content, '思考中…');
+assert.equal(channel.texts.length, 0, '占位不再走 sendText');
 assert.equal(creates.length, 1, '建一个 DSH 会话');
 assert.equal(mounts[0]?.preset, 'cfg-chat', '配置里 chatId 精确匹配的预设');
 assert.deepEqual(
@@ -241,6 +264,7 @@ ctx.emit('agent/assistant-stream', {
 await wait(950);
 assert.ok(channel.updates.length >= 1, '节流器触发了流式更新');
 assert.ok(lastUpdate().text.includes('你好，'), '流式文本出现在话题消息里');
+assert.ok(isMarkdownCard(markdownCardOf(lastUpdate())), '流式更新走卡片 patch');
 
 ctx.emit(
   'session/event',
@@ -255,6 +279,7 @@ await wait(550);
 const final1 = findUpdate(placeholderId);
 assert.ok(final1, '最终定稿更新');
 assert.equal(final1.text, '你好，我是 DSH。', '最终答复是完整纯文本');
+assert.ok(isMarkdownCard(markdownCardOf(final1)), '最终答复仍是 markdown 卡片');
 assert.equal(channel.messages.filter((row) => row.text === '思考中…').length, 1, '仍只有一条占位消息');
 assert.equal(bridge.status().active, 0, '轮次已收尾');
 
@@ -385,10 +410,12 @@ const approvalPromise = ctx.waterfall('approval/request', {
   signal: new AbortController().signal,
 });
 await wait(150);
-assert.equal(channel.cards.length, 1, '权限卡片已发出');
-const card = channel.cards[0].card;
+// 占位消息现在也是卡片：权限卡片靠 header 标题区分。
+const approvalCards = () => channel.cards.filter((row) => row.card?.header?.title?.content);
+assert.equal(approvalCards().length, 1, '权限卡片已发出');
+const card = approvalCards()[0].card;
 const allowValue = card.elements[1].actions[0].value;
-channel.emitCard({ value: allowValue, chatId: 'oc_approval', messageId: channel.cards[0].id });
+channel.emitCard({ value: allowValue, chatId: 'oc_approval', messageId: approvalCards()[0].id });
 const decision = await approvalPromise;
 assert.equal(decision, 'allowed-once', '卡片允许回传 allowed-once');
 await wait(100);
@@ -451,7 +478,7 @@ const p2pSession = sessionIdOfLatestCreate();
 ctx.emit('session/event', { id: p2pSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
 await wait(550);
 
-// ── 11. updateMessage 失败 → 回退发新消息；轮次出错 → ❌ 文本 ─────
+// ── 11. 卡片更新失败 → 回退发新卡片；轮次出错 → ❌ 卡片 ───────────
 channel.failUpdates = true;
 channel.emitMessage(msg({ messageId: 'om_fail_root', chatId: 'oc_fail', text: '@_user_1 会失败' }));
 await wait(150);
@@ -465,15 +492,19 @@ ctx.emit('agent/assistant-stream', {
   frame: { type: 'chunk', attemptId: 'a3', revision: 2, index: 0, time: Date.now(), chunk: { type: 'text-delta', index: 0, text: '部分输出' } },
 });
 await wait(950);
-const sentBeforeFinal = channel.messages.length;
+const messagesBeforeFinal = channel.messages.length;
+const cardsBeforeFinal = channel.cards.length;
 ctx.emit(
   'session/event',
   { id: failSession },
   { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { message: '模型炸了', code: 'X' } } } },
 );
 await wait(550);
-assert.equal(channel.messages.length, sentBeforeFinal + 1, '更新失败时最终答复发新消息');
-assert.equal(channel.messages[channel.messages.length - 1].text, '❌ 出错：X: 模型炸了');
+assert.equal(channel.messages.length, messagesBeforeFinal + 1, '更新失败时最终答复发新消息');
+assert.equal(channel.cards.length, cardsBeforeFinal + 1, '回退也发卡片（不是纯文本）');
+const errorRow = channel.messages[channel.messages.length - 1];
+assert.equal(errorRow.text, '❌ 出错：X: 模型炸了');
+assert.ok(isMarkdownCard(errorRow.card), '错误提示是 markdown 卡片');
 channel.failUpdates = false;
 
 // ── 12. 持久化映射 + 重启恢复 ────────────────────────────────────
@@ -549,6 +580,75 @@ assert.ok(noModelText.includes('未配置模型'), '给出清晰中文错误：'
 assert.ok(noModelText.includes('配置页') && noModelText.includes('默认模型'), '错误提示两条出路');
 bridge4.dispose();
 fs.rmSync(noModelRoot, { recursive: true, force: true });
+
+// ── 15. 渲染清洗：去掉「建议会话名称：…」机器标记行与开头空行 ──────
+assert.equal(
+  cleanRenderedText('\n\n建议会话名称：登录问题排查\n\n**加粗**正文'),
+  '**加粗**正文',
+  '开头空行与建议会话名称行被去掉',
+);
+assert.equal(
+  cleanRenderedText('建议会话名称: 英文冒号也认\n正文'),
+  '正文',
+  '中英文冒号都匹配',
+);
+assert.equal(
+  cleanRenderedText('第一段\n建议会话名称：不应删除'),
+  '第一段\n建议会话名称：不应删除',
+  '正文中间的同样字样保留',
+);
+assert.equal(cleanRenderedText('建议会话名称：\n\n正文'), '正文', '仅有标记行时只剩正文');
+assert.equal(cleanRenderedText(''), '', '空文本清洗后仍为空');
+
+// 端到端：预设在回答开头输出标记行，定稿卡片里不应出现。
+// 前面的 bridge 实例已 dispose，这里用同一 channel 重新建一个。
+const bridge5 = createBridge({ channel, ctx, root });
+channel.emitMessage(msg({ messageId: 'om_clean_root', chatId: 'oc_clean', text: '@_user_1 清洗' }));
+await wait(250);
+const cleanSession = sessionIdOfLatestCreate();
+const cleanRoundId = channel.messages[channel.messages.length - 1].id;
+ctx.emit(
+  'session/event',
+  { id: cleanSession },
+  {
+    type: 'assistant/message',
+    data: {
+      turn: 1,
+      step: 1,
+      message: {
+        content: [{ type: 'text', text: '\n建议会话名称：清洗测试\n\n**结论**：可以用 Markdown 了。' }],
+      },
+    },
+  },
+);
+ctx.emit('session/event', { id: cleanSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+const cleanFinal = findUpdate(cleanRoundId);
+assert.equal(cleanFinal?.text, '**结论**：可以用 Markdown 了。', '定稿卡片去掉机器标记行，保留 Markdown 源文');
+assert.ok(
+  String(cleanFinal?.card?.elements?.[0]?.text?.content || '').includes('**结论**'),
+  '卡片正文按 lark_md 原样承载 Markdown',
+);
+
+// ── 16. 超长正文截断（lark_md 内容上限）────────────────────────────
+channel.emitMessage(msg({ messageId: 'om_long_root', chatId: 'oc_long', text: '@_user_1 超长' }));
+await wait(150);
+const longSession = sessionIdOfLatestCreate();
+const longRoundId = channel.messages[channel.messages.length - 1].id;
+ctx.emit(
+  'session/event',
+  { id: longSession },
+  {
+    type: 'assistant/message',
+    data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'x'.repeat(20000) }] } },
+  },
+);
+ctx.emit('session/event', { id: longSession }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+await wait(550);
+const longContent = String(findUpdate(longRoundId)?.card?.elements?.[0]?.text?.content || '');
+assert.ok(longContent.length <= 12000, `卡片正文截到上限内（实际 ${longContent.length}）`);
+assert.ok(longContent.endsWith('…（已截断）'), '截断有明确标注');
+bridge5.dispose();
 
 // 清理临时目录
 try {

@@ -21,6 +21,7 @@ import {
   start,
   state,
   stop,
+  updateCard,
   updateMessage,
 } from './lib/channel.js';
 
@@ -247,6 +248,7 @@ export function apply(ctx) {
     sendText,
     sendCard,
     updateMessage,
+    updateCard,
     // 订阅：返回取消订阅函数
     onMessage,
     onCardAction,
