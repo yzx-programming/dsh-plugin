@@ -65,14 +65,19 @@ DSH 桌面端的个人工作台：把飞书里的消息按「业务模块」归�
 闭环验收（review → sent）成功后自动沉淀一条经验，供以后同类问题召回；**文件是真身，SQLite 只是索引**。
 
 - **落盘**：`<经验库根目录>/<业务模块>/<问题类型>/<YYYY-MM-DD>/exp_<12hex>.md`，根目录默认 `E:/knowledge`，配置在 `~/.dsh/ai-workbench/experience-config.json`（`{ root }`，在「经验库」页可改，改完自动重建索引）。
-- **md 结构**：YAML front-matter（id/title/module/category/date/tags/todo_id/action_id/outcome/recur_count/files/created）+ 正文 `## 现象 / ## 根因 / ## 解法 / ## 命令 / ## 涉及文件 / ## 标签`。可以手改、进 git、同步到别的机器。
-- **索引**：`workbench.db` 的 `experiences` + `experiences_fts`（trigram，中文免分词；≥3 字走 MATCH，<3 字 LIKE 兜底）。启动时按 mtime 增量重建一次，也可在页面点「重建索引」。
+- **md 结构**：YAML front-matter（id/title/module/category/date/tags/todo_id/action_id/outcome/recur_count/source/files/created）+ 正文 `## 现象 / ## 根因 / ## 解法 / ## 命令 / ## 涉及文件 / ## 标签`。可以手改、进 git、同步到别的机器。
+- **索引**：`workbench.db` 的 `experiences` + `experiences_fts`（trigram，中文免分词；≥3 字走 MATCH，<3 字 LIKE 兜底）。启动时按 mtime 增量重建一次，也可在页面点「重建索引」。`experiences.source` 记来源（`loop`=闭环 / `feishu-bridge`=飞书对话），旧库启动时 `PRAGMA table_info` 检查后 `ALTER TABLE` 补列。
 - **提炼（纯规则，不调 AI）**：解法=`action.answer`；命令=抽 ```` ``` ```` 代码块；标签=单号（NO.04782）/表名/错误码/模块/分类/文件名；文件=会话轨迹里写/改类工具的路径；根因留空（阶段 2 再上 AI 归纳）。
 - **幂等**：同 `todo_id + action_id` 再沉淀只更新解法、`recur_count + 1`，md 末尾追加 `## 复发 #N` 段。
-- **召回**：`GET /ai-workbench/api/experience/search|related`。两个入口：
-  - 飞书 @bot（dsh-feishu 侧）：经 `feishuChannel.setExperienceResolver(fn)` 注入，`fn({ text, limit })` 同步返回 top-3，注入块 ≤600 token（resolver 抛错/500ms 超时/`bridge.experience:false` 都不注入）；
+- **飞书对话沉淀**（`source='feishu-bridge'`）：dsh-feishu 一轮回答定稿（正文 ≥80 字）后经 `feishuChannel.setExperienceRecorder(fn)` 回调，工作台 `addBridgeExperience` 落盘：
+  - 模块 = `fn` 的 `module`（每群 `experienceModule` 覆盖）> `moduleOfChat(chatId, chatName)`（general 照存 general 库）；解析失败静默回退 general；
+  - 分类 = 规则 `categorise(question)`（bug/ask/need/notice/other）；title=question 首行截断 60 字；symptom=question；solution=answer（截断 4000 字）；
+  - 幂等：同 `sessionId + question` 只记一次；同模块 + 标题相似（`isSameTodoTitle`）视为复发 → 更新原文件解法、`recur_count + 1`、追加 `## 复发 #N（飞书对话）`（不换原来源）。
+- **召回**：`GET /ai-workbench/api/experience/search|related`。三个入口：
+  - 飞书 @bot（dsh-feishu 侧）：经 `feishuChannel.setExperienceResolver(fn)` 注入，`fn({ text, chatId, chatName, module, limit })` 同步返回 top-3，注入块 ≤600 token（resolver 抛错/500ms 超时/`bridge.experience:false` 都不注入）；模块解析：显式 `module` > `moduleOfChat(chatId, chatName)` > 全局；
   - 分诊 prompt（工作台侧）：`buildPrompt` / `buildPromptMulti` 在 SCHEMA 前注入 top-2（≤300 token），召回首条 id 记进 triage 的 `knownIssue`；
   - 待办详情：按 summary 调 `/experience/related?text=&limit=3` 列「相似历史经验」，点一条跳到经验库并打开该条。
+- **经验库页**：列表带「来源」列（飞书对话 / 闭环），可检索、标记过时、删除、改根目录。
 - **降级**：SQLite/FTS5 不可用时照写文件，检索与列表返回空，闭环不受影响。
 
 ## 八、数据文件（`~/.dsh/ai-workbench/`）

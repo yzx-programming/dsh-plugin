@@ -8317,6 +8317,12 @@ window.__ModuleLoader__.load({
           return '';
         }
       };
+      // 来源列：闭环沉淀 / 飞书对话（dsh-feishu bot 回答定稿后自动写入）
+      var sourceOfRow = function (row) {
+        var key = String((row && row.source) || 'loop');
+        if (key === 'feishu-bridge') return { label: '飞书对话', color: DC.accent };
+        return { label: '闭环', color: DC.dimmer };
+      };
 
       var toolbar = h(
         'div',
@@ -8484,6 +8490,7 @@ window.__ModuleLoader__.load({
                       { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 10.5, color: DC.dimmer } },
                       h(Pill, { color: DC.running }, moduleName(row.module)),
                       h(Pill, { color: DC.dim }, categoryLabelOf(row.category)),
+                      h(Pill, { color: sourceOfRow(row).color }, sourceOfRow(row).label),
                       row.bizLabel && row.bizLabel !== moduleName(row.module) ? h(Pill, { color: DC.dimmer }, row.bizLabel) : null,
                       h('span', null, dayOfRow(row)),
                       h('span', null, row.path || ''),

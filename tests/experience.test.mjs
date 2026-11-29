@@ -12,6 +12,7 @@ import {
   extractFiles,
   extractKeywords,
   parseExperienceMarkdown,
+  resolveExperienceModule,
 } from '../lib/experience.js';
 import { ensureExperienceTables } from '../lib/db.js';
 
@@ -24,7 +25,7 @@ try {
 }
 
 /** 每个用例一套独立的临时 root + 内存库 + 配置文件，绝不碰真实 ~/.dsh 与 E:/knowledge。 */
-function makeStore() {
+function makeStore(modules) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'aiw-exp-'));
   const root = path.join(base, 'knowledge');
   const configFile = path.join(base, 'state', 'experience-config.json');
@@ -36,8 +37,20 @@ function makeStore() {
     db = new DatabaseSync(':memory:');
     ensureExperienceTables(db);
   }
-  const store = createExperienceStore({ configFile, db });
+  const store = createExperienceStore({ configFile, db, modules });
   return { base, root, configFile, store, db };
+}
+
+/** mock 模块注册表：chatId → { id }；没配置的群落 general。 */
+function fakeModules(map = {}) {
+  return {
+    moduleOfChat(chatId, chatName) {
+      if (map[chatId]) return { id: map[chatId] };
+      const byName = Object.entries(map).find(([key, id]) => key === 'name:' + chatName);
+      if (byName) return { id: byName[1] };
+      return { id: 'general' };
+    },
+  };
 }
 
 const FIXED_TIME = Date.parse('2026-11-20T09:30:00Z');
@@ -405,4 +418,140 @@ test('DB 不可用：仍写文件，检索/列表降级为空', () => {
   const read = noDb.readExperience(result.id);
   assert.equal(read.ok, true);
   assert.ok(read.content.includes('## 现象'));
+});
+
+test('resolveExperienceModule：显式 module > chatId 映射 > 空串（全局），解析失败静默', () => {
+  const modules = fakeModules({ oc_qhr: 'qhr', 'name:消息中台群': 'msg' });
+  assert.equal(resolveExperienceModule({ module: 'todo', chatId: 'oc_qhr' }, modules), 'todo', '显式 module 优先');
+  assert.equal(resolveExperienceModule({ chatId: 'oc_qhr' }, modules), 'qhr', 'chatId 映射到业务模块');
+  assert.equal(resolveExperienceModule({ chatId: 'oc_x', chatName: '消息中台群' }, modules), 'msg', 'chatName 关键词映射');
+  assert.equal(resolveExperienceModule({ chatId: 'oc_talk' }, modules), 'general', '落到 general 也照传（命中通用库）');
+  assert.equal(resolveExperienceModule({}, modules), '', '没有 chatId/chatName 时回空串（全局检索）');
+  const broken = {
+    moduleOfChat() {
+      throw new Error('boom');
+    },
+  };
+  assert.equal(resolveExperienceModule({ chatId: 'oc_qhr' }, broken), '', '模块解析失败静默回空串');
+  // 非法 module 段（含路径分隔符等）被清洗，避免写到经验库目录外
+  assert.equal(resolveExperienceModule({ module: '../evil' }, modules), 'evil');
+});
+
+/* ------------------------------------------------------------ 飞书回答沉淀 */
+
+function bridgeInput(overrides = {}) {
+  return {
+    chatId: 'oc_qhr',
+    chatName: 'QHR问题群',
+    sessionKey: 'oc_qhr|om_root',
+    sessionId: 'feishu:abc123',
+    question: 'QHR 审批通过后请假余额没有扣减，是什么原因？',
+    answer: [
+      '根因：审批回调漏写明细，导致余额同步任务没有拿到扣减事件。',
+      '处理办法：先补写明细，再重跑余额同步任务，最后用下面 SQL 核对：',
+      '```sql',
+      'SELECT * FROM hr_leave_balance WHERE user_id = 10086;',
+      '```',
+    ].join('\n'),
+    ...overrides,
+  };
+}
+
+test('addBridgeExperience：按 module/category/日期 落盘，source 列与 md 来源标记', () => {
+  const modules = fakeModules({ oc_qhr: 'qhr' });
+  const { root, store, db } = makeStore(modules);
+  const result = store.addBridgeExperience(bridgeInput());
+  assert.equal(result.ok, true);
+  assert.equal(result.recurrence, undefined);
+  const abs = path.join(root, ...result.path.split('/'));
+  // 模块由 chatId 映射；分类走规则（「原因」类提问 → ask 兜底，先断言路径形态）
+  assert.equal(result.path.split('/')[0], 'qhr', '模块来自 chatId 映射');
+  assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(result.path.split('/')[2]), '日期目录 YYYY-MM-DD');
+  assert.ok(fs.existsSync(abs), 'md 落盘');
+  const md = fs.readFileSync(abs, 'utf8');
+  assert.ok(md.includes('source: feishu-bridge'), 'front-matter 带来源标记');
+  assert.ok(md.includes('## 现象'));
+  assert.ok(md.includes('## 解法'));
+  assert.ok(md.includes('SELECT * FROM hr_leave_balance'), '代码块进解法');
+  // 索引 source 列
+  const row = db.prepare('SELECT source, category, module FROM experiences WHERE id=?').get(result.id);
+  assert.equal(row.source, 'feishu-bridge');
+  assert.equal(row.module, 'qhr');
+  // 列表返回 source（管理页「来源」列数据源）
+  const list = store.listExperiences({});
+  assert.equal(list.rows[0].source, 'feishu-bridge');
+  // 标题：question 首行截断 60 字
+  assert.ok(list.rows[0].title.length <= 60);
+  // 分类是规则命中的键之一
+  assert.ok(['bug', 'ask', 'need', 'notice', 'other'].includes(row.category));
+});
+
+test('addBridgeExperience：显式 module 优先；分类按规则；general 也照存 general', () => {
+  const modules = fakeModules({ oc_qhr: 'qhr' });
+  const { root, store } = makeStore(modules);
+  const explicit = store.addBridgeExperience(bridgeInput({ chatId: 'oc_unknown', module: 'msg' }));
+  assert.equal(explicit.path.split('/')[0], 'msg', '显式 module 覆盖 chatId 映射');
+  // 含「报错/失败」等故障词 → bug
+  const bug = store.addBridgeExperience(bridgeInput({ sessionId: 'feishu:bug', question: '同步任务报错失败了，日志里有异常' }));
+  assert.equal(bug.path.split('/')[1], 'bug', '规则分类命中 bug');
+  // 映射到 general 的群照存 general 库
+  const general = store.addBridgeExperience(bridgeInput({ chatId: 'oc_talk', sessionId: 'feishu:gen' }));
+  assert.equal(general.path.split('/')[0], 'general');
+  // 落盘文件都在 temp root 下
+  assert.ok(fs.existsSync(path.join(root, ...general.path.split('/'))));
+});
+
+test('addBridgeExperience 幂等：同 sessionId + question 只记一次', () => {
+  const { store } = makeStore(fakeModules({ oc_qhr: 'qhr' }));
+  const first = store.addBridgeExperience(bridgeInput());
+  assert.equal(first.ok, true);
+  const again = store.addBridgeExperience(bridgeInput());
+  assert.equal(again.ok, true);
+  assert.equal(again.skipped, true);
+  assert.equal(again.id, first.id);
+  assert.equal(store.listExperiences({}).total, 1, '重复入参不新增经验');
+});
+
+test('addBridgeExperience 复发：同模块标题相似 → 更新原文件、recur_count+1、追加「复发 #N（飞书对话）」', () => {
+  const { root, store } = makeStore(fakeModules({ oc_qhr: 'qhr' }));
+  const first = store.addBridgeExperience(bridgeInput({
+    sessionId: 'feishu:s1',
+    question: 'QHR 审批通过后请假余额没有扣减，是什么原因？',
+    answer: '旧解法：手工补一条明细。',
+  }));
+  assert.equal(first.recur_count, 1);
+  // 新 session + 相似标题：视为复发
+  const second = store.addBridgeExperience(bridgeInput({
+    sessionId: 'feishu:s2',
+    question: 'QHR 审批通过后请假余额没有扣减，是什么原因？',
+    answer: '新解法：改为重放回调事件并重跑同步任务。',
+  }));
+  assert.equal(second.ok, true);
+  assert.equal(second.recurrence, true);
+  assert.equal(second.id, first.id, '复发复用原经验');
+  assert.equal(second.recur_count, 2);
+  assert.equal(store.listExperiences({}).total, 1, '复发不新增经验');
+  const abs = path.join(root, ...first.path.split('/'));
+  const md = fs.readFileSync(abs, 'utf8');
+  assert.ok(md.includes('## 复发 #2（飞书对话）'), 'md 追加飞书对话复发段');
+  assert.ok(md.includes('新解法'), '复发段带新解法');
+  // 索引解法是最新的
+  const rows = store.searchExperiences({ q: '重放回调事件', limit: 5 });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, first.id);
+  assert.ok(rows[0].solution.includes('重放回调事件'));
+});
+
+test('addBridgeExperience：缺少提问/回答、模块解析抛错都不抛，回 ok:false 或 general', () => {
+  const broken = {
+    moduleOfChat() {
+      throw new Error('modules.json broken');
+    },
+  };
+  const { store } = makeStore(broken);
+  assert.equal(store.addBridgeExperience({ question: '', answer: '有答案' }).ok, false);
+  assert.equal(store.addBridgeExperience({ question: '有问题', answer: '' }).ok, false);
+  const result = store.addBridgeExperience(bridgeInput());
+  assert.equal(result.ok, true, '模块解析失败静默回退 general');
+  assert.equal(result.path.split('/')[0], 'general');
 });
