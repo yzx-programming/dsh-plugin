@@ -28,6 +28,9 @@ CREATE TABLE experiences (
   files TEXT,                   -- 涉及文件（JSON 数组，来自会话轨迹）
   tags TEXT,                    -- 关键词：单号/表名/错误码/模块/分类
   todo_id TEXT, action_id TEXT, session_id TEXT,
+  path TEXT,                    -- 对应的 md 文件（相对经验库根目录）
+  human INTEGER DEFAULT 0,      -- 人工编辑过，AI 不覆盖
+  recur_count INTEGER DEFAULT 1,-- 复发次数
   outcome TEXT,                 -- sent（采纳）/ dismissed
   elapsed_ms INTEGER, turns INTEGER,
   created_at INTEGER, updated_at INTEGER,
@@ -40,7 +43,25 @@ CREATE VIRTUAL TABLE experiences_fts USING fts5(
 
 **分类复用**：不新建分类体系——沿用用户已维护的 `module`（群分类映射）+ `category` 两轴，天然按业务线聚合。
 
-**目录可指定**：`workbench.db` 位置由 `~/.dsh/ai-workbench/` 决定；模块「设置」里增加「经验库目录」配置项（默认同上），支持指向任意路径。
+**存储 = 索引 + 文件（双层）**：
+
+```
+E:/knowledge/                     ← 默认根目录（可配置）
+  qhr/                            ← 一个业务线一个经验库
+    bug/                          ← 按问题类型分目录
+      2026-11-29/                 ← 按天分目录
+        exp_ab12cd34ef56.md       ← 一条经验一个 md（人可读、可 git、可编辑）
+    ask/
+      2026-11-29/
+  msg/
+    bug/2026-11-29/...
+  _index/                         ← 索引层（workbench.db 里的 experiences 表指向这里的文件路径）
+```
+
+- **文件是真身**：每条经验落一个 Markdown（YAML front-matter 存结构化字段 + 正文存现象/根因/解法/命令），人可以直接翻目录、编辑、git 版本化、同步到其他机器。
+- **索引是加速器**：`experiences` 表存 `path` 列（指向 md 文件）+ 检索用文本冗余，FTS5 检索命中后按需读文件返回全文；索引随文件变化（写时同步，启动时按 mtime 增量重建）。
+- 目录结构即分类：`<business>/<category>/<YYYY-MM-DD>/`，检索时可按前缀过滤（如只查 QHR 的 bug 类）。
+- 经验库根目录可配置（默认 `E:/knowledge/`），配置项在模块设置里；改动后自动迁移/重建索引。
 
 ## 三、经验如何产生（自动提炼）
 
@@ -73,19 +94,21 @@ CREATE VIRTUAL TABLE experiences_fts USING fts5(
 ## 六、分阶段落地
 
 ### 阶段 1 · MVP（1–2 天）
-- `lib/experience.js`：表初始化（`db.js` 扩展）、`addExperience`（heuristic 提炼）、`searchExperiences`、`relatedExperiences`、`markStale`。
+- `lib/experience.js`：经验库根目录配置（默认 `E:/knowledge/`，可改）、`<业务线>/<类型>/<日期>/` 目录写 md、表初始化（`db.js` 扩展）、`addExperience`（heuristic 提炼 + 写文件 + 建索引）、`searchExperiences`、`relatedExperiences`、`markStale`、`reindex`（启动按 mtime 增量重建）。
 - 闭环 `sent` 钩子写经验。
-- `/ai-workbench/api/experience/search|related|stale`。
+- `/ai-workbench/api/experience/list|search|related|stale|open`（list 支持按业务线/类型/日期前缀过滤）。
 - `dsh-feishu` 加 `setExperienceResolver` + bridge prompt 注入 top-3。
 - workbench 注入 resolver（按 module + 文本检索）。
-- 冒烟：写入→检索命中、注入内容格式、超时/失败降级、插件未注入时跳过。
+- 工作台「经验库」页（只读版）：按业务线/类型/日期浏览、搜索、打开 md。
+- 冒烟：写入→文件落盘→检索命中、注入内容格式、超时/失败降级、插件未注入时跳过、reindex 增量正确。
 
 ### 阶段 2 · 增强（1 天）
-- AI 补根因/解法（开关）；分诊 prompt 召回 + 「曾出现过」角标。
-- 工作台「经验库」页：列表、搜索、删除、标记过时。
+- AI 补根因/解法（开关，默认开）；分诊 prompt 召回 + 「曾出现过」角标。
+- 经验库页编辑/删除/标记过时/手动新建；人工编辑标 `human=1`。
+- 复发合并（recur_count、solution 更新、保留历史段落）。
 
 ### 阶段 3 · 可选
-- 飞书群 `/exp 关键词` 查询经验。
+- 飞书群 `/exp 关键词` 查询经验（返回文件摘要卡片）。
 - 经验导出为 mnemon Document（长文归档，可被 mnemon 的语义检索复用）。
 - 预留向量检索（embeddings 列 + 开关）。
 
@@ -99,9 +122,17 @@ CREATE VIRTUAL TABLE experiences_fts USING fts5(
 | 插件耦合 | bridge 只调注入的 resolver，不 import workbench 代码 |
 | 中文短词检索失效 | ≥3 字 MATCH，<3 字 LIKE 兜底 |
 
-## 八、待确认
+## 八、已确认决策（用户 2026-11-29 拍板）
 
-1. 经验库目录用默认（`~/.dsh/ai-workbench/workbench.db`）还是单独指定（如 `E:/knowledge/experience.db`）？
-2. 自动提炼是否默认开启 AI 补根因（阶段 2）？
-3. 召回注入条数 top-3 / token 上限 600 是否合适？
-4. 是否要「经验库」独立页面（阶段 2）还是先只做注入？
+1. **经验库根目录可配置，默认 `E:/knowledge/`**；目录结构 `<业务线>/<问题类型>/<YYYY-MM-DD>/<经验>.md`（一个业务线一个库、按类型分、按天分文件夹）。
+2. **AI 补根因**（阶段 2，默认开）：抽取阶段先做纯规则——从闭环终稿/会话轨迹里抽代码块、单号、表名、错误码、文件路径；这些只能得到「做了什么」。**根因往往没有显式写出来**，所以要额外调一次小模型把「根因一句话 + 解法要点」归纳出来写进经验卡。失败/关闭时只存原文，不影响闭环。
+3. **召回注入 top-3、≤600 token**（约 400–500 个汉字）。600 token 对上下文影响可忽略：DSH 模型上下文 128K–1M token，占比 <0.5%；成本约一次问答的零头。再多（如 3000+）才会开始拖慢并稀释注意力，且易把过时经验当事实。
+4. **需要「经验库」管理页面**（阶段 2，但从 MVP 起就提供只读列表）。
+5. 检索仍走 SQLite FTS5 索引（指向文件），文件是唯一真身：可手动编辑、可 git、可迁移。
+
+## 九、延伸：经验如何「不断进化」
+
+- 同一问题复发：检索命中已有经验 → 新记录追加为「复发 #N」并更新 `solution`（以最新为准），文件内保留历史版本段落，索引同步。
+- 失败经验：闭环失败但人工处理成功，允许手动补录（管理页面「新建经验」）。
+- 人工校正优先：管理页面编辑过的内容标记 `human=1`，AI 不得覆盖。
+
