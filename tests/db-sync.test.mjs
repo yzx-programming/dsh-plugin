@@ -25,4 +25,11 @@ test('syncStore 增量：重复同步计数稳定、删除的消息从索引消�
   assert.equal(db.prepare('SELECT COUNT(*) c FROM messages').get().c, 1);
   assert.equal(db.prepare("SELECT COUNT(*) c FROM messages_fts WHERE messages_fts MATCH '\"请假单\"'").get().c, 0);
   assert.equal(db.prepare("SELECT COUNT(*) c FROM messages_fts WHERE messages_fts MATCH '\"入职流程\"'").get().c, 1);
+  // 事后回填发送人 / 群名：FTS 索引要跟着刷新成新值
+  syncStore({ messages: [Object.assign({}, msgs[0], { senderName: '王五', chatName: '新群名' })], chats: {}, people: {} });
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM messages_fts').get().c, 1);
+  const ftsRow = db.prepare('SELECT senderName, chatName FROM messages_fts WHERE id=?').get('a');
+  assert.equal(ftsRow.senderName, '王五');
+  assert.equal(ftsRow.chatName, '新群名');
+  assert.equal(db.prepare("SELECT COUNT(*) c FROM messages_fts WHERE messages_fts MATCH '\"新群名\"'").get().c, 1);
 });
