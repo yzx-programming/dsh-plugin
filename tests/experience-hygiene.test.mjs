@@ -35,9 +35,9 @@ test('addBridgeExperience 剥掉系统注入前缀；纯系统内容不落盘', 
 });
 
 test('relatedExperiences(record:false) 不增加 recall_count', { skip: needsDb }, () => {
-  const exp = experienceStore.addExperience({ module: 'qhr', category: 'bug', title: '入职流程审批节点报错', solution: '检查 hr-plugin 接口返回的错误码并重试' });
+  const exp = experienceStore.addBridgeExperience({ module: 'qhr', question: '入职流程审批节点报错，怎么处理', answer: '检查 hr-plugin 接口返回的错误码并重试' });
   assert.equal(exp.ok, true);
-  const id = exp.experience?.id || exp.id;
+  const id = exp.id || exp.experience?.id;
   const before = experienceStore.listExperiences({ module: 'qhr' }).rows.find((r) => r.id === id).recall_count;
   experienceStore.relatedExperiences({ text: '入职流程审批节点报错', module: 'qhr', limit: 3, record: false });
   const mid = experienceStore.listExperiences({ module: 'qhr' }).rows.find((r) => r.id === id).recall_count;

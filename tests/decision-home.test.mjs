@@ -19,6 +19,7 @@ fs.writeFileSync(path.join(root, 'modules.json'), JSON.stringify({
 const { registerWorkbenchApi } = await import('../lib/api.js');
 const { loopStore } = await import('../lib/action-loop.js');
 const { saveTodosWithModule } = await import('../lib/triage.js');
+const { getDb } = await import('../lib/db.js');
 let handler;
 const dispose = registerWorkbenchApi({ register(route) { handler = route.handler; return () => {}; } }, { on() { return () => {}; } });
 async function get(route, input) {
@@ -28,7 +29,7 @@ async function get(route, input) {
   }, { writeHead(code) { status = code; }, end(raw) { body = JSON.parse(raw); } });
   return { status, body };
 }
-test.after(() => { dispose(); fs.rmSync(home, { recursive: true, force: true }); });
+test.after(() => { dispose(); getDb()?.close(); fs.rmSync(home, { recursive: true, force: true }); });
 
 // 服务端「今天/昨天」按本地日期算（与 /workbench/decisions 的 localDay 同口径）
 const localDay = (offset) => {
