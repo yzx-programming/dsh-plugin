@@ -12299,103 +12299,274 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /** 首页大屏：统计磁贴 → 今日焦点（按优先级/到期排序的待办）+ 业务动态。 */
+    /** 决策卡片队列：review 就地看答复/改/发回飞书；due 项开始处理/标记完成；j/k/Enter/e/x 键盘流。 */
+    function DecisionQueue(props) {
+      var [focusIdx, setFocusIdx] = useState(0);
+      var [openKey, setOpenKey] = useState('');
+      var [edits, setEdits] = useState({});
+      var [confirmKey, setConfirmKey] = useState('');
+      var [busy, setBusy] = useState('');
+      var [doneKeys, setDoneKeys] = useState({});
+      var [showStale, setShowStale] = useState(false);
+      var [err, setErr] = useState('');
+      var decisions = (props.decisions || []).filter(function (d) { return !doneKeys[d.key]; });
+      var stale = (props.stale || []).filter(function (d) { return !doneKeys[d.key]; });
+      var all = decisions.concat(showStale ? stale : []);
+      var notify = props.notify || function () {};
+      var finish = function (key, message) {
+        setDoneKeys(function (prev) { var next = Object.assign({}, prev); next[key] = true; return next; });
+        setOpenKey('');
+        setConfirmKey('');
+        setErr('');
+        if (message) notify(message);
+        props.onReload();
+      };
+      var sendBack = function (d) {
+        var key = d.key;
+        if (busy) return;
+        if (confirmKey !== key) { setConfirmKey(key); return; }
+        setBusy(key);
+        var text = edits[key] !== undefined ? edits[key] : (d.action && d.action.answer) || '';
+        api('/loop/send' + businessQuery(props.moduleId), { actionId: d.actionId, text: text })
+          .then(function (result) {
+            setBusy('');
+            if (!result || result.ok === false) { setErr((result && result.error) || '发送失败'); return; }
+            finish(key, '已发回飞书');
+          })
+          .catch(function (error) { setBusy(''); setErr(String(error.message || error)); });
+      };
+      var reopen = function (d) {
+        if (busy) return;
+        setBusy(d.key);
+        api('/loop/reopen' + businessQuery(props.moduleId), { actionId: d.actionId })
+          .then(function (result) {
+            setBusy('');
+            if (!result || result.ok === false) { setErr((result && result.error) || '重新处理失败'); return; }
+            finish(d.key, '已重新发起处理，工作台会自动开会话');
+          })
+          .catch(function (error) { setBusy(''); setErr(String(error.message || error)); });
+      };
+      var dismiss = function (d) {
+        if (busy || !d.actionId) return;
+        setBusy(d.key);
+        api('/loop/dismiss' + businessQuery(props.moduleId), { actionId: d.actionId })
+          .then(function (result) {
+            setBusy('');
+            if (!result || result.ok === false) { setErr((result && result.error) || '忽略失败'); return; }
+            finish(d.key, '已忽略');
+          })
+          .catch(function (error) { setBusy(''); setErr(String(error.message || error)); });
+      };
+      var startLoop = function (d) {
+        if (busy) return;
+        setBusy(d.key);
+        api('/loop/start?source=workbench' + businessQuery(props.moduleId), { todoId: d.todoId })
+          .then(function (result) {
+            setBusy('');
+            if (!result || result.ok === false) { setErr((result && result.error) || '发起失败'); return; }
+            finish(d.key, '已发起处理，工作台会自动开会话并预填提示词');
+          })
+          .catch(function (error) { setBusy(''); setErr(String(error.message || error)); });
+      };
+      var markDone = function (d) {
+        if (busy) return;
+        setBusy(d.key);
+        api('/todos/update', { id: d.todoId, status: 'done' })
+          .then(function (result) {
+            setBusy('');
+            if (!result || result.ok === false) { setErr((result && result.error) || '标记失败'); return; }
+            finish(d.key, '已完成');
+          })
+          .catch(function (error) { setBusy(''); setErr(String(error.message || error)); });
+      };
+      var primary = function (d) {
+        if (d.kind === 'review') return sendBack(d);
+        if (d.kind === 'review-empty') return reopen(d);
+        if (d.kind === 'running') return d.action && d.action.sessionId && props.openSession ? props.openSession(d.action.sessionId) : reopen(d);
+        if (d.actionId && d.action && (d.action.state === 'notified')) return startLoop(d);
+        if (d.actionId) return startLoop(d);
+        return markDone(d);
+      };
+      useEffect(function () {
+        var onKey = function (e) {
+          var tag = (e.target && e.target.tagName || '').toLowerCase();
+          if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+          if (e.ctrlKey || e.metaKey || e.altKey) return;
+          if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); setFocusIdx(function (i) { return Math.min(Math.max(0, all.length - 1), i + 1); }); }
+          else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); setFocusIdx(function (i) { return Math.max(0, i - 1); }); }
+          else if (e.key === 'Enter') {
+            var d = all[focusIdx];
+            if (!d) return;
+            e.preventDefault();
+            setOpenKey(function (cur) { return cur === d.key ? '' : d.key; });
+          } else if (e.key === 'e') {
+            var cur = all[focusIdx];
+            if (cur) { e.preventDefault(); primary(cur); }
+          } else if (e.key === 'x') {
+            var x = all[focusIdx];
+            if (x && x.actionId && (x.kind === 'review' || x.kind === 'review-empty' || x.kind === 'running')) { e.preventDefault(); dismiss(x); }
+          } else if (e.key === 'Escape') {
+            setOpenKey(''); setConfirmKey('');
+          }
+        };
+        window.addEventListener('keydown', onKey);
+        return function () { window.removeEventListener('keydown', onKey); };
+      }, [all, focusIdx, busy, confirmKey, edits]);
+      var kindMeta = {
+        review: ['待确认', DC.warn],
+        'review-empty': ['待重跑', DC.dimmer],
+        running: ['处理中', DC.accent],
+        overdue: ['逾期', DC.error],
+        'due-today': ['今日到期', DC.warn],
+        'due-soon': ['即将到期', DC.dim],
+      };
+      var renderRow = function (d, idx) {
+        var meta = kindMeta[d.kind] || ['待办', DC.dim];
+        var focused = idx === focusIdx;
+        var expanded = openKey === d.key && d.kind === 'review';
+        var confirming = confirmKey === d.key;
+        return h('div', { key: d.key, className: 'aiw-dec-row', role: 'listitem',
+          style: { display: 'flex', flexDirection: 'column', gap: 6, padding: '10px 14px 10px 17px', borderTop: '1px solid ' + DC.rowLine, position: 'relative', '--c': meta[1], outline: focused ? '2px solid ' + colorMix(DC.accent, 60) : 'none', outlineOffset: -2 } },
+          h('button', { type: 'button', onClick: function () { setFocusIdx(idx); setOpenKey(expanded ? '' : d.key); },
+            style: { display: 'flex', alignItems: 'flex-start', gap: 8, width: '100%', textAlign: 'left', background: 'transparent', border: 0, padding: 0, cursor: 'pointer', color: DC.text, fontFamily: 'inherit' } },
+            h(Pill, { text: meta[0], color: meta[1], size: 10 }),
+            h('span', { style: { flex: 1, minWidth: 0, fontSize: 12.6, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, d.todo.text || '（无标题）'),
+            d.todo.priority ? h(Pill, { text: d.todo.priority, color: d.todo.priority === 'P0' ? DC.error : DC.warn, size: 10 }) : null),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 10.5, color: DC.dimmer } },
+            d.source && d.source.chatName ? h('span', null, d.source.chatName) : null,
+            d.source && d.source.senderName ? h('span', null, '· ' + d.source.senderName) : null,
+            d.ageMs ? h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, '· ' + clockOf(Date.now() - d.ageMs)) : null,
+            d.todo.due ? h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, '· 截止 ' + d.todo.due) : null),
+          expanded
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+                h('textarea', { 'aria-label': '答复正文（可编辑后发回飞书）', value: edits[d.key] !== undefined ? edits[d.key] : (d.action && d.action.answer) || '', onChange: function (e) { setEdits(function (prev) { var next = Object.assign({}, prev); next[d.key] = e.target.value; return next; }); },
+                  rows: 6, style: { width: '100%', boxSizing: 'border-box', fontSize: 12.2, color: DC.text, background: DC.card2, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: 8, padding: '8px 10px', resize: 'vertical', lineHeight: 1.7, fontFamily: 'inherit' } }),
+                d.action && d.action.report && d.action.report.questions && d.action.report.questions.length
+                  ? h('div', { style: { fontSize: 11, color: DC.warn } }, '待确认：' + d.action.report.questions.map(function (q) { return q.question; }).join('；'))
+                  : null,
+                h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+                  h(GhostButton, { active: true, disabled: !!busy, onClick: function () { sendBack(d); } },
+                    confirming ? '确认发送到「' + ((d.source && d.source.chatName) || '原会话') + '」？' : (busy === d.key ? '发送中…' : '发回飞书')),
+                  confirming ? h(GhostButton, { onClick: function () { setConfirmKey(''); } }, '取消') : null,
+                  h(GhostButton, { disabled: !!busy, onClick: function () { reopen(d); } }, '重新处理'),
+                  h(GhostButton, { disabled: !!busy, onClick: function () { dismiss(d); } }, '忽略')))
+            : h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+                d.kind === 'review'
+                  ? h(GhostButton, { active: true, onClick: function () { setFocusIdx(idx); setOpenKey(d.key); } }, '查看答复')
+                  : null,
+                d.kind === 'review-empty'
+                  ? h(GhostButton, { active: true, disabled: !!busy, onClick: function () { reopen(d); } }, '重新处理')
+                  : null,
+                d.kind === 'running'
+                  ? h(GhostButton, { active: true, disabled: !!busy, onClick: function () { primary(d); } }, d.action && d.action.sessionId ? '打开会话' : '等待中…')
+                  : null,
+                (d.kind === 'overdue' || d.kind === 'due-today' || d.kind === 'due-soon')
+                  ? [
+                      h(GhostButton, { key: 'go', active: true, disabled: !!busy, onClick: function () { startLoop(d); } }, '开始处理'),
+                      h(GhostButton, { key: 'done', disabled: !!busy, onClick: function () { markDone(d); } }, '标记完成'),
+                    ]
+                  : null,
+                (d.kind === 'review' || d.kind === 'review-empty') ? h(GhostButton, { disabled: !!busy, onClick: function () { dismiss(d); } }, '忽略') : null),
+        );
+      };
+      return h('div', { className: 'aiw-card', role: 'list', 'aria-label': '今天待你决定', style: { flex: '1 1 auto', border: DC.edgeW + 'px solid ' + DC.cardEdge, background: DC.card, borderRadius: DC.radius, boxShadow: DC.shadow, display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '12px 14px', borderBottom: '1px solid ' + DC.rowLine, flex: '0 0 auto' } },
+          h('span', { style: { fontSize: 13.5, fontWeight: 650, flex: 1 } }, '今天待你决定'),
+          h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, decisions.length ? decisions.length + ' 条' : '')),
+        err ? h('div', { role: 'alert', style: { margin: '8px 14px 0', padding: '6px 10px', borderRadius: 8, fontSize: 11.5, color: DC.error, background: colorMix(DC.error, 8), border: '1px solid ' + colorMix(DC.error, 30) } }, err) : null,
+        h('div', { className: 'aiw-stagger', role: 'list', style: { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column' } },
+          decisions.length
+            ? decisions.map(function (d, i) { return renderRow(d, i); })
+            : h('div', { style: { padding: '18px 14px', fontSize: 12, color: DC.dimmer } }, '今天没有待你决定的事'),
+          stale.length
+            ? h('button', { type: 'button', onClick: function () { setShowStale(function (v) { return !v; }); }, style: { border: 0, borderTop: '1px solid ' + DC.rowLine, background: 'transparent', color: DC.dimmer, fontSize: 11, padding: '8px 14px', textAlign: 'left', cursor: 'pointer' } }, showStale ? '收起陈旧项' : '陈旧项 ' + stale.length + ' 条（已停滞，点开处理）')
+            : null,
+          showStale ? stale.map(function (d, i) { return renderRow(d, decisions.length + i); }) : null,
+        ));
+    }
+
+    /** 候选区：未到期的未完成待办，点一条跳到待办详情。 */
+    function CandidateList(props) {
+      return h('div', { className: 'aiw-card', style: { flex: '1 1 auto', border: DC.edgeW + 'px solid ' + DC.cardEdge, background: DC.card, borderRadius: DC.radius, boxShadow: DC.shadow, display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '12px 14px', borderBottom: '1px solid ' + DC.rowLine, flex: '0 0 auto' } },
+          h('span', { style: { fontSize: 13.5, fontWeight: 650, flex: 1 } }, '候选'),
+          props.candidates.length ? h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, props.candidates.length + ' 条待办') : null),
+        h('div', { className: 'aiw-stagger', style: { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column' } },
+          props.candidates.length
+            ? props.candidates.map(function (c) {
+                return h('button', { key: c.todoId, type: 'button', onClick: function () { props.openTodo(c.todoId); },
+                  style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left', background: 'transparent', border: 0, borderTop: '1px solid ' + DC.rowLine, padding: '8px 14px', cursor: 'pointer', color: DC.text, fontFamily: 'inherit', fontSize: 12.2 } },
+                  h(Pill, { text: c.step === 'notified' ? '已通知' : (c.cat ? categoryLabel(c.cat) : '待办'), color: c.step === 'notified' ? DC.accent : catColor(c.cat || 'other'), size: 10 }),
+                  h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, c.text || '（无标题）'),
+                  c.due ? h('span', { style: { fontSize: 10.5, color: DC.dimmer, flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' } }, c.due.slice(5)) : null);
+              })
+            : h('div', { style: { padding: '18px 14px', display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start' } },
+                h('span', { style: { fontSize: 12, color: DC.dimmer } }, '没有候着的待办了'),
+                props.onGoTab ? h(GhostButton, { onClick: function () { props.onGoTab('todos'); } }, '去看全部待办') : null)));
+    }
+
+    /** 首次配置引导：未完成的配置项逐条给入口。 */
+    function OnboardingCard(props) {
+      var routeOf = function (action) {
+        if (action === 'classes') return { kind: 'util', id: 'classes' };
+        return { kind: 'util', id: 'admin' };
+      };
+      return h('div', { className: 'aiw-card', style: { display: 'flex', flexDirection: 'column', gap: 6, padding: '12px 14px', border: DC.edgeW + 'px solid ' + DC.cardEdge, background: DC.card, borderRadius: DC.radius, boxShadow: DC.shadow, flex: '0 0 auto' } },
+        h('div', { style: { fontSize: 12.5, fontWeight: 650 } }, '先把工作台配齐（还差 ' + props.items.filter(function (i) { return !i.done; }).length + ' 项）'),
+        props.items.map(function (it) {
+          return h('div', { key: it.key, style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: it.done ? DC.dimmer : DC.text } },
+            h('span', { 'aria-hidden': true, style: { color: it.done ? DC.ok : DC.dimmer } }, it.done ? '✓' : '○'),
+            h('span', { style: { flex: 1, textDecoration: it.done ? 'line-through' : 'none' } }, it.label),
+            !it.done && props.go ? h(GhostButton, { onClick: function () { props.go(routeOf(it.action).kind, routeOf(it.action).id); } }, '去配置') : null);
+        }));
+    }
+
+    /** 决策首页：顶部晨报 + 「今天待你决定」队列（左）+ 候选区（右），全部来自 /workbench/decisions。 */
     function BusinessHome(props) {
-      var [snapshot, setSnapshot] = useState({ rows: [], focus: [], loading: true });
+      var [snapshot, setSnapshot] = useState({ decisions: [], stale: [], candidates: [], checklist: [], loading: true });
       var [revision, retry] = useState(0);
       var [homeRef, homeWidth] = useMeasuredWidth();
       var homeNarrow = homeWidth > 0 && homeWidth < 860;
       useEffect(function () {
         var alive = true;
-        setSnapshot({ rows: [], focus: [], tiles: [], loading: true });
-        api('/workbench/overview?module=' + encodeURIComponent(props.moduleId))
+        setSnapshot(function (prev) { return Object.assign({}, prev, { loading: true, error: '' }); });
+        api('/workbench/decisions?module=' + encodeURIComponent(props.moduleId))
           .then(function (payload) {
             if (!alive) return;
-            if (!payload || payload.ok === false) { setSnapshot({ error: (payload && payload.error) || '读取失败' }); return; }
-            var openOf = { '事项': props.openItem, '消息': props.openMessage, '经验': props.openExperience };
-            var recent = (payload.recent || []).map(function (row) { return Object.assign({}, row, { open: openOf[row.type] || function () {} }); });
-            setSnapshot({ focus: payload.focus || [], rows: recent, tiles: payload.tiles || [] });
+            if (!payload || payload.ok === false) { setSnapshot({ decisions: [], stale: [], candidates: [], checklist: [], loading: false, error: (payload && payload.error) || '读取失败' }); return; }
+            setSnapshot({ decisions: payload.decisions || [], stale: payload.stale || [], candidates: payload.candidates || [], checklist: payload.checklist || [], greeting: payload.greeting || null, loading: false });
           })
-          .catch(function (error) { if (alive) setSnapshot({ error: String(error.message || error) }); });
+          .catch(function (error) { if (alive) setSnapshot({ decisions: [], stale: [], candidates: [], checklist: [], loading: false, error: String(error.message || error) }); });
         return function () { alive = false; };
       }, [props.moduleId, revision]);
       if (snapshot.loading) return h(LoadingBlock, { label: '正在读取当前业务线…', rows: 4 });
       if (snapshot.error) return h(LoadErrorState, { title: props.moduleName + '读取失败', message: snapshot.error, onRetry: function () { retry(revision + 1); }, retryLabel: '重试' });
-
-      var cardStyle = { flex: '1 1 auto', border: DC.edgeW + 'px solid ' + DC.cardEdge, background: DC.card, borderRadius: DC.radius, boxShadow: DC.shadow, display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0 };
-      var headStyle = { display: 'flex', alignItems: 'center', gap: 8, padding: '12px 14px', borderBottom: '1px solid ' + DC.rowLine, flex: '0 0 auto' };
-      var listStyle = { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column' };
-      var statusOf = function (action) {
-        return action ? loopMeta(action.state, action) : null;
-      };
-      var focusCard = h(
-        'div',
-        { className: 'aiw-card', style: cardStyle },
-        h('div', { style: headStyle },
-          h('span', { style: { fontSize: 13.5, fontWeight: 650, flex: 1 } }, '今日焦点'),
-          snapshot.focus.length ? h('span', { style: { fontSize: 11, color: DC.dimmer } }, snapshot.focus.length + ' 条待跟进') : null),
-        h('div', { className: 'aiw-stagger', style: listStyle },
-        snapshot.focus.length
-          ? snapshot.focus.map(function (f) {
-              var st = statusOf(f.action);
-              var due = f.row.due ? dueLabel(f.row.due) : null;
-              return h(
-                'button',
-                { key: f.row.id, type: 'button', onClick: function () { props.openTodo(f.row.id); },
-                  className: 'aiw-row',
-                  style: { '--c': urgColor(f.row.priority) || catColor(f.row.cat || 'other'), display: 'flex', alignItems: 'flex-start', gap: 8, width: '100%', textAlign: 'left', background: 'transparent', border: 0, borderTop: '1px solid ' + DC.rowLine, padding: '9px 14px 9px 17px', cursor: 'pointer', color: DC.text } },
-                h('span', { style: { width: 6, height: 6, borderRadius: 999, marginTop: 6, flex: '0 0 auto', background: urgColor(f.row.priority) || catColor(f.row.cat || 'other') } }),
-                h('span', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 } },
-                  h('span', { style: { fontSize: 12.6, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, f.row.text || '（无标题）'),
-                  h('span', { style: { fontSize: 10.5, color: DC.dimmer, display: 'flex', gap: 6, flexWrap: 'wrap' } },
-                    h(Pill, { text: categoryLabel(f.row.cat || 'other'), color: catColor(f.row.cat || 'other') }),
-                    f.row.priority ? h(Pill, { text: f.row.priority, color: f.row.priority === 'P0' ? DC.error : DC.warn }) : null,
-                    due ? h(Pill, { text: due.text, color: due.color }) : null),
-                ),
-                st ? h(Pill, { text: st.label, color: st.color, size: 10 }) : null,
-              );
-            })
-                  : h('div', { style: { padding: '18px 14px', display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start' } },
-                      h('span', { style: { fontSize: 12, color: DC.dimmer } }, '当前没有待跟进的待办'),
-                      props.onTile ? h(GhostButton, { onClick: function () { props.onTile('open'); } }, '去看全部待办') : null),
-        ),
-      );
-      var feedCard = h(
-        'div',
-        { className: 'aiw-card', style: cardStyle },
-        h('div', { style: headStyle }, h('span', { style: { fontSize: 13.5, fontWeight: 650, flex: 1 } }, '业务动态')),
-        h('div', { className: 'aiw-stagger', style: listStyle },
-        snapshot.rows.length
-          ? snapshot.rows.map(function (row) {
-              return h(
-                'button',
-                { key: row.type + ':' + row.id, type: 'button', onClick: function () { row.open(row.id); },
-                  style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left', background: 'transparent', border: 0, borderTop: '1px solid ' + DC.rowLine, padding: '8px 14px', cursor: 'pointer', color: DC.text } },
-                h(Pill, { text: row.type, color: row.type === '事项' ? DC.error : row.type === '消息' ? DC.accent : DC.ok, size: 10 }),
-                h('span', { style: { flex: 1, minWidth: 0, fontSize: 12.2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.label),
-                row.meta ? h('span', { style: { fontSize: 10.5, color: DC.dimmer, flex: '0 0 auto', maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.meta) : null,
-                row.time ? h('span', { style: { fontSize: 10.5, color: DC.dimmer, flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' } }, clockOf(row.time)) : null,
-              );
-            })
-          : h('div', { style: { padding: '18px 14px', display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start' } },
-              h('span', { style: { fontSize: 12, color: DC.dimmer } }, '当前没有新的动态'),
-              props.onGoTab ? h(GhostButton, { onClick: function () { props.onGoTab('feishu'); } }, '去看消息') : null),
-        ),
-      );
+      var reload = function () { retry(revision + 1); if (props.reloadShared) props.reloadShared('loop'); };
       return h(
         'div',
-        { ref: homeRef, style: { display: 'flex', flexDirection: 'column', gap: 14, flex: 1, minHeight: 0, minWidth: 0, overflowY: 'auto', paddingRight: 2 } },
-        h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', flex: '0 0 auto' } },
-          snapshot.tiles.map(function (t) {
-            return h(StatTile, {
-              key: t.key || t.label, label: t.label, value: t.value,
-              color: t.key === 'today' && t.value ? DC.warn : t.key === 'review' && t.value ? DC.warn : t.key === 'running' && t.value ? DC.accent : undefined,
-              onClick: props.onTile ? function () { props.onTile(t.key); } : undefined,
-            });
-          })),
-        h('div', { style: { display: 'flex', gap: 14, flex: '1 1 auto', minHeight: 0, flexDirection: homeNarrow ? 'column' : 'row', alignItems: 'stretch' } },
-          h('div', { style: { flex: '3 1 0', minWidth: 0, display: 'flex' } }, focusCard),
-          h('div', { style: { flex: '2 1 0', minWidth: 0, display: 'flex' } }, feedCard)),
+        { ref: homeRef, style: { display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0, minWidth: 0, overflowY: 'auto', paddingRight: 2 } },
+        snapshot.greeting && snapshot.greeting.line
+          ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderRadius: DC.radius, border: DC.edgeW + 'px solid ' + DC.cardEdge, background: DC.card, boxShadow: DC.shadow, flex: '0 0 auto' } },
+              h(SIcon, { name: 'trend' }),
+              h('span', { style: { fontSize: 13, fontWeight: 600, color: DC.text } }, snapshot.greeting.line))
+          : null,
+        snapshot.checklist && snapshot.checklist.length
+          ? h(OnboardingCard, { items: snapshot.checklist, go: props.go })
+          : null,
+        h('div', { style: { display: 'flex', gap: 14, flex: 1, minHeight: 0, flexDirection: homeNarrow ? 'column' : 'row', alignItems: 'stretch' } },
+          h('div', { style: { flex: '3 1 0', minWidth: 0, display: 'flex' } },
+            h(DecisionQueue, {
+              decisions: snapshot.decisions,
+              stale: snapshot.stale,
+              candidates: snapshot.candidates,
+              moduleId: props.moduleId,
+              notify: props.notify,
+              openSession: props.openSession,
+              openTodo: props.openTodo,
+              onReload: reload,
+            })),
+          h('div', { style: { flex: '2 1 0', minWidth: 0, display: 'flex' } },
+            h(CandidateList, { candidates: snapshot.candidates, openTodo: props.openTodo, onGoTab: props.onGoTab }))),
       );
     }
 
@@ -13020,6 +13191,10 @@ window.__ModuleLoader__.load({
               else navigate({ kind: 'line', id: mod.id }, 'todos');
             },
             onGoTab: function (tab) { navigate({ kind: 'line', id: mod.id }, tab); },
+            openSession: openSession,
+            notify: notify,
+            reloadShared: reloadShared,
+            go: function (kind, id) { navigate({ kind: kind, id: id }); },
           });
         } else if (sub === 'feishu') {
           content = h(FeishuView, {
@@ -13509,6 +13684,7 @@ window.__ModuleLoader__.load({
       VaultView: VaultView,
       FeishuDrafts: FeishuDrafts,
       WorkbenchHome: WorkbenchHome,
+      DecisionQueue: DecisionQueue,
     };
     return module.exports;
   },
