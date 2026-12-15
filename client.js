@@ -1167,7 +1167,11 @@ window.__ModuleLoader__.load({
         '.aiw-sec{animation:aiwSecIn .4s ease backwards}' +
         '.aiw-dec-row{transition:background .15s}' +
         '.aiw-dec-row:hover{background:var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.08))}' +
-        '@media (prefers-reduced-motion: reduce){.aiw-live,.aiw-stagger>*,.aiw-sec{animation:none}.aiw-tile,.aiw-card,.aiw-row,.aiw-dec-row{transition:none}}';
+        '@media (prefers-reduced-motion: reduce){.aiw-live,.aiw-stagger>*,.aiw-sec{animation:none}.aiw-tile,.aiw-card,.aiw-row,.aiw-dec-row{transition:none}}' +
+        '.aiw-root :focus-visible{outline:2px solid var(--dsw-alias-state-business-primary, #2f7dd1);outline-offset:2px;border-radius:6px}' +
+        '.aiw-root ::-webkit-scrollbar{width:8px;height:8px}' +
+        '.aiw-root ::-webkit-scrollbar-thumb{background:var(--dsw-alias-border-l3, rgba(127,127,127,0.34));border-radius:4px}' +
+        '.aiw-root ::-webkit-scrollbar-track{background:transparent}';
       document.head.appendChild(el);
     }
     ensureDeepspaceStyles();
@@ -4305,6 +4309,8 @@ window.__ModuleLoader__.load({
           ? h(
               'div',
               {
+                role: 'status',
+                'aria-live': 'polite',
                 style: {
                   position: 'fixed',
                   right: 24,
@@ -5307,6 +5313,12 @@ window.__ModuleLoader__.load({
 
     /** 快捷键帮助（? 键）：列出常用快捷键。 */
     function HelpOverlay(props) {
+      useEffect(function () {
+        if (!props.open) return undefined;
+        var onKey = function (e) { if (e.key === 'Escape') props.onClose(); };
+        window.addEventListener('keydown', onKey, true);
+        return function () { window.removeEventListener('keydown', onKey, true); };
+      }, [props.open]);
       if (!props.open) return null;
       var rows = [
         ['Ctrl / ⌘ + K', '命令面板'],
@@ -5315,6 +5327,10 @@ window.__ModuleLoader__.load({
         ['Enter（搜索框）', '跳到搜索结果'],
         ['a（消息阅读窗）', '分析这条'],
         ['e（消息列表）', '标记已处理'],
+        ['j / k', '决策队列上下选择'],
+        ['Enter', '展开 / 收起决策项'],
+        ['e', '执行主操作（发回 / 开始处理）'],
+        ['x', '忽略决策项'],
       ];
       return h('div', { onClick: props.onClose, style: { position: 'fixed', inset: 0, zIndex: 95, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center' } },
         h('div', { onClick: function (e) { e.stopPropagation(); }, style: { width: 'min(420px, 92vw)', background: DC.card, border: '1px solid ' + DC.border, borderRadius: DC.radius, padding: '14px 16px', boxShadow: '0 18px 50px rgba(0,0,0,0.35)' } },
@@ -5331,14 +5347,26 @@ window.__ModuleLoader__.load({
     /** 通知中心：把采集失败 / 自动分诊报错 / 闭环待确认 汇总成一个铃铛。 */
     function NotificationBell(props) {
       var [open, setOpen] = useState(false);
+      var rootRef = useRef(null);
+      useEffect(function () {
+        if (!open) return undefined;
+        var onDoc = function (e) {
+          if (rootRef.current && rootRef.current.contains && rootRef.current.contains(e.target)) return;
+          setOpen(false);
+        };
+        document.addEventListener('mousedown', onDoc);
+        return function () { document.removeEventListener('mousedown', onDoc); };
+      }, [open]);
       var items = [];
       if (props.feishuError) items.push({ kind: 'err', text: '飞书采集：' + props.feishuError, act: props.onGoSettings, actLabel: '去设置' });
       if (props.autoError) items.push({ kind: 'err', text: '自动分诊：' + props.autoError, act: props.onGoSettings, actLabel: '去设置' });
       if (props.reviewCount) items.push({ kind: 'warn', text: props.reviewCount + ' 条闭环待确认', act: props.onGoReview, actLabel: '去确认' });
-      return h('div', { style: { position: 'relative' } },
+      return h('div', { ref: rootRef, style: { position: 'relative' } },
         h('button', {
           onClick: function () { setOpen(function (v) { return !v; }); },
           title: '通知中心',
+          'aria-haspopup': 'true',
+          'aria-expanded': open,
           style: { position: 'relative', border: '1px solid ' + DC.border, background: DC.card, color: items.length ? DC.warn : DC.dim, borderRadius: 7, padding: '5px 9px', cursor: 'pointer', fontSize: 12 },
         }, '🔔' + (items.length ? ' ' + items.length : '')),
         open
@@ -5356,6 +5384,7 @@ window.__ModuleLoader__.load({
     /** 命令面板（Ctrl+K）：输入过滤命令，回车执行第一条，Esc 关闭。 */
     function CommandPalette(props) {
       var [q, setQ] = useState('');
+      var [activeIdx, setActiveIdx] = useState(0);
       var inputRef = useRef(null);
       useEffect(function () {
         if (props.open && inputRef.current) inputRef.current.focus();
@@ -5382,6 +5411,7 @@ window.__ModuleLoader__.load({
         props.onClose();
         if (c && typeof c.run === 'function') c.run();
       };
+      var safeIdx = Math.min(activeIdx, Math.max(0, list.length - 1));
       return h('div', {
         onClick: props.onClose,
         style: { position: 'fixed', inset: 0, zIndex: 90, background: 'rgba(0,0,0,0.4)', display: 'flex', justifyContent: 'center', paddingTop: '12vh' },
@@ -5394,10 +5424,13 @@ window.__ModuleLoader__.load({
             ref: inputRef,
             value: q,
             placeholder: '输入命令…（回车执行，Esc 关闭）',
-            onChange: function (e) { setQ(e.target.value); },
+            onChange: function (e) { setQ(e.target.value); setActiveIdx(0); },
             onKeyDown: function (e) {
               if (e.key === 'Escape') { props.onClose(); return; }
-              if (e.key === 'Enter' && list.length) { e.preventDefault(); run(list[0]); }
+              if (e.key === 'ArrowDown') { e.preventDefault(); setActiveIdx(function (i) { return Math.min(Math.max(0, list.length - 1), i + 1); }); return; }
+              if (e.key === 'ArrowUp') { e.preventDefault(); setActiveIdx(function (i) { return Math.max(0, i - 1); }); return; }
+              var chosen = list[activeIdx] || list[0];
+              if (e.key === 'Enter' && chosen) { e.preventDefault(); run(chosen); }
             },
             style: { border: 0, borderBottom: '1px solid ' + DC.rowLine, background: 'transparent', color: DC.text, fontSize: 13, padding: '12px 14px', outline: 'none', fontFamily: 'inherit' },
           }),
@@ -5407,7 +5440,8 @@ window.__ModuleLoader__.load({
                   return h('button', {
                     key: c.label + i,
                     onClick: function () { run(c); },
-                    style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left', border: 0, borderBottom: '1px solid ' + DC.rowLine, background: 'transparent', color: DC.text, padding: '9px 14px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5 },
+                    onMouseEnter: function () { setActiveIdx(i); },
+                    style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left', border: 0, borderBottom: '1px solid ' + DC.rowLine, background: i === safeIdx ? DC.hover : 'transparent', color: DC.text, padding: '9px 14px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5 },
                   },
                     h('span', { style: { flex: 1 } }, c.label),
                     c.hint ? h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, c.hint) : null);
@@ -5462,6 +5496,11 @@ window.__ModuleLoader__.load({
           if (props.onSaved) props.onSaved(result);
         }).catch(function (err) { setBusy(false); setError(String(err && err.message ? err.message : err)); });
       };
+      useEffect(function () {
+        var onKey = function (e) { if (e.key === 'Escape') props.close(); };
+        window.addEventListener('keydown', onKey, true);
+        return function () { window.removeEventListener('keydown', onKey, true); };
+      }, []);
       return h('div', { style: { position: 'fixed', inset: 0, zIndex: 80, background: 'rgba(0,0,0,0.36)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }, onClick: props.close },
         h('div', { onClick: function (e) { e.stopPropagation(); }, style: { width: 'min(560px, 100%)', maxHeight: '88vh', overflowY: 'auto', background: 'var(--dsw-alias-bg-layer-1, #202226)', border: '1px solid ' + DC.border, borderRadius: 14, padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 10, color: DC.text } },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
@@ -5766,6 +5805,16 @@ window.__ModuleLoader__.load({
           },
           onMouseEnter: function () { setHover(true); },
           onMouseLeave: function () { setHover(false); },
+          role: 'button',
+          tabIndex: 0,
+          'aria-current': props.selected ? 'true' : undefined,
+          onKeyDown: function (ev) {
+            if (ev.target && ev.target.tagName === 'INPUT') return;
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              if (props.onSelect) props.onSelect();
+            }
+          },
           style: {
             display: 'flex',
             alignItems: 'center',
@@ -12620,7 +12669,7 @@ window.__ModuleLoader__.load({
         { tab: 'shell:' + tabKey },
         h(
           'div',
-          { style: { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', color: DC.text, boxSizing: 'border-box', background: DC.page, backgroundImage: DC.pageImage } },
+          { className: 'aiw-root', style: { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', color: DC.text, boxSizing: 'border-box', background: DC.page, backgroundImage: DC.pageImage } },
           h('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10, padding: '8px 16px', borderBottom: '1px solid ' + DC.border, boxShadow: DC.glass, background: DC.topbarBg, backdropFilter: DC.topbarBlur } },
             h('select', { 'aria-label': '切换业务线', value: activeModule ? activeModule.id : '', onChange: function (e) { setSearch(''); navigate({ kind: 'line', id: e.target.value }, isModuleLine && SUB_KEYS.indexOf(sub) < 5 ? sub : 'home'); }, style: { background: DC.card, color: DC.text, border: '1px solid ' + DC.border, borderRadius: 7, padding: '5px 8px' } },
               !activeModule ? h('option', { value: '', disabled: true }, '选择业务线') : null,
@@ -12759,7 +12808,7 @@ window.__ModuleLoader__.load({
                     autoShell.running ? 'AI 分析中…' : autoShell.pending ? 'AI 待分析 ' + autoShell.pending : 'AI 已同步 · ' + (autoShell.analyzed || 0),
                   )
                 : null,
-              toast ? h('span', { style: { fontSize: 11.5, color: DC.accent, whiteSpace: 'nowrap' } }, toast) : null,
+              toast ? h('span', { role: 'status', 'aria-live': 'polite', style: { fontSize: 11.5, color: DC.accent, whiteSpace: 'nowrap' } }, toast) : null,
               h(GhostButton, {
                 onClick: function () {
                   try { localStorage.setItem('aiw.dense', isDense() ? '0' : '1'); } catch (e) {}
