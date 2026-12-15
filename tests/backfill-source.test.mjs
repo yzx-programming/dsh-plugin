@@ -36,3 +36,27 @@ test('commitTodo 在中位源消息滑出最近 400 条窗口时仍能找到 sou
   assert.equal(todo.source.chatName, 'QHR 需求群');
   assert.equal(todo.source.messageId, 'm_old');
 });
+
+const { backfillTodoSource } = await import('../lib/triage.js');
+
+test('backfillTodoSource：无来源待办按 triage.todo.title 匹配回填 module/biz/source，重复执行幂等', () => {
+  const now = Date.now();
+  fs.writeFileSync(path.join(root, 'feishu-messages.json'), JSON.stringify({ messages: [
+    { id: 'm_bf', chatId: 'oc_qhr', chatName: 'QHR 需求群', time: now, text: '外包工试用期能自动转正吗', senderId: 'ou_x', senderName: '李妍', chatType: 'group', msgType: 'text', status: 'todo' },
+  ] }));
+  fs.writeFileSync(path.join(root, 'feishu-triage.json'), JSON.stringify({ byMessage: {
+    m_bf: { summary: '询问外包工试用期自动转正', category: 'ask', urgency: 'P1', todo: { title: '核查QHR小时工/外包工试用期自动转正能力，缺失则提需求并评估排期' } },
+  } }));
+  fs.writeFileSync(path.join(root, 'todos.json'), JSON.stringify({ todos: [
+    { id: 'todo_orphan', text: '核查QHR小时工/外包工试用期自动转正能力，缺失则提需求并评估排期', done: false, status: 'todo', priority: 'P2', createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(), aiExtracted: true, source: null, module: '', biz: '', bizLabel: '', cat: '' },
+  ] }));
+  const r1 = backfillTodoSource();
+  assert.equal(r1.ok, true);
+  assert.ok(r1.changed >= 1);
+  const t = readTodos().todos.find((x) => x.id === 'todo_orphan');
+  assert.equal(t.module, 'qhr');
+  assert.equal(t.source.messageId, 'm_bf');
+  assert.equal(t.source.chatName, 'QHR 需求群');
+  const r2 = backfillTodoSource();
+  assert.equal(r2.changed, 0, '第二次应幂等');
+});
