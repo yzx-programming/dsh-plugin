@@ -7558,6 +7558,28 @@ window.__ModuleLoader__.load({
                           .catch(function (error) { setLoopBusy(''); if (props.notify) props.notify(String((error && error.message) || error)); });
                       },
                     }, loopBusy === 'reply:' + item.id ? '生成中…' : '生成回复草稿'),
+                    action.state === 'review'
+                      ? h(GhostButton, {
+                          active: true,
+                          disabled: loopBusy === 'send:' + item.id,
+                          title: '与飞书卡片「已处理 / 使用AI回答」同语义：把答复发回原会话，待办标完成',
+                          onClick: function () {
+                            if (loopBusy) return;
+                            if (!window.confirm('确认把这条答复发回原会话？')) return;
+                            setLoopBusy('send:' + item.id);
+                            api('/loop/send' + businessQuery(props.moduleFilter), { actionId: action.id })
+                              .then(function (result) {
+                                setLoopBusy('');
+                                if (!result || result.ok === false) { if (props.notify) props.notify((result && result.error) || '发送失败'); return; }
+                                if (props.notify) props.notify('已发回原会话');
+                                loopData.reloadLoop();
+                                if (props.reloadShared) props.reloadShared('loop');
+                                if (props.reload) props.reload();
+                              })
+                              .catch(function (error) { setLoopBusy(''); if (props.notify) props.notify(String((error && error.message) || error)); });
+                          },
+                        }, loopBusy === 'send:' + item.id ? '发送中…' : '发送答复')
+                      : null,
                     h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '草稿发出时默认使用你的飞书身份，未登录则用机器人身份'))
                 : null,
             )
