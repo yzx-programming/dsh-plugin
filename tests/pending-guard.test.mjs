@@ -351,3 +351,11 @@ test('openPendingItem：等不到空闲就 failed，重试次数封顶后 pendin
   assert.equal(internal.pendingRecords.a_timeout.attempts, before);
   assert.equal(created, 0);
 });
+
+test('shouldReportClientError：只转发本插件堆栈，宿主 Session reference 噪音过滤', () => {
+  const client = loadClient();
+  const should = client.exp.__internal.shouldReportClientError;
+  assert.equal(should('render error', 'Error: x\n    at Foo (dsh-ai-workbench/client.js:1:1)'), true);
+  assert.equal(should('Session reference "session-x" is released', 'Error: Session reference "session-x" is released\n    at ClientSessionReference.release (dsh-app://app/plugins/??other/client.js:95440:69613)'), false);
+  assert.equal(should('uiConversation.binding: unknown session "session-x"', ''), false);
+});

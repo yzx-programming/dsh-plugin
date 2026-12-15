@@ -8125,43 +8125,40 @@ window.__ModuleLoader__.load({
     }
 
     /** 一段对话的「干了啥」摘要；和会话里的工作台 tab 用同一套归纳逻辑。 */
-    /** 对话事件源：用外壳 uiConversation 绑定拿对话快照；任何一环缺失都退化为空源，绝不抛错。 */
+    /** 对话事件源：用外壳 uiConversation 绑定拿对话快照；绑定解析放到 effect（不阻塞渲染、避免渲染期抛错）。 */
     function useSessionFeed(sessionId) {
-      return useMemo(
-        function () {
-          try {
-            var sessions = RUNTIME && RUNTIME.sessions;
-            var uiConversation = RUNTIME && RUNTIME.uiConversation;
-            if (!sessionId || !sessions || typeof sessions.binding !== 'function' || !uiConversation || typeof uiConversation.binding !== 'function') {
-              return { source: SILENT, status: 'empty' };
-            }
+      var [feed, setFeed] = useState({ source: SILENT, status: 'empty' });
+      useEffect(function () {
+        var resolved = { source: SILENT, status: 'empty' };
+        try {
+          var sessions = RUNTIME && RUNTIME.sessions;
+          var uiConversation = RUNTIME && RUNTIME.uiConversation;
+          if (sessionId && sessions && typeof sessions.binding === 'function' && uiConversation && typeof uiConversation.binding === 'function') {
             var binding = sessions.binding(sessionId);
-            if (!binding) return { source: SILENT, status: 'empty' };
-            var conversation = uiConversation.binding(binding);
+            var conversation = binding ? uiConversation.binding(binding) : null;
             var snapshot = conversation && conversation.snapshot;
-            if (!snapshot || typeof snapshot.subscribe !== 'function' || typeof snapshot.getSnapshot !== 'function') {
-              return { source: SILENT, status: 'empty' };
+            if (snapshot && typeof snapshot.subscribe === 'function' && typeof snapshot.getSnapshot === 'function') {
+              var cached;
+              resolved = {
+                source: {
+                  subscribe: function (listener) {
+                    return snapshot.subscribe(function () { cached = undefined; listener(); });
+                  },
+                  getSnapshot: function () {
+                    if (cached === undefined) cached = snapshot.getSnapshot();
+                    return cached;
+                  },
+                },
+                status: 'ok',
+              };
             }
-            var cached;
-            var wrapped = {
-              subscribe: function (listener) {
-                return snapshot.subscribe(function () {
-                  cached = undefined;
-                  listener();
-                });
-              },
-              getSnapshot: function () {
-                if (cached === undefined) cached = snapshot.getSnapshot();
-                return cached;
-              },
-            };
-            return { source: wrapped, status: 'ok' };
-          } catch (error) {
-            return { source: SILENT, status: 'empty' };
           }
-        },
-        [sessionId],
-      );
+        } catch (error) {
+          resolved = { source: SILENT, status: 'empty' };
+        }
+        setFeed(resolved);
+      }, [sessionId]);
+      return feed;
     }
 
     function SessionDigest(props) {
@@ -12045,6 +12042,15 @@ window.__ModuleLoader__.load({
 
     // -------------------------------------------------------------- 页面外壳
 
+    // 宿主 console.error 噪音（会话引用释放 / 外壳 binding 报错）不进 client-errors.log，避免淹没本插件真实报错
+    var CLIENT_ERROR_NOISE = /Session reference .*is released|uiConversation\.binding: unknown session|dynamicCordisRunner\/syncInspectManifest failed/;
+    function shouldReportClientError(message, stack) {
+      var text = String(message || '');
+      if (CLIENT_ERROR_NOISE.test(text)) return false;
+      if (String(stack || '').indexOf('dsh-ai-workbench') >= 0) return true;
+      return false;
+    }
+
     // 渲染出错时把现场送到宿主日志（~/.dsh/ai-workbench/client-errors.log）
     var lastReport = 0;
     function reportClientError(error, where) {
@@ -13661,6 +13667,7 @@ window.__ModuleLoader__.load({
               if (!/error|unmount|boundary/i.test(text)) return;
               err = { message: text.slice(0, 500), stack: text.slice(0, 1200) };
             }
+            if (!shouldReportClientError(err.message || text, err.stack || '')) return;
             reportClientError(err, 'console');
           } catch (ignored) {}
         };
@@ -13692,6 +13699,7 @@ window.__ModuleLoader__.load({
       pendingUiIdle: pendingUiIdle,
       whenUiIdle: whenUiIdle,
       SETTINGS_MODAL_SELECTOR: SETTINGS_MODAL_SELECTOR,
+      shouldReportClientError: shouldReportClientError,
       loopMeta: loopMeta,
       TodoLine: TodoLine,
       ModuleAdmin: ModuleAdmin,
