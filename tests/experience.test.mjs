@@ -20,9 +20,15 @@ const require = createRequire(import.meta.url);
 let DatabaseSync = null;
 try {
   DatabaseSync = require('node:sqlite').DatabaseSync;
+  // Node 22.15 自带的 sqlite 没有编译 FTS5；建一次 trigram 表确认能力，避免假失败
+  const probe = new DatabaseSync(':memory:');
+  probe.exec("CREATE VIRTUAL TABLE probe USING fts5(t, tokenize='trigram')");
+  probe.close();
 } catch {
   DatabaseSync = null;
 }
+// 索引相关用例需要 node:sqlite + FTS5；Node 20 或精简版 Node 上跳过而不是失败
+const needsDb = DatabaseSync ? false : '当前 Node 无 node:sqlite+FTS5（Node 20），跳过索引用例';
 
 /** 每个用例一套独立的临时 root + 内存库 + 配置文件，绝不碰真实 ~/.dsh 与 E:/knowledge。 */
 function makeStore(modules) {
@@ -152,7 +158,7 @@ test('extractFiles：只认写/改类工具路径（原始事件与 session-feed
   assert.deepEqual(extractFiles(null), []);
 });
 
-test('addExperience：按 <module>/<category>/<date>/ 落盘，front-matter 与分节齐全', () => {
+test('addExperience：按 <module>/<category>/<date>/ 落盘，front-matter 与分节齐全', { skip: needsDb }, () => {
   const { root, store } = makeStore();
   const result = store.addExperience(sampleInput());
   assert.equal(result.ok, true);
@@ -191,7 +197,7 @@ test('addExperience：按 <module>/<category>/<date>/ 落盘，front-matter 与�
   assert.equal(rows[0].id, withFiles.id);
 });
 
-test('addExperience 幂等：同 todo_id+action_id 更新解法、recur_count+1、md 追加复发段', () => {
+test('addExperience 幂等：同 todo_id+action_id 更新解法、recur_count+1、md 追加复发段', { skip: needsDb }, () => {
   const { root, store } = makeStore();
   const first = store.addExperience(sampleInput());
   assert.equal(first.recur_count, 1);
@@ -216,7 +222,7 @@ test('addExperience 幂等：同 todo_id+action_id 更新解法、recur_count+1�
   assert.ok(rows[0].solution.includes('清缓存后重试即可'));
 });
 
-test('searchExperiences：FTS 命中、module 过滤、<3 字 LIKE 兜底、stale 排除', () => {
+test('searchExperiences：FTS 命中、module 过滤、<3 字 LIKE 兜底、stale 排除', { skip: needsDb }, () => {
   const { store } = makeStore();
   const a = store.addExperience(sampleInput());
   const b = store.addExperience(sampleInput({
@@ -260,7 +266,7 @@ test('searchExperiences：FTS 命中、module 过滤、<3 字 LIKE 兜底、stal
   assert.equal(related[0].id, a.id);
 });
 
-test('listExperiences：按 module/category/date 前缀过滤 + 分页 total', () => {
+test('listExperiences：按 module/category/date 前缀过滤 + 分页 total', { skip: needsDb }, () => {
   const { store } = makeStore();
   for (let i = 0; i < 5; i += 1) {
     store.addExperience(sampleInput({
@@ -294,7 +300,7 @@ test('listExperiences：按 module/category/date 前缀过滤 + 分页 total', (
   assert.equal(text.total, 1);
 });
 
-test('reindexAll：扫目录重建索引，按 mtime 增量；文件改过才重扫', async () => {
+test('reindexAll：扫目录重建索引，按 mtime 增量；文件改过才重扫', { skip: needsDb }, async () => {
   const { root, store } = makeStore();
   // 手工放一条 md（模拟人工编辑/外部同步进来的文件）
   const rel = 'qhr/bug/2026-11-20/exp_abcdef123456.md';
@@ -369,7 +375,7 @@ test('reindexAll：扫目录重建索引，按 mtime 增量；文件改过才重
   assert.equal(store.listExperiences({}).total, 0);
 });
 
-test('readExperience / markStale / deleteExperience：md 全文、过时标记、文件+索引一起删', () => {
+test('readExperience / markStale / deleteExperience：md 全文、过时标记、文件+索引一起删', { skip: needsDb }, () => {
   const { root, store } = makeStore();
   const added = store.addExperience(sampleInput());
   const abs = path.join(root, ...added.path.split('/'));
@@ -457,7 +463,7 @@ function bridgeInput(overrides = {}) {
   };
 }
 
-test('addBridgeExperience：按 module/category/日期 落盘，source 列与 md 来源标记', () => {
+test('addBridgeExperience：按 module/category/日期 落盘，source 列与 md 来源标记', { skip: needsDb }, () => {
   const modules = fakeModules({ oc_qhr: 'qhr' });
   const { root, store, db } = makeStore(modules);
   const result = store.addBridgeExperience(bridgeInput());
@@ -501,7 +507,7 @@ test('addBridgeExperience：显式 module 优先；分类按规则；general 也
   assert.ok(fs.existsSync(path.join(root, ...general.path.split('/'))));
 });
 
-test('addBridgeExperience 幂等：同 sessionId + question 只记一次', () => {
+test('addBridgeExperience 幂等：同 sessionId + question 只记一次', { skip: needsDb }, () => {
   const { store } = makeStore(fakeModules({ oc_qhr: 'qhr' }));
   const first = store.addBridgeExperience(bridgeInput());
   assert.equal(first.ok, true);
@@ -512,7 +518,7 @@ test('addBridgeExperience 幂等：同 sessionId + question 只记一次', () =>
   assert.equal(store.listExperiences({}).total, 1, '重复入参不新增经验');
 });
 
-test('addBridgeExperience 复发：同模块标题相似 → 更新原文件、recur_count+1、追加「复发 #N（飞书对话）」', () => {
+test('addBridgeExperience 复发：同模块标题相似 → 更新原文件、recur_count+1、追加「复发 #N（飞书对话）」', { skip: needsDb }, () => {
   const { root, store } = makeStore(fakeModules({ oc_qhr: 'qhr' }));
   const first = store.addBridgeExperience(bridgeInput({
     sessionId: 'feishu:s1',

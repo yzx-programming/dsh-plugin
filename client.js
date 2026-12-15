@@ -492,8 +492,8 @@ window.__ModuleLoader__.load({
       error: 'var(--dsw-alias-state-error-primary, #d64545)',
       running: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
       text: 'var(--dsw-alias-label-primary, inherit)',
-      dim: 'var(--dsw-alias-label-tertiary, rgba(127,127,127,0.9))',
-      dimmer: 'var(--dsw-alias-label-caption, rgba(127,127,127,0.75))',
+      dim: 'var(--dsw-alias-label-secondary, #aab4c8)',
+      dimmer: 'var(--dsw-alias-label-tertiary, #828da3)',
       border: 'var(--dsw-alias-border-l2, rgba(127,127,127,0.22))',
       soft: 'var(--dsw-alias-border-l1, rgba(127,127,127,0.14))',
       card: 'var(--dsw-alias-bg-layer-1, rgba(127,127,127,0.04))',
@@ -964,10 +964,10 @@ window.__ModuleLoader__.load({
       { key: 'feishu', label: '消息', icon: IconFeishu },
       { key: 'items', label: '事项', icon: IconGrid },
       { key: 'todos', label: '待办', icon: IconCheck },
-      { key: 'sessions', label: 'AI 对话', icon: IconChat },
+      { key: 'sessions', label: '处理会话', icon: IconChat },
       { key: 'settings', label: '设置', glyph: '⚙' },
     ];
-    var SUB_KEYS = ['feishu', 'items', 'todos', 'sessions', 'settings'];
+    var SUB_KEYS = ['home', 'todos', 'items', 'feishu', 'experience', 'sessions', 'settings'];
     // 监听群聊（G2/G3）分类筛选里「未分配」的哨兵值；分类 id 约束是 [a-z0-9_-]，不会撞上
     var CLASS_FILTER_NONE = '__unassigned__';
 
@@ -1098,29 +1098,72 @@ window.__ModuleLoader__.load({
       };
     }
 
-    // 暗色/亮色都跟着 shell 的主题变量走，不写死颜色。
+    // 主题：仅深空（deepspace）。DC 为固定颜色 + 结构令牌，组件只读 DC；不再有多主题切换。
+    var MONO_FONT = 'ui-monospace, SFMono-Regular, Consolas, monospace';
     var DC = {
-      ok: 'var(--dsw-alias-state-success-primary, #22a06b)',
-      error: 'var(--dsw-alias-state-error-primary, #d64545)',
-      running: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
-      text: 'var(--dsw-alias-label-primary, inherit)',
-      dim: 'var(--dsw-alias-label-tertiary, rgba(127,127,127,0.9))',
-      dimmer: 'var(--dsw-alias-label-caption, rgba(127,127,127,0.75))',
-      border: 'var(--dsw-alias-border-l2, rgba(127,127,127,0.22))',
-      soft: 'var(--dsw-alias-border-l1, rgba(127,127,127,0.14))',
-      edge: 'var(--dsw-alias-border-l3, rgba(127,127,127,0.34))',
-      card: 'var(--dsw-alias-bg-layer-1, rgba(127,127,127,0.04))',
-      card2: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.07))',
-      mono: 'var(--dsw-alias-markdown-code-block, rgba(127,127,127,0.10))',
-      link: 'var(--dsw-alias-link, #2f7dd1)',
-      hover: 'var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.10))',
-      accent: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
-      // 淡底一律用 color-mix 跟着主题变量走，别在 var() 后面拼 hex 透明度（拼出来是无效 CSS）
-      accentSoft: 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f7dd1) 12%, transparent)',
-      // 警示（到期 / 待审阅）：和宿主 warning 色一致，缺变量时回落到原来的琥珀色
-      warn: 'var(--dsw-alias-state-warn-primary, #d99a2b)',
-      page: 'transparent',
+      ok: '#7fd8a8', error: '#ff9f8a', running: '#9fc6ff',
+      text: '#e2e8f5', dim: '#b0bcd2', dimmer: '#8a96af',
+      border: 'rgba(159,198,255,0.16)', soft: 'rgba(159,198,255,0.09)', edge: 'rgba(159,198,255,0.28)',
+      card: 'rgba(11,14,22,0.72)', card2: 'rgba(18,22,35,0.82)',
+      mono: 'rgba(159,198,255,0.08)', link: '#9fc6ff', hover: 'rgba(159,198,255,0.08)',
+      accent: '#9fc6ff', accentSoft: 'rgba(159,198,255,0.13)', warn: '#e8c98a',
+      page: '#05060a',
+      glow: '0 0 0 1px rgba(159,198,255,0.08), 0 18px 50px rgba(0,0,0,0.5)',
+      glass: 'inset 0 1px 0 rgba(255,255,255,0.03)',
+      grad: 'linear-gradient(90deg,#9fc6ff,#6f9fd8)',
+      monoFont: MONO_FONT,
+      pageImage: 'radial-gradient(900px 420px at 12% -8%, rgba(45,80,160,0.10), transparent)',
+      topbarBg: 'rgba(8,10,17,0.6)', topbarBlur: 'blur(8px)',
+      digitFont: MONO_FONT, digitWeight: 700, digitGlow: '0 0 14px rgba(159,198,255,0.22)',
+      displayFont: 'inherit',
+      radius: 14, radiusSm: 8, edgeW: 1, cardEdge: 'rgba(159,198,255,0.09)',
+      shadow: '0 10px 28px rgba(0,0,0,0.32)',
+      pillMode: 'soft', navMode: 'underline',
+      topbarText: null, topbarActive: null, btnBorder: '1px solid rgba(159,198,255,0.16)', btnText: null,
+      searchRadius: 999, ink: 'rgba(159,198,255,0.16)', onInk: '#0a0e16', hi: '#9fc6ff',
+      rowLine: 'rgba(159,198,255,0.09)', aiBg: 'rgba(159,198,255,0.13)',
+      catBug: '#ff9f8a', catAsk: '#e8c98a', catNeed: '#9fc6ff', catNotice: '#7fd8c0',
     };
+    // 深空组件增强层：仅注入 CSS（动画 / 辉光 / 光条 / 扫光），不改任何业务逻辑。
+    function ensureDeepspaceStyles() {
+      if (typeof document === 'undefined' || !document || typeof document.getElementById !== 'function' || !document.head || typeof document.createElement !== 'function') return;
+      if (document.getElementById('aiw-deepspace-css')) return;
+      var el = document.createElement('style');
+      el.id = 'aiw-deepspace-css';
+      el.textContent =
+        '@keyframes aiwPulse{0%,100%{box-shadow:0 0 0 0 rgba(159,198,255,.5);opacity:1}50%{box-shadow:0 0 0 4px rgba(159,198,255,0);opacity:.6}}' +
+        '@keyframes aiwRowIn{from{opacity:0;transform:translateX(-8px)}to{opacity:1;transform:none}}' +
+        '@keyframes aiwSecIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}' +
+        '@keyframes aiwShimmer{0%{transform:translateX(-100%)}60%,100%{transform:translateX(100%)}}' +
+        '.aiw-live{animation:aiwPulse 2s ease-in-out infinite}' +
+        '.aiw-stagger>*{animation:aiwRowIn .38s ease backwards}' +
+        '.aiw-stagger>*:nth-child(1){animation-delay:0ms}.aiw-stagger>*:nth-child(2){animation-delay:45ms}.aiw-stagger>*:nth-child(3){animation-delay:90ms}.aiw-stagger>*:nth-child(4){animation-delay:135ms}.aiw-stagger>*:nth-child(5){animation-delay:180ms}.aiw-stagger>*:nth-child(6){animation-delay:225ms}.aiw-stagger>*:nth-child(7){animation-delay:270ms}.aiw-stagger>*:nth-child(8){animation-delay:315ms}.aiw-stagger>*:nth-child(9){animation-delay:360ms}.aiw-stagger>*:nth-child(10){animation-delay:405ms}.aiw-stagger>*:nth-child(11){animation-delay:450ms}.aiw-stagger>*:nth-child(12){animation-delay:495ms}' +
+        '.aiw-row{position:relative;transition:background .15s}' +
+        '.aiw-row::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;border-radius:2px;background:var(--c,transparent);opacity:.55;transition:opacity .15s,box-shadow .15s}' +
+        '.aiw-row:hover::before{opacity:1;box-shadow:0 0 8px var(--c,transparent)}' +
+        '.aiw-stripe{filter:drop-shadow(0 0 4px rgba(159,198,255,.35))}' +
+        '.aiw-tile{position:relative;overflow:hidden;transition:transform .18s ease,border-color .18s,box-shadow .18s}' +
+        '.aiw-tile::before{content:"";position:absolute;top:0;right:0;width:40px;height:40px;background:radial-gradient(circle at top right,rgba(159,198,255,.16),transparent 70%);pointer-events:none}' +
+        '.aiw-tile:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(0,0,0,.4),0 0 14px rgba(159,198,255,.12)}' +
+        '.aiw-card{transition:border-color .18s,box-shadow .18s}' +
+        '.aiw-card:hover{box-shadow:0 10px 30px rgba(0,0,0,.4)}' +
+        '.aiw-ai{position:relative;overflow:hidden}' +
+        '.aiw-ai::after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 32%,rgba(159,198,255,.10) 50%,transparent 68%);transform:translateX(-100%);animation:aiwShimmer 2.8s ease-in-out infinite;pointer-events:none}' +
+        '.aiw-sec{animation:aiwSecIn .4s ease backwards}' +
+        '@media (prefers-reduced-motion: reduce){.aiw-live,.aiw-ai::after,.aiw-stagger>*,.aiw-sec{animation:none}.aiw-tile,.aiw-card,.aiw-row{transition:none}}';
+      document.head.appendChild(el);
+    }
+    ensureDeepspaceStyles();
+
+    // 设计令牌：字号 / 间距 / 圆角统一收敛，改密度或主题一处生效（新组件优先用这些）。
+    var TYPE = { xs: 10.5, sm: 11.5, md: 12.5, lg: 13.5, xl: 15, hero: 24 };
+    var SPACE = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24 };
+    var RADIUS = { sm: Math.max(4, DC.radiusSm - 2), md: Math.max(6, DC.radius - 3), lg: DC.radius, pill: 999 };
+    // 列表密度：紧凑 / 舒适，localStorage 记忆；行内边距统一走这里。
+    function isDense() {
+      try { return localStorage.getItem('aiw.dense') === '1'; } catch (e) { return false; }
+    }
+    function rowPadY() { return isDense() ? 4 : 9; }
 
     /** 把任意主题色按比例调成半透明，替代 color + '33' 这类无效写法。 */
     function colorMix(color, percent) {
@@ -1128,18 +1171,20 @@ window.__ModuleLoader__.load({
     }
 
     // 工具栏下拉统一样式（消息 / 待办 / 事项工具栏共用，别各写一套字号圆角）
-    var TOOL_SELECT_STYLE = {
-      fontSize: 11.5,
-      background: DC.card2,
-      color: DC.dim,
-      border: '1px solid ' + DC.border,
-      borderRadius: 8,
-      padding: '4px 7px',
-      fontFamily: 'inherit',
-      cursor: 'pointer',
-      maxWidth: 190,
-      flex: '0 0 auto',
-    };
+    function TOOL_SELECT_STYLE() {
+      return {
+        fontSize: 11.5,
+        background: DC.card2,
+        color: DC.dim,
+        border: '1px solid ' + DC.border,
+        borderRadius: DC.radiusSm,
+        padding: '4px 7px',
+        fontFamily: 'inherit',
+        cursor: 'pointer',
+        maxWidth: 190,
+        flex: '0 0 auto',
+      };
+    }
 
     // ---------------------------------------------------------------- 小组件
 
@@ -1154,7 +1199,7 @@ window.__ModuleLoader__.load({
             gap: 6,
             padding: '26px 16px',
             border: '1px dashed ' + DC.soft,
-            borderRadius: 12,
+            borderRadius: DC.radius,
             background: DC.card,
           },
         },
@@ -1167,6 +1212,9 @@ window.__ModuleLoader__.load({
               },
               props.hint,
             )
+          : null,
+        props.actionLabel && typeof props.onAction === 'function'
+          ? h(GhostButton, { onClick: props.onAction, active: true }, props.actionLabel)
           : null,
       );
     }
@@ -1212,7 +1260,7 @@ window.__ModuleLoader__.load({
             gap: 8,
             padding: '22px 16px',
             border: '1px dashed ' + colorMix(DC.error, 28),
-            borderRadius: 12,
+            borderRadius: DC.radius,
             background: colorMix(DC.error, 6),
             minWidth: 0,
           },
@@ -1241,22 +1289,24 @@ window.__ModuleLoader__.load({
       return h(
         'section',
         {
+          className: 'aiw-card',
           style: {
             display: 'flex',
             flexDirection: 'column',
             gap: 8,
-            border: '1px solid ' + DC.soft,
-            borderRadius: 12,
+            border: DC.edgeW + 'px solid ' + DC.cardEdge,
+            borderRadius: RADIUS.lg,
             background: DC.card,
-            padding: '10px 12px',
+            boxShadow: DC.shadow !== 'none' ? DC.shadow : DC.glass,
+            padding: '12px 14px',
             minWidth: 0,
           },
         },
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 7, minHeight: 20 } },
-          props.icon || null,
-          h('span', { style: { fontSize: 12, fontWeight: 620, color: DC.dim, letterSpacing: '0.3px' } }, props.title),
+          { style: { display: 'flex', alignItems: 'center', gap: 7, minHeight: 20, paddingBottom: 8, borderBottom: '1px solid ' + DC.rowLine } },
+          props.icon ? h('span', { style: { color: DC.accent, display: 'inline-flex' } }, props.icon) : null,
+          h('span', { style: { fontSize: 12.5, fontWeight: 650, color: DC.text, letterSpacing: '0.3px', fontFamily: DC.displayFont } }, props.title),
           h('span', { style: { flex: '1 1 auto' } }),
           props.extra || null,
           collapsible
@@ -1288,7 +1338,7 @@ window.__ModuleLoader__.load({
     function GhostButton(props) {
       var [hover, setHover] = useState(false);
       var danger = props.tone === 'danger';
-      var color = props.disabled ? DC.dimmer : danger ? DC.error : props.active ? DC.accent : DC.dim;
+      var color = props.disabled ? DC.dimmer : danger ? DC.error : props.active ? DC.accent : (DC.btnText || DC.dim);
       return h(
         'button',
         {
@@ -1302,8 +1352,8 @@ window.__ModuleLoader__.load({
             setHover(false);
           },
           style: {
-            border: '1px solid ' + DC.soft,
-            borderRadius: 8,
+            border: DC.btnBorder,
+            borderRadius: DC.radiusSm,
             background: props.active ? DC.accentSoft : hover && !props.disabled ? DC.hover : 'transparent',
             color: color,
             fontSize: 11.5,
@@ -1318,6 +1368,57 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /** 引用块：回复/话题消息里被引用的原消息，左竖线 + 淡底，嵌在正文上方。 */
+    function QuoteBlock(props) {
+      var q = props && props.quote;
+      if (!q || (!q.text && !q.senderName)) return null;
+      var limit = props.limit || 160;
+      return h(
+        'div',
+        {
+          style: {
+            borderLeft: '2px solid ' + DC.edge,
+            background: DC.card2,
+            borderRadius: '0 6px 6px 0',
+            padding: '4px 9px',
+            marginBottom: 5,
+            fontSize: 11,
+            lineHeight: 1.55,
+            color: DC.dim,
+          },
+        },
+        h('span', { style: { color: DC.dimmer, marginRight: 4 } }, '↪ ' + (q.senderName || '引用') + '：'),
+        h('span', { style: { whiteSpace: 'pre-wrap' } }, String(q.text || '').slice(0, limit)),
+      );
+    }
+
+    /** 文件夹路径输入：本地草稿，失焦/回车才写回（避免逐键打服务端）。外部值变化时同步草稿。 */
+    function CwdInput(props) {
+      var [val, setVal] = useState(props.value || '');
+      useEffect(function () { setVal(props.value || ''); }, [props.value]);
+      return h('input', {
+        value: val,
+        type: 'text',
+        placeholder: props.placeholder || '',
+        spellCheck: false,
+        onChange: function (event) { setVal(event.target.value); },
+        onBlur: function () { if (val !== (props.value || '')) props.onCommit(val); },
+        onKeyDown: function (event) { if (event.key === 'Enter') event.target.blur(); },
+        style: {
+          border: DC.edgeW + 'px solid ' + DC.cardEdge,
+          borderRadius: 8,
+          background: DC.card2,
+          color: DC.text,
+          fontSize: 12,
+          fontFamily: 'inherit',
+          padding: '6px 9px',
+          outline: 'none',
+          boxSizing: 'border-box',
+          width: '100%',
+        },
+      });
+    }
+
     function TextInput(props) {
       return h('input', {
         value: props.value === undefined || props.value === null ? '' : props.value,
@@ -1330,7 +1431,7 @@ window.__ModuleLoader__.load({
         onKeyDown: props.onKeyDown,
         style: Object.assign(
           {
-            border: '1px solid ' + DC.soft,
+            border: DC.edgeW + 'px solid ' + DC.cardEdge,
             borderRadius: 8,
             background: DC.card2,
             color: DC.text,
@@ -1653,15 +1754,17 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         {
+          className: 'aiw-tile',
           style: {
             display: 'flex',
             flexDirection: 'column',
             gap: 2,
             minWidth: 0,
             padding: '12px 14px 11px',
-            border: '1px solid ' + DC.soft,
-            borderRadius: 12,
+            border: DC.edgeW + 'px solid ' + DC.cardEdge,
+            borderRadius: DC.radius,
             background: DC.card,
+            boxShadow: DC.shadow,
           },
         },
         h(
@@ -1669,7 +1772,9 @@ window.__ModuleLoader__.load({
           {
             style: {
               fontSize: 30,
-              fontWeight: 700,
+              fontWeight: DC.digitWeight,
+              fontFamily: DC.digitFont,
+              textShadow: DC.digitGlow,
               lineHeight: 1.1,
               color: props.tone || DC.text,
               fontVariantNumeric: 'tabular-nums',
@@ -1722,7 +1827,7 @@ window.__ModuleLoader__.load({
             gap: 8,
             minWidth: 0,
             padding: '11px 12px',
-            borderRadius: 12,
+            borderRadius: DC.radius,
             border: '1px solid ' + (hover ? colorMix(DC.accent, 34) : DC.soft),
             background: hover ? DC.card2 : DC.card,
             cursor: 'pointer',
@@ -1957,7 +2062,7 @@ window.__ModuleLoader__.load({
       var openItemsOf = function (id) {
         var target = resolveModule(id);
         if (!target) {
-          if (props.notify) props.notify('这条事项还没归入启用的业务线，先到「模块管理」里归属它');
+          if (props.notify) props.notify('这条事项还没归入启用的业务线，先到「设置」里归属它');
           return;
         }
         if (props.goItems) props.goItems(target.id);
@@ -1965,7 +2070,7 @@ window.__ModuleLoader__.load({
       var openTodosOf = function (id) {
         var target = resolveModule(id);
         if (!target) {
-          if (props.notify) props.notify('这条待办还没归入启用的业务线，先到「模块管理」里归属它');
+          if (props.notify) props.notify('这条待办还没归入启用的业务线，先到「设置」里归属它');
           return;
         }
         if (props.goTodos) props.goTodos(target.id);
@@ -2079,7 +2184,7 @@ window.__ModuleLoader__.load({
                   fontSize: 11,
                   color: auto.running || auto.pending ? DC.accent : DC.dim,
                   background: auto.running || auto.pending ? DC.accentSoft : DC.soft,
-                  border: '1px solid ' + DC.soft,
+                  border: DC.edgeW + 'px solid ' + DC.cardEdge,
                   borderRadius: 999,
                   padding: '2px 8px',
                   whiteSpace: 'nowrap',
@@ -2143,7 +2248,7 @@ window.__ModuleLoader__.load({
             )
           : h(DarkEmptyState, {
               title: '还没有业务模块',
-              hint: '去左侧「模块管理」新建一个业务模块，这里会按模块汇总未读、待办、事项和闭环',
+              hint: '去左侧「设置」新建一个业务模块，这里会按模块汇总未读、待办、事项和闭环',
             }),
       );
 
@@ -2153,7 +2258,7 @@ window.__ModuleLoader__.load({
         gap: 8,
         padding: '6px 6px',
         borderRadius: 8,
-        borderBottom: '1px solid ' + DC.soft,
+        borderBottom: '1px solid ' + DC.rowLine,
         cursor: 'pointer',
         minWidth: 0,
         background: 'transparent',
@@ -2205,7 +2310,7 @@ window.__ModuleLoader__.load({
                           height: 7,
                           flex: '0 0 auto',
                           borderRadius: 999,
-                          background: URGENCY_COLORS[row.urgency] || DC.dimmer,
+                          background: urgColor(row.urgency) || DC.dimmer,
                         },
                       }),
                       h(
@@ -2351,7 +2456,7 @@ window.__ModuleLoader__.load({
                       gap: 8,
                       minWidth: 0,
                       padding: '6px 8px',
-                      border: '1px solid ' + DC.soft,
+                      border: DC.edgeW + 'px solid ' + DC.cardEdge,
                       borderRadius: 8,
                       background: DC.card,
                       color: DC.text,
@@ -2442,12 +2547,15 @@ window.__ModuleLoader__.load({
     //   L1 会话栏 264px / L2 消息列表 388px / L3 阅读窗 flex / L4 AI 面板 336px
     // 三处计数不再打架：会话栏、分类 chips、状态条各管一层，数字来源一致。
 
-    var CAT_COLORS = { bug: '#d64545', ask: '#d99a2b', need: '#2f7dd1', notice: '#2aa9a0', other: '#8a8f98' };
     var CAT_ORDER = ['bug', 'ask', 'need', 'notice', 'other'];
-    var URGENCY_COLORS = { P0: '#d64545', P1: '#d99a2b', P2: '#8a8f98' };
 
     function catColor(key) {
-      return CAT_COLORS[key] || CAT_COLORS.other;
+      var m = { bug: DC.catBug, ask: DC.catAsk, need: DC.catNeed, notice: DC.catNotice, other: DC.dimmer };
+      return m[key] || m.other;
+    }
+
+    function urgColor(key) {
+      return key === 'P0' ? DC.error : key === 'P1' ? DC.warn : key === 'P2' ? DC.dimmer : undefined;
     }
 
     function dayGap(ms) {
@@ -2562,10 +2670,15 @@ window.__ModuleLoader__.load({
     /** 小药丸标签（分类 / 紧急度 / 计数）。 */
     function Pill(props) {
       var color = props.color || DC.dimmer;
+      var skin = DC.pillMode === 'ink'
+        ? { borderRadius: 4, border: '1.5px solid ' + DC.ink, background: props.solid ? color : DC.card, fontWeight: 700 }
+        : DC.pillMode === 'chip'
+          ? { borderRadius: 6, border: 'none', background: props.solid ? color : DC.card2 }
+          : { borderRadius: 999, border: '1px solid ' + (props.solid ? color : colorMix(color, 34)), background: props.solid ? color : colorMix(color, 10) };
       return h(
         'span',
         {
-          style: {
+          style: Object.assign({
             flex: '0 0 auto',
             display: 'inline-flex',
             alignItems: 'center',
@@ -2573,12 +2686,9 @@ window.__ModuleLoader__.load({
             fontSize: props.size || 9.6,
             lineHeight: '15px',
             padding: '0 6px',
-            borderRadius: 999,
             color: props.solid ? '#fff' : color,
-            background: props.solid ? color : colorMix(color, 10),
-            border: '1px solid ' + (props.solid ? color : colorMix(color, 34)),
             whiteSpace: 'nowrap',
-          },
+          }, skin),
         },
         props.children || props.text,
       );
@@ -2657,12 +2767,13 @@ window.__ModuleLoader__.load({
             fontSize: 11,
             color: bad ? DC.error : DC.dimmer,
             background: DC.soft,
-            border: '1px solid ' + DC.soft,
+            border: DC.edgeW + 'px solid ' + DC.cardEdge,
             padding: '2px 8px',
             borderRadius: 999,
           },
         },
         h('span', {
+          className: 'aiw-live',
           style: {
             width: 6,
             height: 6,
@@ -2734,20 +2845,25 @@ window.__ModuleLoader__.load({
       var setRetryN = stRetry[1];
       var m = props.m;
       var row = props.row;
+      var fluid = !!props.fluid;
       var box = {
         position: 'relative',
-        width: props.maxW,
-        height: props.maxH,
+        width: fluid ? '100%' : props.maxW,
+        height: fluid ? 'auto' : props.maxH,
+        maxHeight: props.maxH,
+        minHeight: fluid ? 60 : undefined,
+        minWidth: 0,
         borderRadius: props.radius || 8,
         overflow: 'hidden',
         background: DC.card2,
-        border: '1px solid ' + DC.soft,
-        flex: '0 0 auto',
+        border: DC.edgeW + 'px solid ' + DC.cardEdge,
+        flex: fluid ? '1 1 auto' : '0 0 auto',
       };
+      var inner;
       if (failed) {
-        return h(
+        inner = h(
           'div',
-          { style: Object.assign({}, box, { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4 }) },
+          { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4, width: '100%', height: '100%' } },
           h('span', { style: { fontSize: 9.6, color: DC.dimmer } }, '图片加载失败'),
           h(
             'button',
@@ -2762,28 +2878,24 @@ window.__ModuleLoader__.load({
             '重试',
           ),
         );
+      } else if (!inView) {
+        inner = h('span', { style: { position: 'absolute', inset: 0, background: 'linear-gradient(90deg, transparent, rgba(127,127,127,0.16), transparent)' } });
+      } else {
+        inner = h('img', {
+          src: mediaUrlOf(row, m) + (retryN ? '&r=' + retryN : ''),
+          alt: '飞书图片',
+          loading: 'lazy',
+          onError: function () {
+            setFailed(true);
+          },
+          onClick: function (ev) {
+            ev.stopPropagation();
+            if (props.onOpen) props.onOpen();
+          },
+          style: { width: '100%', height: fluid ? 'auto' : '100%', maxHeight: props.maxH, objectFit: fluid ? 'contain' : 'cover', display: 'block', cursor: 'zoom-in' },
+        });
       }
-      if (!inView) {
-        return h(
-          'div',
-          { ref: ref, style: box },
-          h('span', { style: { position: 'absolute', inset: 0, background: 'linear-gradient(90deg, transparent, rgba(127,127,127,0.16), transparent)' } }),
-        );
-      }
-      return h('img', {
-        ref: ref,
-        src: mediaUrlOf(row, m) + (retryN ? '&r=' + retryN : ''),
-        alt: '飞书图片',
-        loading: 'lazy',
-        onError: function () {
-          setFailed(true);
-        },
-        onClick: function (ev) {
-          ev.stopPropagation();
-          if (props.onOpen) props.onOpen();
-        },
-        style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block', cursor: 'zoom-in' },
-      });
+      return h('div', { ref: ref, style: box }, inner);
     }
 
     var LB_BTN = {
@@ -2922,6 +3034,7 @@ window.__ModuleLoader__.load({
         },
         // 分类色条
         h('span', {
+          className: 'aiw-stripe',
           style: {
             position: 'absolute',
             left: 2,
@@ -2965,7 +3078,7 @@ window.__ModuleLoader__.load({
               ? h(
                   'span',
                   {
-                    style: { fontSize: 9.6, fontWeight: 700, color: DC.dimmer, flex: '0 0 auto', border: '1px solid ' + DC.soft, borderRadius: 8, padding: '0 5px' },
+                    style: { fontSize: 9.6, fontWeight: 700, color: DC.dimmer, flex: '0 0 auto', border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: 8, padding: '0 5px' },
                     title: '同结论连续 ' + row.dupCount + ' 条，已折叠',
                   },
                   '×' + row.dupCount,
@@ -3032,7 +3145,7 @@ window.__ModuleLoader__.load({
                   padding: 2,
                   borderRadius: 8,
                   background: DC.card2,
-                  border: '1px solid ' + DC.soft,
+                  border: DC.edgeW + 'px solid ' + DC.cardEdge,
                 },
               },
               [
@@ -3082,9 +3195,9 @@ window.__ModuleLoader__.load({
           style: {
             margin: '8px 4px 0',
             padding: open ? '8px 12px' : '5px 12px',
-            borderRadius: 12,
+            borderRadius: DC.radius,
             background: DC.accentSoft,
-            border: '1px solid ' + DC.soft,
+            border: DC.edgeW + 'px solid ' + DC.cardEdge,
             display: 'flex',
             flexDirection: 'column',
             gap: open ? 5 : 0,
@@ -3169,18 +3282,20 @@ window.__ModuleLoader__.load({
       var [openCards, setOpenCards] = useState({});
       var [query, setQuery] = useState('');
       var [selectedId, setSelectedId] = useState('');
+      var [msgWrapRef, msgWrapWidth] = useMeasuredWidth();
+      var msgNarrow = msgWrapWidth > 0 && msgWrapWidth < 760;
       // hover 高亮交给 FeishuRow 自己（一行一个轻量 state），父层再存 hoverId 会整列表重渲染
       var [checked, setChecked] = useState({});
       var [ai, setAi] = useState({ status: 'idle', triage: null, error: '', messageId: '' });
       var [batch, setBatch] = useState({ status: 'idle', items: [], error: '' });
       var [toast, setToast] = useState(null);
-      var [settingsOpen, setSettingsOpen] = useState(false);
-      var [pollDraft, setPollDraft] = useState('300'); // 采集间隔档位：秒数（'custom' 用 pollCustomDraft）
-      var [pollCustomDraft, setPollCustomDraft] = useState('');
-      var [backfillDraft, setBackfillDraft] = useState('');
-      var [draftsOpen, setDraftsOpen] = useState(false);
+      var [aiTab, setAiTab] = useState('analysis');
+      var [aiMobileOpen, setAiMobileOpen] = useState(false);
+      // 兼容旧调用：AI 助手已常驻右栏，所谓「打开」就是切到「分析」页签
+      var setAiOpen = function (val) {
+        if (val !== false) setAiTab('analysis');
+      };
       var [draftCount, setDraftCount] = useState(0);
-      var [aiOpen, setAiOpen] = useState(false);
       var [ignoreArm, setIgnoreArm] = useState('');
       var [presets, setPresets] = useState([]);
       var [preset, setPreset] = useState('workbench-analyst');
@@ -3240,7 +3355,7 @@ window.__ModuleLoader__.load({
         params.push('page=' + encodeURIComponent(String(msgPage)));
         params.push('pageSize=30');
         params.push('view=' + encodeURIComponent(viewKey));
-        if (props.moduleFilter) params.push('module=' + encodeURIComponent(props.moduleFilter));
+        if (props.moduleFilter) params.push('scope=business', 'module=' + encodeURIComponent(props.moduleFilter));
         if (cat) params.push('cat=' + encodeURIComponent(cat));
         if (chatId) params.push('chatId=' + encodeURIComponent(chatId));
         if (debouncedQuery) params.push('q=' + encodeURIComponent(debouncedQuery));
@@ -3351,7 +3466,10 @@ window.__ModuleLoader__.load({
               } catch (error) {}
             }, 0);
           }
-          if (init.openSettings) setSettingsOpen(true);
+          if (init.openSettings || init.toggleSettings) {
+            // 采集设置已并入右上角设置页，这里只引导过去，不再在消息列表里展开
+            if (props.go) props.go('settings');
+          }
           if (init.messageId) {
             setSel({ t: 'root' });
             setView('all');
@@ -3360,36 +3478,11 @@ window.__ModuleLoader__.load({
             setSelectedId(init.messageId);
           }
           if (init.cat || init.chatId) setView('all');
-          if (init.toggleSettings) setSettingsOpen(function (v) { return !v; });
+          if (init.toggleSettings) return;
         },
         [props.init],
       );
 
-      useEffect(function () {
-        if (settingsOpen) {
-          // 回填当前间隔：有 pollSeconds 用秒档，否则按 pollMinutes 落到 1 分钟 / 5 分钟 / 自定义
-          var seconds = Number(config.pollSeconds) > 0 ? Math.round(Number(config.pollSeconds)) : 0;
-          if (seconds) {
-            if (seconds === 15 || seconds === 30 || seconds === 60 || seconds === 300) {
-              setPollDraft(String(seconds));
-              setPollCustomDraft('');
-            } else {
-              setPollDraft('custom');
-              setPollCustomDraft(String(Math.max(10, Math.min(3600, seconds))));
-            }
-          } else {
-            var mins = Math.max(1, Number(config.pollMinutes) || 5);
-            if (mins === 1 || mins === 5) {
-              setPollDraft(String(mins * 60));
-              setPollCustomDraft('');
-            } else {
-              setPollDraft('custom');
-              setPollCustomDraft(String(Math.max(10, Math.min(3600, mins * 60))));
-            }
-          }
-          setBackfillDraft(String(config.backfillHours || 24));
-        }
-      }, [settingsOpen]);
       useEffect(function () { setMsgPage(0); }, [sel, view, sort, listMode]);
 
       // 选中/视图/排序 刷新后保持（模块视图独立，不覆盖全局记忆）
@@ -3463,6 +3556,11 @@ window.__ModuleLoader__.load({
       var current = collapsed.find(function (row) {
         return row.id === selectedId;
       });
+      // 模块视图默认打开第一条：消息频道第一次加载后自动选中首条，省一次多余点击
+      useEffect(function () {
+        if (!props.moduleFilter || selectedId || !collapsed.length) return;
+        setSelectedId(collapsed[0].id);
+      }, [props.moduleFilter, selectedId, collapsed.length && collapsed[0] && collapsed[0].id]);
       if (!current && pinRow && pinRow.id === selectedId) current = pinRow;
       if (!current) current = collapsed[0] || null;
       var currentSum = current ? sums[current.id] || null : null;
@@ -3517,7 +3615,7 @@ window.__ModuleLoader__.load({
           });
           if (inPage || pinIdRef.current === selectedId) return;
           pinIdRef.current = selectedId;
-          api('/messages?id=' + encodeURIComponent(selectedId))
+          api('/messages?id=' + encodeURIComponent(selectedId) + businessQuery(props.moduleFilter))
             .then(function (payload) {
               if (!alive.current) return;
               var hit = payload && payload.rows && payload.rows[0];
@@ -3530,21 +3628,32 @@ window.__ModuleLoader__.load({
         [selectedId, msgState.rows],
       );
 
-      // 同会话上下文（阅读窗底部「只读预览」+ 图片灯箱）：按会话单独拉一页，不依赖全量消息
+      // 同会话上下文：优先直读飞书拿完整对话（含我自己发的/对方回复），失败回落本地采集
       var [chatCtx, setChatCtx] = useState({ chatId: '', rows: [] });
       useEffect(
         function () {
           var cid = current && current.chatId;
           if (!cid) return;
           if (chatCtx.chatId === cid && chatCtx.rows.length) return;
-          var params = ['chatId=' + encodeURIComponent(cid), 'view=all', 'pageSize=100'];
-          if (props.moduleFilter) params.push('module=' + encodeURIComponent(props.moduleFilter));
-          api('/messages?' + params.join('&'))
-            .then(function (payload) {
+          var anchor = current && current.time;
+          var loadLocal = function () {
+            var params = ['chatId=' + encodeURIComponent(cid), 'view=all', 'pageSize=100'];
+            if (props.moduleFilter) params.push('scope=business', 'module=' + encodeURIComponent(props.moduleFilter));
+            return api('/messages?' + params.join('&')).then(function (payload) {
               if (!alive.current) return;
               setChatCtx({ chatId: cid, rows: payload && Array.isArray(payload.rows) ? payload.rows : [] });
+            });
+          };
+          api('/messages/live-context?chatId=' + encodeURIComponent(cid) + '&time=' + encodeURIComponent(anchor || '') + '&span=10800000')
+            .then(function (payload) {
+              if (!alive.current) return;
+              if (payload && payload.ok && Array.isArray(payload.rows) && payload.rows.length) {
+                setChatCtx({ chatId: cid, rows: payload.rows });
+              } else {
+                return loadLocal();
+              }
             })
-            .catch(function () {});
+            .catch(function () { return loadLocal(); });
         },
         [current && current.chatId],
       );
@@ -3555,7 +3664,7 @@ window.__ModuleLoader__.load({
         function () {
           if (!current) return;
           var txt = String(current.text || '').trim();
-          if (!/^\[(图片|文件|语音|视频|表情包)\]$/.test(txt)) return;
+          if (!/^\[(图片|文件|语音|视频|表情包|img|image|file|video|media|audio|voice)\]$/i.test(txt)) return;
           if (current.media && current.media.length) return;
           if (mediaRepairRef.current[current.id]) return;
           mediaRepairRef.current[current.id] = true;
@@ -3900,7 +4009,7 @@ window.__ModuleLoader__.load({
       // ------------------------------------------------------------- 渲染
       var header = h(
         'div',
-        { style: { display: 'flex', alignItems: 'center', gap: 8, paddingBottom: 8, borderBottom: '1px solid ' + DC.soft } },
+        { style: { display: 'flex', alignItems: 'center', gap: 8, paddingBottom: 8, borderBottom: '1px solid ' + DC.rowLine } },
         h('span', { style: { fontSize: 12.5, fontWeight: 600 } }, '飞书消息'),
         h(FeishuStatusChip, { enabled: config.enabled, status: status, lastPollAt: status.lastPollAt, nextPollAt: status.nextPollAt }),
         autoShown && autoShown.enabled
@@ -3936,7 +4045,6 @@ window.__ModuleLoader__.load({
           : null,
         h('div', { style: { flex: 1 } }),
         h(GhostButton, { onClick: refresh, title: '立刻拉一次' }, '同步'),
-        h(GhostButton, { onClick: function () { setSettingsOpen(!settingsOpen); } }, settingsOpen ? '收起设置' : '设置'),
       );
 
       var statusError = status.error && status.error.kind ? status.error : null;
@@ -3971,231 +4079,7 @@ window.__ModuleLoader__.load({
           )
         : null;
 
-      var settings = settingsOpen
-        ? h(
-            'div',
-            {
-              style: {
-                display: 'flex',
-                flexWrap: 'wrap',
-                alignItems: 'center',
-                gap: 14,
-                padding: '8px 10px',
-                marginTop: 8,
-                border: '1px solid ' + DC.soft,
-                borderRadius: 8,
-                background: DC.card,
-                fontSize: 11.5,
-                color: DC.dimmer,
-              },
-            },
-            h(
-              'label',
-              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-              '采集间隔',
-              h(
-                'select',
-                {
-                  value: pollDraft,
-                  onChange: function (event) {
-                    var value = event.target.value;
-                    setPollDraft(value);
-                    if (value === 'custom' && !pollCustomDraft) setPollCustomDraft('30');
-                  },
-                  style: { fontSize: 11.5, background: DC.card2, color: DC.text, border: '1px solid ' + DC.border, borderRadius: 6, padding: '2px 6px' },
-                },
-                [
-                  { value: '15', label: '15 秒（准实时）' },
-                  { value: '30', label: '30 秒' },
-                  { value: '60', label: '1 分钟' },
-                  { value: '300', label: '5 分钟' },
-                  { value: 'custom', label: '自定义秒数' },
-                ].map(function (item) {
-                  return h('option', { key: item.value, value: item.value }, item.label);
-                }),
-              ),
-              pollDraft === 'custom'
-                ? h(TextInput, {
-                    value: pollCustomDraft,
-                    onChange: function (value) { setPollCustomDraft(value); },
-                    style: { width: 56 },
-                  })
-                : null,
-              pollDraft === 'custom' ? h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '秒（10–3600）') : null,
-            ),
-            h(
-              'label',
-              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-              '首次回填（小时）',
-              h(TextInput, {
-                value: backfillDraft,
-                onChange: function (value) { setBackfillDraft(value); },
-                style: { width: 56 },
-              }),
-            ),
-            h(
-              'label',
-              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-              '群消息只看 @我/@机器人',
-              h(FeishuToggle, {
-                on: !!config.matchMe,
-                onChange: function (next) {
-                  api('/feishu/config', { matchMe: next }).then(function () { load(true); });
-                },
-              }),
-            ),
-            h(
-              'label',
-              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-              '新消息自动分析',
-              h(FeishuToggle, {
-                on: config.autoTriage !== false,
-                onChange: function (next) {
-                  api('/feishu/config', { autoTriage: next }).then(function () {
-                    load(true);
-                    notify(next ? '已开启：新消息入库即 AI 分析' : '已关闭自动分析');
-                  });
-                },
-              }),
-            ),
-            h(
-              'label',
-              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-              '自动生成待办',
-              h(FeishuToggle, {
-                on: config.autoTodo !== false,
-                onChange: function (next) {
-                  api('/feishu/config', { autoTodo: next }).then(function () { load(true); });
-                },
-              }),
-            ),
-            h(
-              'label',
-              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-              '补析业务线（存量消息）',
-              h(
-                GhostButton,
-                {
-                  title: '对最近没有业务线标记的消息跑一轮轻量 AI 归类',
-                  onClick: function () {
-                    api('/feishu/biz/backfill', { limit: 24 }).then(function (r) {
-                      notify(r && r.ok ? '已开始补析 ' + (r.started || 0) + ' 条，稍后刷新可见' : (r && r.error) || '补析没启动');
-                    });
-                  },
-                },
-                '跑一轮',
-              ),
-            ),
-            h(
-              'label',
-              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-              '补拉历史消息（分类上下文）',
-              h(
-                GhostButton,
-                {
-                  title: '把各会话更早的消息（含群聊与我自己发的）拉回来，给 AI 分类/判意图当上下文；入库即已读，不进未读和待处理',
-                  onClick: function () {
-                    api('/feishu/history', { pages: 10 }).then(function (r) {
-                      notify(r && r.ok ? '历史补拉已开始，后台逐会话翻页，稍后刷新可见' : (r && r.error) || '历史补拉没启动');
-                    });
-                  },
-                },
-                '每会话拉 10 页',
-              ),
-            ),
-            h(
-              'label',
-              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-              '补被引用原消息（话题上下文）',
-              h(
-                GhostButton,
-                {
-                  title: '群里回复/话题类消息常只有一句"看下这个"，把它们引用的原消息拉回来当上下文，并把受影响的旧分析作废重跑',
-                  onClick: function () {
-                    api('/feishu/thread/repair', {}).then(function (r) {
-                      notify(r && r.ok ? '已补 ' + r.added + ' 条原消息，' + r.reanalyze + ' 条旧分析将重跑' : (r && r.error) || '补拉没启动');
-                      if (r && r.ok && props.reload) props.reload();
-                    });
-                  },
-                },
-                '跑一轮',
-              ),
-            ),
-            h(
-              'label',
-              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-              '周报 digest（周五自动）',
-              h(
-                GhostButton,
-                {
-                  title: 'AI 按业务线汇总本周消息、关键问题与完成待办，写进笔记；每周五 17 点后采集时也会自动跑',
-                  onClick: function () {
-                    api('/feishu/digest', {}).then(function (r) {
-                      notify(r && r.ok ? '周报已写进笔记：' + r.note : (r && r.error) || '周报没生成');
-                      if (r && r.ok && props.reload) props.reload();
-                    });
-                  },
-                },
-                '现在生成',
-              ),
-            ),
-            h(
-              'label',
-              { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-              'AI 默认预设',
-              h(
-                'select',
-                {
-                  value: preset,
-                  onChange: function (event) {
-                    var value = event.target.value;
-                    setPreset(value);
-                    api('/feishu/config', { triagePreset: value }).then(function () {
-                      notify('分析预设已切换：' + value);
-                      load();
-                    });
-                  },
-                  style: { fontSize: 11.5, background: DC.card2, color: DC.text, border: '1px solid ' + DC.border, borderRadius: 6, padding: '2px 6px' },
-                },
-                presets.map(function (item) {
-                  return h('option', { key: item.id, value: item.id }, item.name || item.id);
-                }),
-                presets.length ? null : h('option', { value: 'standard' }, 'standard'),
-              ),
-            ),
-            h(
-              'div',
-              { style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', paddingTop: 4, borderTop: '1px solid ' + DC.soft, marginTop: 4 } },
-              h(GhostButton, {
-                title: '保存采集间隔与首次回填时长',
-                onClick: function () {
-                  var seconds = pollDraft === 'custom' ? Math.round(Number(pollCustomDraft)) : Number(pollDraft);
-                  if (!Number.isFinite(seconds)) seconds = 300;
-                  seconds = Math.max(10, Math.min(3600, seconds));
-                  // 分钟档（1 分钟 / 5 分钟）走 pollMinutes 并清空秒级；其余都走 pollSeconds
-                  var minuteTier = pollDraft === '60' || pollDraft === '300';
-                  var payload = minuteTier
-                    ? { pollSeconds: null, pollMinutes: seconds === 60 ? 1 : 5 }
-                    : { pollSeconds: seconds, pollMinutes: Math.max(1, Math.ceil(seconds / 60)) };
-                  payload.backfillHours = Math.max(1, Math.min(720, Number(backfillDraft) || 24));
-                  api('/feishu/config', payload).then(function (r) {
-                    notify(r && r.ok ? (minuteTier ? '采集设置已保存（每 ' + payload.pollMinutes + ' 分钟）' : '采集设置已保存（每 ' + seconds + ' 秒）') : (r && r.error) || '保存失败');
-                    load(true);
-                  });
-                },
-              }, '保存设置'),
-              h(GhostButton, { onClick: function () { setSettingsOpen(false); } }, '收起设置'),
-              h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '改完点「保存设置」才生效'),
-            ),
-            h(
-              'div',
-              { style: { width: '100%', fontSize: 10.5, lineHeight: 1.6, color: DC.dimmer } },
-              '采集用你的飞书身份（scope=user），无需把机器人拉进业务群；飞书机器人（dsh-feishu 的长连接）只需进待办群发交互卡片。间隔越短越实时，注意飞书接口频率。',
-            ),
-            errorBanner,
-          )
-        : null;
-
+      // 采集设置已并入右上角「设置」页（SettingsView），这里不再重复渲染
       // 会话下拉的数据源：服务端 chatCounts（基准 = 模块 + 搜索词 + 当前状态视图），
       // 和分类下拉同口径；点某个会话后列表条数就等于这里显示的数字
       var chatNodes = (function () {
@@ -4208,7 +4092,7 @@ window.__ModuleLoader__.load({
       })();
 
       // 顶部紧凑工具栏：分类 / 会话 / 状态 三个下拉 + 搜索框，替代原来的 300px 筛选树
-      var toolSelectStyle = TOOL_SELECT_STYLE;
+      var toolSelectStyle = TOOL_SELECT_STYLE();
       var catOptions = CAT_ORDER.map(function (key) {
         return { key: key, label: categoryLabel(key), n: catCounts[key] || 0 };
       });
@@ -4350,7 +4234,7 @@ window.__ModuleLoader__.load({
         var topSum = (sums[card.rows[0].id] || {}).s || card.rows[0].text || '';
         return h(
           'div',
-          { key: card.chatId, style: { margin: '6px 8px', borderRadius: 12, border: '1px solid ' + DC.soft, background: DC.card2, overflow: 'hidden' } },
+          { key: card.chatId, style: { margin: '6px 8px', borderRadius: DC.radius, border: DC.edgeW + 'px solid ' + DC.cardEdge, background: DC.card2, overflow: 'hidden' } },
           h(
             'div',
             {
@@ -4372,7 +4256,7 @@ window.__ModuleLoader__.load({
           open
             ? h(
                 'div',
-                { style: { borderTop: '1px solid ' + DC.soft } },
+                { style: { borderTop: '1px solid ' + DC.rowLine } },
                 card.rows.map(function (row) {
                   return h(FeishuRow, {
                     key: row.id,
@@ -4399,11 +4283,11 @@ window.__ModuleLoader__.load({
 
       var list = h(
         'div',
-        { style: { flex: '1 1 360px', minWidth: 'min(280px, 100%)', display: 'flex', flexDirection: 'column', borderRight: '1px solid ' + DC.soft, minHeight: 0, background: DC.card, boxSizing: 'border-box' } },
+        { style: { flex: msgNarrow && selectedId ? '1 1 auto' : '0 0 380px', minWidth: 'min(330px, 100%)', display: msgNarrow && selectedId ? 'none' : 'flex', flexDirection: 'column', borderRight: '1px solid ' + DC.soft, minHeight: 0, background: DC.card, boxSizing: 'border-box' } },
         h('div', { style: { padding: '0 8px', flex: '0 0 auto' } }, toolbar, listHead, batchBar),
         h(
           'div',
-          { ref: listRef, style: { flex: 1, overflowY: 'auto', minHeight: 0, paddingBottom: 8 } },
+          { ref: listRef, className: 'aiw-stagger', style: { flex: 1, overflowY: 'auto', minHeight: 0, paddingBottom: 8 } },
           listError
             ? h(LoadErrorState, {
                 title: '消息列表读不出来',
@@ -4476,14 +4360,18 @@ window.__ModuleLoader__.load({
 
       var reader = h(
         'div',
-        { style: { flex: '1 1 auto', display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, borderRight: '1px solid ' + DC.soft } },
+        { style: { flex: '1 1 auto', display: msgNarrow && !selectedId ? 'none' : 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, borderRight: '1px solid ' + DC.soft } },
+        msgNarrow && selectedId
+          ? h('div', { style: { flex: '0 0 auto', padding: '8px 16px 0' } },
+              h(GhostButton, { onClick: function () { setSelectedId(''); setAiOpen(false); } }, '‹ 返回列表'))
+          : null,
         current
           ? h(
               'div',
               { style: { flex: 1, overflowY: 'auto', overflowX: 'hidden', minHeight: 0, padding: '16px 24px' } },
               h(
                 'div',
-                { style: { maxWidth: 760, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 12 } },
+                { style: { maxWidth: '100%', margin: '0 auto', width: '100%', display: 'flex', flexDirection: 'column', gap: 12 } },
               h(
                 'div',
                 {
@@ -4492,9 +4380,9 @@ window.__ModuleLoader__.load({
                     alignItems: 'center',
                     gap: 10,
                     padding: '12px 16px',
-                    borderRadius: 12,
+                    borderRadius: DC.radius,
                     background: DC.card,
-                    border: '1px solid ' + DC.soft,
+                    border: DC.edgeW + 'px solid ' + DC.cardEdge,
                   },
                 },
                 h(Avatar, { name: mainNameOf(current, meId), color: isMeRow(current, meId) ? DC.accent : catColor(current.category), size: 36 }),
@@ -4536,7 +4424,7 @@ window.__ModuleLoader__.load({
               membersOpen && current && current.chatId === membersOpen
                 ? h(
                     'div',
-                    { style: { background: DC.card, border: '1px solid ' + DC.soft, borderRadius: 12, padding: '10px 16px' } },
+                    { style: { background: DC.card, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: DC.radius, padding: '10px 16px' } },
                     (members[current.chatId] || {}).loading
                       ? h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '成员加载中…')
                       : (members[current.chatId] || {}).error
@@ -4559,7 +4447,7 @@ window.__ModuleLoader__.load({
                         color: DC.dim,
                         background: DC.accentSoft,
                         border: '1px solid ' + colorMix(DC.accent, 20),
-                        borderRadius: 12,
+                        borderRadius: DC.radius,
                         padding: '10px 14px',
                         cursor: 'pointer',
                         overflow: 'hidden',
@@ -4668,7 +4556,7 @@ window.__ModuleLoader__.load({
                           color: DC.dimmer,
                           background: DC.card,
                           border: '1px dashed ' + DC.soft,
-                          borderRadius: 12,
+                          borderRadius: DC.radius,
                           padding: '8px 14px',
                         },
                       },
@@ -4685,6 +4573,7 @@ window.__ModuleLoader__.load({
                       ),
                     )
                   : null,
+              current.quote ? h(QuoteBlock, { quote: current.quote, limit: 300 }) : null,
               h(
                 'div',
                 {
@@ -4694,8 +4583,8 @@ window.__ModuleLoader__.load({
                     whiteSpace: 'pre-wrap',
                     color: DC.text,
                     background: DC.card,
-                    border: '1px solid ' + DC.soft,
-                    borderRadius: 12,
+                    border: DC.edgeW + 'px solid ' + DC.cardEdge,
+                    borderRadius: DC.radius,
                     padding: '14px 16px',
                     boxShadow: '0 8px 24px rgba(0,0,0,0.06)',
                   },
@@ -4709,15 +4598,15 @@ window.__ModuleLoader__.load({
               (current.media && current.media.length)
                 ? h(
                     'div',
-                    { style: { display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'flex-start' } },
+                    { style: { display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'flex-start', width: '100%', maxWidth: '100%' } },
                     current.media.map(function (m, i) {
                       var src = mediaUrlOf(current, m);
                       if (m.kind === 'image') {
-                        return h(Thumb, { key: i, row: current, m: m, maxW: 160, maxH: 220, onOpen: function () { openLightbox(current, m); } });
+                        return h(Thumb, { key: i, row: current, m: m, fluid: true, maxW: 420, maxH: 320, onOpen: function () { openLightbox(current, m); } });
                       }
                       return h(
                         'div',
-                        { key: i, style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', background: DC.card, border: '1px solid ' + DC.soft, borderRadius: 10 } },
+                        { key: i, style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', background: DC.card, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: 10 } },
                         h('span', { style: { fontSize: 16 } }, m.kind === 'audio' ? '🎙' : m.kind === 'video' ? '🎬' : '📎'),
                         h(
                           'span',
@@ -4734,40 +4623,40 @@ window.__ModuleLoader__.load({
                 {
                   style: {
                     background: DC.card,
-                    border: '1px solid ' + DC.soft,
-                    borderRadius: 12,
+                    border: DC.edgeW + 'px solid ' + DC.cardEdge,
+                    borderRadius: DC.radius,
                     padding: '12px 16px',
                   },
                 },
                 h(SectionTitle, { title: '同会话上下文', extra: h('span', { style: { fontSize: 10, color: DC.dimmer } }, '只读预览，回复请去飞书') }),
                 h(
                   'div',
-                  { style: { display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 300, overflowY: 'auto' } },
+                  { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
                   neighbors.length
                     ? neighbors.map(function (row) {
+                        var mine = isMeRow(row, meId);
                         return h(
                           'div',
                           {
                             key: row.id,
                             onClick: function () { openRow(row); },
-                            style: { fontSize: 12, lineHeight: 1.6, color: DC.dim, background: DC.card2, borderRadius: 8, padding: '10px 12px', cursor: 'pointer' },
+                            style: { fontSize: 12, lineHeight: 1.6, color: DC.dim, background: mine ? colorMix(DC.accent, 8) : DC.card2, border: '1px solid ' + (mine ? colorMix(DC.accent, 25) : 'transparent'), borderRadius: 8, padding: '8px 10px', cursor: 'pointer' },
                           },
-                          h('span', { style: { color: DC.dimmer, marginRight: 6 } }, dayGap(row.time)),
-                          h(
-                            'span',
-                            { style: { fontWeight: 500, color: isMeRow(row, meId) ? DC.accent : undefined } },
-                            (isMeRow(row, meId) ? '我' : row.chatType === 'p2p' ? row.chatName || senderOf(row) : senderOf(row)) + '：',
-                          ),
-                          String(row.text || '').slice(0, 120),
+                          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 } },
+                            h('span', { style: { width: 6, height: 6, borderRadius: 999, background: mine ? DC.accent : DC.dimmer, flex: '0 0 auto' } }),
+                            h('span', { style: { fontWeight: 600, color: mine ? DC.accent : DC.text, fontSize: 11.5 } }, mine ? '我' : (row.senderName || senderOf(row))),
+                            h('span', { style: { fontSize: 10, color: DC.dimmer, marginLeft: 'auto' } }, dayGap(row.time))),
+                          row.quote ? h(QuoteBlock, { quote: row.quote, limit: 120 }) : null,
+                          h('div', { style: { overflowWrap: 'anywhere' } }, String(row.text || '').slice(0, 200)),
                           (row.media || []).some(function (m) { return m.kind === 'image'; })
                             ? h(
                                 'div',
-                                { style: { display: 'flex', gap: 8, marginTop: 8 } },
+                                { style: { display: 'flex', gap: 8, marginTop: 6, width: '100%' } },
                                 (row.media || [])
                                   .filter(function (m) { return m.kind === 'image'; })
                                   .slice(0, 3)
                                   .map(function (m, mi) {
-                                    return h(Thumb, { key: mi, row: row, m: m, maxW: 56, maxH: 56, onOpen: function () { openLightbox(row, m); } });
+                                    return h(Thumb, { key: mi, row: row, m: m, fluid: true, maxW: 220, maxH: 160, onOpen: function () { openLightbox(row, m); } });
                                   }),
                               )
                             : null,
@@ -4788,7 +4677,7 @@ window.__ModuleLoader__.load({
                   alignItems: 'center',
                   gap: 6,
                   padding: '12px 16px',
-                  borderTop: '1px solid ' + DC.soft,
+                  borderTop: '1px solid ' + DC.rowLine,
                   background: DC.card,
                 },
               },
@@ -4822,7 +4711,7 @@ window.__ModuleLoader__.load({
             var t = (item && item.triage) || {};
             return h(
               'div',
-              { key: item.messageId || item.id, style: { border: '1px solid ' + DC.soft, borderRadius: 8, padding: '6px 8px', background: DC.card } },
+              { key: item.messageId || item.id, style: { border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: 8, padding: '6px 8px', background: DC.card } },
               h('div', { style: { fontSize: 11.5, fontWeight: 600, marginBottom: 2 } }, t.summary || item.error || '分析失败'),
               h(
                 'div',
@@ -4866,15 +4755,15 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-            h('span', { style: { fontSize: 10, color: DC.dimmer, border: '1px solid ' + DC.soft, borderRadius: 4, padding: '0 4px' } }, 'AI 生成'),
+            h('span', { style: { fontSize: 10, color: DC.dimmer, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: 4, padding: '0 4px' } }, 'AI 生成'),
             h('span', { style: { fontSize: 10.5, color: catColor(triage.category) } }, triage.categoryLabel),
-            h('span', { style: { fontSize: 10.5, color: URGENCY_COLORS[triage.urgency] || DC.dimmer } }, triage.urgency),
+            h('span', { style: { fontSize: 10.5, color: urgColor(triage.urgency) || DC.dimmer } }, triage.urgency),
             h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, triage.ruledBy === 'rule' ? '· 命中规则' : ''),
           ),
           h('div', { style: { fontSize: 13, fontWeight: 600, lineHeight: 1.45 } }, triage.summary || '（无摘要）'),
           h(
             'div',
-            { style: { display: 'flex', alignItems: 'flex-start', gap: 6, border: '1px solid ' + DC.soft, borderRadius: 8, padding: 8, background: DC.card } },
+            { style: { display: 'flex', alignItems: 'flex-start', gap: 6, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: 8, padding: 8, background: DC.card } },
             h('span', { style: { flex: '0 0 auto', fontSize: 10.5, fontWeight: 700, color: DC.accent, letterSpacing: 0.4 } }, '你要做'),
             h(
               'span',
@@ -4888,7 +4777,7 @@ window.__ModuleLoader__.load({
           triage.reply
             ? h(
                 'div',
-                { style: { border: '1px solid ' + DC.soft, borderRadius: 8, padding: 8, background: DC.card } },
+                { style: { border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: 8, padding: 8, background: DC.card } },
                 h('div', { style: { fontSize: 10.5, color: DC.dimmer, marginBottom: 4 } }, '建议回复'),
                 h('div', { style: { fontSize: 12, lineHeight: 1.55, whiteSpace: 'pre-wrap' } }, triage.reply),
                 h(
@@ -5009,68 +4898,41 @@ window.__ModuleLoader__.load({
         );
       }
 
+      // AI 助手常驻：宽屏右侧固定栏；窄屏改底部抽屉（aiMobileOpen 控制），不挤占阅读区
       var aiPanel = h(
         'div',
-        { style: { flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' } },
+        { style: msgNarrow
+            ? { position: 'absolute', left: 0, right: 0, bottom: 0, height: '56%', display: aiMobileOpen ? 'flex' : 'none', flexDirection: 'column', minHeight: 0, borderTop: '1px solid ' + DC.border, background: DC.card, zIndex: 9, boxShadow: '0 -8px 24px rgba(0,0,0,0.25)' }
+            : { flex: '0 0 auto', width: 'min(340px, 36%)', minWidth: 260, display: 'flex', flexDirection: 'column', minHeight: 0, borderLeft: '1px solid ' + DC.soft, background: DC.card } },
         h(
           'div',
-          {
-            style: {
-              flex: 1,
-              display: 'flex',
-              flexDirection: 'column',
-              minHeight: 0,
-              borderRadius: 14,
-              background: DC.card,
-              border: '1px solid ' + DC.soft,
-              boxShadow: '0 10px 30px rgba(0,0,0,0.07)',
-              overflow: 'hidden',
-            },
-          },
-          h(
-            'div',
-            { style: { display: 'flex', alignItems: 'center', gap: 6, padding: '10px 12px', borderBottom: '1px solid ' + DC.soft } },
-            h(Avatar, { name: 'AI', color: DC.accent, size: 24 }),
-            h('span', { style: { fontSize: 12, fontWeight: 650 } }, 'AI 助手'),
-            h(Pill, { text: 'AI 生成', color: DC.dimmer }),
-            h('div', { style: { flex: 1 } }),
-            autoShown && autoShown.running ? h('span', { style: { fontSize: 10, color: DC.accent } }, '分析中') : null,
-            h(GhostButton, { onClick: function () { setDraftsOpen(true); }, title: 'AI 回复草稿箱' }, '草稿' + (draftCount ? ' ' + draftCount : '')),
-            h(GhostButton, { onClick: startBatch }, '批量'),
-            h(GhostButton, { onClick: function () { setAiOpen(false); }, title: '收起 AI 面板' }, '收起'),
-          ),
-          h('div', { style: { flex: 1, overflowY: 'auto', padding: '10px 12px', minHeight: 0 } }, aiBody),
+          { style: { display: 'flex', alignItems: 'center', gap: 6, padding: '10px 12px', borderBottom: '1px solid ' + DC.rowLine, flex: '0 0 auto' } },
+          h(Avatar, { name: 'AI', color: DC.accent, size: 24 }),
+          h('span', { style: { fontSize: 12, fontWeight: 650 } }, 'AI 助手'),
+          autoShown && autoShown.running ? h('span', { style: { fontSize: 10, color: DC.accent } }, '分析中') : null,
+          h('div', { style: { flex: 1 } }),
+          h(GhostButton, { onClick: startBatch, title: '批量 AI 分诊' }, '批量'),
+          msgNarrow ? h(GhostButton, { onClick: function () { setAiMobileOpen(false); }, title: '收起 AI 助手' }, '收起') : null,
         ),
+        h(
+          'div',
+          { style: { display: 'flex', gap: 4, padding: '8px 12px 0', flex: '0 0 auto' } },
+          [['analysis', '分析'], ['drafts', '草稿' + (draftCount ? ' ' + draftCount : '')]].map(function (tab) {
+            var active = aiTab === tab[0];
+            return h('button', {
+              key: tab[0],
+              onClick: function () { setAiTab(tab[0]); },
+              style: { fontSize: 11.5, padding: '4px 12px', borderRadius: 999, cursor: 'pointer', fontFamily: 'inherit', border: '1px solid ' + (active ? colorMix(DC.accent, 40) : DC.soft), background: active ? DC.accentSoft : 'transparent', color: active ? DC.accent : DC.dim },
+            }, tab[1]);
+          }),
+        ),
+        aiTab === 'drafts'
+          ? h('div', { style: { flex: 1, minHeight: 0, overflowY: 'auto', padding: '10px 12px' } },
+              h(FeishuDrafts, { presets: presets, notify: notify, onCount: setDraftCount, embedded: true }))
+          : h('div', { style: { flex: 1, overflowY: 'auto', padding: '10px 12px', minHeight: 0 } }, aiBody),
       );
 
-      var aiStrip = h(
-        'div',
-        {
-          onClick: function () { setAiOpen(true); },
-          title: '展开 AI 助手',
-          style: {
-            flex: '0 0 auto',
-            width: 36,
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: 8,
-            padding: '14px 0',
-            cursor: 'pointer',
-            borderLeft: '1px solid ' + DC.soft,
-            background: DC.card,
-            color: DC.dimmer,
-          },
-        },
-        h(Avatar, { name: 'AI', color: DC.accent, size: 22 }),
-        h('span', { style: { writingMode: 'vertical-rl', fontSize: 10.5, letterSpacing: 3 } }, 'AI 助手'),
-        batch.items && batch.items.length
-          ? h('span', { style: { fontSize: 10, color: DC.accent } }, String(batch.items.length))
-          : null,
-        autoShown && autoShown.running
-          ? h('span', { style: { width: 6, height: 6, borderRadius: 999, background: DC.accent } })
-          : null,
-      );
+      var aiStrip = null;
 
       // 后台刷新失败（已有数据）也别闷着：顶部一条可重试的提示
       var staleError = state.status === 'ready' && state.error && state.data
@@ -5102,7 +4964,7 @@ window.__ModuleLoader__.load({
           onKeyDown: onKey,
           style: { display: 'flex', flexDirection: 'column', height: '100%', flex: 1, minHeight: 0, outline: 'none' },
         },
-        settings,
+        errorBanner,
         staleError,
         h(
           'div',
@@ -5112,7 +4974,7 @@ window.__ModuleLoader__.load({
               display: 'flex',
               minHeight: 0,
               marginTop: 8,
-              border: '1px solid ' + DC.soft,
+              border: DC.edgeW + 'px solid ' + DC.cardEdge,
               borderRadius: 14,
               overflow: 'hidden',
               background: DC.page,
@@ -5125,32 +4987,21 @@ window.__ModuleLoader__.load({
             focusCard,
             h(
               'div',
-              { style: { flex: 1, display: 'flex', minHeight: 0, minWidth: 0, overflow: 'hidden' } },
+              { ref: msgWrapRef, style: { position: 'relative', flex: 1, display: 'flex', minHeight: 0, minWidth: 0, overflow: 'hidden' } },
               list,
               h(
                 'div',
                 { style: { position: 'relative', flex: '1 1 auto', display: 'flex', minWidth: 0, minHeight: 0 } },
-            reader,
-            aiOpen
-              ? h(
-                  'div',
-                  {
-                    style: {
-                      position: 'absolute',
-                      top: 6,
-                      right: 6,
-                      bottom: 6,
-                      width: 'min(348px, 100%)',
-                      zIndex: 8,
-                      display: 'flex',
-                      borderRadius: 14,
-                      boxShadow: '0 18px 50px rgba(0,0,0,0.35)',
-                    },
-                  },
-                  aiPanel,
-                )
-              : aiStrip,
+                reader,
               ),
+              msgNarrow && !aiMobileOpen
+                ? h('button', {
+                    onClick: function () { setAiMobileOpen(true); },
+                    title: '展开 AI 助手',
+                    style: { position: 'absolute', right: 12, bottom: 12, zIndex: 8, border: '1px solid ' + DC.border, background: DC.card, color: DC.accent, borderRadius: 999, padding: '6px 14px', cursor: 'pointer', fontSize: 12, boxShadow: '0 4px 14px rgba(0,0,0,0.25)' },
+                  }, 'AI 助手')
+                : null,
+              aiPanel,
             ),
           ),
         ),
@@ -5191,23 +5042,6 @@ window.__ModuleLoader__.load({
                 : null,
             )
           : null,
-        draftsOpen
-          ? h(
-              'div',
-              {
-                onClick: function () { setDraftsOpen(false); },
-                style: { position: 'fixed', inset: 0, zIndex: 55, background: 'rgba(0,0,0,0.42)', display: 'flex', justifyContent: 'flex-end' },
-              },
-              h(
-                'div',
-                {
-                  onClick: function (event) { event.stopPropagation(); },
-                  style: { width: 'min(560px, 100%)', maxWidth: '100%', height: '100%', overflowY: 'auto', background: DC.card2, borderLeft: '1px solid ' + DC.border, padding: 14, boxSizing: 'border-box' },
-                },
-                h(FeishuDrafts, { presets: presets, notify: notify, onCount: setDraftCount }),
-              ),
-            )
-          : null,
         lightbox
           ? h(Lightbox, {
               items: lightbox.items,
@@ -5231,6 +5065,8 @@ window.__ModuleLoader__.load({
       var [state, setState] = useState({ status: 'loading', drafts: [], error: '' });
       var [edits, setEdits] = useState({});
       var [busy, setBusy] = useState('');
+      // 发送身份：auto 先用户后机器人；user / bot 显式指定，失败不偷偷换身份
+      var [sendAs, setSendAs] = useState('auto');
       var alive = useRef(true);
 
       var load = function () {
@@ -5278,14 +5114,14 @@ window.__ModuleLoader__.load({
 
       var send = function (draft) {
         setBusy(draft.id);
-        return api('/feishu/draft/send', { id: draft.id, text: textOf(draft) })
+        return api('/feishu/draft/send', { id: draft.id, text: textOf(draft), as: sendAs })
           .then(function (result) {
             setBusy('');
             if (!result || !result.ok) {
               props.notify((result && result.error) || '发送失败');
               return;
             }
-            props.notify('已发到 ' + (draft.chatName || '原会话'));
+            props.notify('已发到 ' + (draft.chatName || '原会话') + (result.draft && result.draft.sentAsUser === false ? '（机器人身份）' : '（你的身份）'));
             load();
           })
           .catch(function (error) {
@@ -5369,7 +5205,7 @@ window.__ModuleLoader__.load({
                   style: {
                     fontSize: 10.5,
                     color: tagColor,
-                    border: '1px solid ' + DC.soft,
+                    border: DC.edgeW + 'px solid ' + DC.cardEdge,
                     borderRadius: 999,
                     padding: '1px 8px',
                   },
@@ -5431,7 +5267,7 @@ window.__ModuleLoader__.load({
                   },
                   style: {
                     margin: '7px 11px 0',
-                    border: '1px solid ' + DC.soft,
+                    border: DC.edgeW + 'px solid ' + DC.cardEdge,
                     borderRadius: 8,
                     background: DC.card2,
                     color: DC.text,
@@ -5469,6 +5305,17 @@ window.__ModuleLoader__.load({
               h('span', { style: { flex: '1 1 auto' } }),
               sent
                 ? null
+                : h('select', {
+                    value: sendAs,
+                    onChange: function (event) { setSendAs(event.target.value); },
+                    title: '用哪个身份发送：自动＝先我的身份，失败再机器人；也可以显式指定',
+                    style: { fontSize: 11, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 6, padding: '3px 6px', cursor: 'pointer', fontFamily: 'inherit' },
+                  },
+                    h('option', { value: 'auto' }, '身份：自动'),
+                    h('option', { value: 'user' }, '身份：我'),
+                    h('option', { value: 'bot' }, '身份：机器人')),
+              sent
+                ? null
                 : h(
                     GhostButton,
                     {
@@ -5501,7 +5348,7 @@ window.__ModuleLoader__.load({
                       onClick: function () {
                         return send(draft);
                       },
-                      title: '以机器人身份发回原会话（群里会作为话题回复）',
+                      title: '以你的身份发回原会话（未登录飞书则用机器人身份）',
                     },
                     busy === draft.id ? '发送中…' : '发送到飞书',
                   ),
@@ -5676,10 +5523,10 @@ window.__ModuleLoader__.load({
             alignItems: 'center',
             gap: 9,
             flexWrap: 'wrap',
-            border: '1px solid ' + DC.soft,
+            border: DC.edgeW + 'px solid ' + DC.cardEdge,
             borderRadius: 10,
             background: DC.card,
-            padding: '9px 11px',
+            padding: rowPadY() + 'px 11px',
             fontSize: 11.5,
             color: DC.dim,
           },
@@ -5727,7 +5574,7 @@ window.__ModuleLoader__.load({
                     openUrl(link);
                   },
                   style: {
-                    border: '1px solid ' + DC.soft,
+                    border: DC.edgeW + 'px solid ' + DC.cardEdge,
                     background: DC.accentSoft,
                     color: DC.accent,
                     borderRadius: 8,
@@ -5915,16 +5762,16 @@ window.__ModuleLoader__.load({
     // （旧的 reviewing/clarifying/failed 已废弃，渲染一律走 loopMeta 的兜底分支）
     var LOOP_ACTIVE_STATES = ['notified', 'opening', 'running', 'review'];
     var LOOP_STATE_META = {
-      notified: ['待确认', DC.dim],
-      opening: ['待开会话', DC.accent],
+      notified: ['待处理', DC.dim],
+      opening: ['正在准备会话', DC.accent],
       running: ['处理中', DC.accent],
-      review: ['待验收', DC.warn],
-      sent: ['已发送', DC.ok],
+      review: ['待确认', DC.warn],
+      sent: ['已完成', DC.ok],
       dismissed: ['已忽略', DC.dimmer],
     };
 
-    function loopMeta(state) {
-      var row = LOOP_STATE_META[state] || [state || '未知', DC.dimmer];
+    function loopMeta(state, action) {
+      var row = state === 'running' && action && !action.startedAt ? ['会话已就绪', DC.accent] : (LOOP_STATE_META[state] || [state || '未知', DC.dimmer]);
       return { label: row[0], color: row[1], active: LOOP_ACTIVE_STATES.indexOf(state) >= 0 };
     }
 
@@ -6111,6 +5958,239 @@ window.__ModuleLoader__.load({
       return useSource(source, pickPanelActiveId);
     }
 
+    /**
+     * 测量元素宽度做容器查询：面板宽度（不是浏览器窗口）决定「左列表 + 右详情」还是单栏切换。
+     * 返回 [ref, width]；宿主没提供 ResizeObserver 时回落 window resize。
+     */
+    function useMeasuredWidth() {
+      var ref = useRef(null);
+      var [width, setWidth] = useState(0);
+      useEffect(function () {
+        var node = ref.current;
+        if (!node || typeof node.getBoundingClientRect !== 'function') return undefined;
+        var update = function () {
+          var w = Math.round(node.getBoundingClientRect().width);
+          setWidth(function (prev) { return prev === w ? prev : w; });
+        };
+        update();
+        if (typeof ResizeObserver === 'function') {
+          var ro = new ResizeObserver(update);
+          ro.observe(node);
+          return function () { ro.disconnect(); };
+        }
+        window.addEventListener('resize', update);
+        return function () { window.removeEventListener('resize', update); };
+      }, []);
+      return [ref, width];
+    }
+
+    /** 详情未选中时的右栏占位：给布局一个稳定宽度，不闪跳。 */
+    function DetailPlaceholder(props) {
+      return h(
+        'div',
+        { style: { flex: '1 1 auto', minWidth: 0, border: '1px dashed ' + DC.soft, borderRadius: DC.radius, background: 'transparent', padding: '24px 16px', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 0, boxSizing: 'border-box' } },
+        h(DarkEmptyState, { title: props.title || '点一条记录看详情', hint: props.hint || '' }),
+      );
+    }
+
+    /* ---- 统一的详情设计语言：所有记录详情共用同一套标题/分区/标签/卡片样式，
+       参考 Linear / Jira 的 master-detail：标题大而清晰、状态徽标、元信息小字、
+       主操作突出、分区标签统一小号大写灰字、内容卡片同一圆角与底色。 ---- */
+    function DETAIL_TITLE_STYLE() { return { fontSize: 15, fontWeight: 650, color: DC.text, lineHeight: 1.4, overflowWrap: 'anywhere', fontFamily: DC.displayFont }; }
+    function DETAIL_META_STYLE() { return { fontSize: 11, color: DC.dimmer, lineHeight: 1.5 }; }
+    function DETAIL_LABEL_STYLE() { return { fontSize: 10.5, color: DC.dimmer, letterSpacing: 0.6, marginBottom: 6, fontWeight: 600 }; }
+    function DETAIL_CARD_STYLE() { return { fontSize: 12, color: DC.dim, lineHeight: 1.7, background: DC.card2, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: DC.radiusSm, padding: '9px 12px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }; }
+    function DETAIL_PANEL_STYLE() { return { flex: '1 1 auto', minWidth: 0, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: DC.radius, background: DC.card, boxShadow: DC.shadow, padding: '16px 18px', overflowY: 'auto', minHeight: 0, boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: 12 }; }
+
+    function DetailSection(props) {
+      return h('div', { style: { display: 'flex', flexDirection: 'column' } },
+        h('div', { style: DETAIL_LABEL_STYLE() }, props.label),
+        props.children,
+      );
+    }
+
+    /** 快捷键帮助（? 键）：列出常用快捷键。 */
+    function HelpOverlay(props) {
+      if (!props.open) return null;
+      var rows = [
+        ['Ctrl / ⌘ + K', '命令面板'],
+        ['?', '打开 / 关闭本帮助'],
+        ['Esc', '关闭面板 / 清空搜索'],
+        ['Enter（搜索框）', '跳到搜索结果'],
+        ['a（消息阅读窗）', '分析这条'],
+        ['e（消息列表）', '标记已处理'],
+      ];
+      return h('div', { onClick: props.onClose, style: { position: 'fixed', inset: 0, zIndex: 95, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center' } },
+        h('div', { onClick: function (e) { e.stopPropagation(); }, style: { width: 'min(420px, 92vw)', background: DC.card, border: '1px solid ' + DC.border, borderRadius: DC.radius, padding: '14px 16px', boxShadow: '0 18px 50px rgba(0,0,0,0.35)' } },
+          h('div', { style: { display: 'flex', alignItems: 'center', marginBottom: 8 } },
+            h('span', { style: { fontSize: 14, fontWeight: 700, flex: 1 } }, '快捷键'),
+            h(GhostButton, { onClick: props.onClose }, '关闭')),
+          rows.map(function (r, i) {
+            return h('div', { key: i, style: { display: 'flex', gap: 10, padding: '6px 0', borderTop: '1px solid ' + DC.rowLine, fontSize: 12 } },
+              h('code', { style: { flex: '0 0 130px', fontFamily: 'monospace', fontSize: 11, background: DC.card2, borderRadius: 5, padding: '2px 6px', color: DC.accent } }, r[0]),
+              h('span', { style: { color: DC.dim } }, r[1]));
+          })));
+    }
+
+    /** 通知中心：把采集失败 / 自动分诊报错 / 闭环待确认 汇总成一个铃铛。 */
+    function NotificationBell(props) {
+      var [open, setOpen] = useState(false);
+      var items = [];
+      if (props.feishuError) items.push({ kind: 'err', text: '飞书采集：' + props.feishuError, act: props.onGoSettings, actLabel: '去设置' });
+      if (props.autoError) items.push({ kind: 'err', text: '自动分诊：' + props.autoError, act: props.onGoSettings, actLabel: '去设置' });
+      if (props.reviewCount) items.push({ kind: 'warn', text: props.reviewCount + ' 条闭环待确认', act: props.onGoReview, actLabel: '去确认' });
+      return h('div', { style: { position: 'relative' } },
+        h('button', {
+          onClick: function () { setOpen(function (v) { return !v; }); },
+          title: '通知中心',
+          style: { position: 'relative', border: '1px solid ' + DC.border, background: DC.card, color: items.length ? DC.warn : DC.dim, borderRadius: 7, padding: '5px 9px', cursor: 'pointer', fontSize: 12 },
+        }, '🔔' + (items.length ? ' ' + items.length : '')),
+        open
+          ? h('div', { style: { position: 'absolute', right: 0, top: '110%', zIndex: 60, width: 280, background: DC.card, border: '1px solid ' + DC.border, borderRadius: 10, boxShadow: '0 12px 32px rgba(0,0,0,0.3)', overflow: 'hidden' } },
+              items.length
+                ? items.map(function (it, i) {
+                    return h('div', { key: i, style: { display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderTop: i ? '1px solid ' + DC.soft : 0, fontSize: 11.5, color: DC.text } },
+                      h('span', { style: { flex: 1, minWidth: 0, overflowWrap: 'anywhere', color: it.kind === 'err' ? DC.error : DC.warn } }, it.text),
+                      it.act ? h(GhostButton, { onClick: function () { setOpen(false); it.act(); } }, it.actLabel) : null);
+                  })
+                : h('div', { style: { padding: '10px', fontSize: 11.5, color: DC.dimmer } }, '没有待处理通知'))
+          : null);
+    }
+
+    /** 命令面板（Ctrl+K）：输入过滤命令，回车执行第一条，Esc 关闭。 */
+    function CommandPalette(props) {
+      var [q, setQ] = useState('');
+      var inputRef = useRef(null);
+      useEffect(function () {
+        if (props.open && inputRef.current) inputRef.current.focus();
+        if (!props.open) setQ('');
+      }, [props.open]);
+      if (!props.open) return null;
+      var needle = q.trim().toLowerCase();
+      var recent = [];
+      try { recent = JSON.parse(localStorage.getItem('aiw.cmdRecent') || '[]'); } catch (e) {}
+      var list = (props.commands || []).filter(function (c) {
+        return !needle || String(c.label).toLowerCase().indexOf(needle) >= 0 || String(c.hint || '').toLowerCase().indexOf(needle) >= 0;
+      });
+      if (!needle) {
+        list = list.slice().sort(function (a, b) {
+          var ia = recent.indexOf(a.label), ib = recent.indexOf(b.label);
+          return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+        });
+      }
+      var run = function (c) {
+        try {
+          var r = [c.label].concat(recent.filter(function (x) { return x !== c.label; })).slice(0, 6);
+          localStorage.setItem('aiw.cmdRecent', JSON.stringify(r));
+        } catch (e) {}
+        props.onClose();
+        if (c && typeof c.run === 'function') c.run();
+      };
+      return h('div', {
+        onClick: props.onClose,
+        style: { position: 'fixed', inset: 0, zIndex: 90, background: 'rgba(0,0,0,0.4)', display: 'flex', justifyContent: 'center', paddingTop: '12vh' },
+      },
+        h('div', {
+          onClick: function (e) { e.stopPropagation(); },
+          style: { width: 'min(520px, 92vw)', maxHeight: '60vh', display: 'flex', flexDirection: 'column', background: DC.card, border: '1px solid ' + DC.border, borderRadius: DC.radius, overflow: 'hidden', boxShadow: '0 18px 50px rgba(0,0,0,0.35)' },
+        },
+          h('input', {
+            ref: inputRef,
+            value: q,
+            placeholder: '输入命令…（回车执行，Esc 关闭）',
+            onChange: function (e) { setQ(e.target.value); },
+            onKeyDown: function (e) {
+              if (e.key === 'Escape') { props.onClose(); return; }
+              if (e.key === 'Enter' && list.length) { e.preventDefault(); run(list[0]); }
+            },
+            style: { border: 0, borderBottom: '1px solid ' + DC.rowLine, background: 'transparent', color: DC.text, fontSize: 13, padding: '12px 14px', outline: 'none', fontFamily: 'inherit' },
+          }),
+          h('div', { style: { overflowY: 'auto', minHeight: 0 } },
+            list.length
+              ? list.map(function (c, i) {
+                  return h('button', {
+                    key: c.label + i,
+                    onClick: function () { run(c); },
+                    style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left', border: 0, borderBottom: '1px solid ' + DC.rowLine, background: 'transparent', color: DC.text, padding: '9px 14px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5 },
+                  },
+                    h('span', { style: { flex: 1 } }, c.label),
+                    c.hint ? h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, c.hint) : null);
+                })
+              : h('div', { style: { padding: '14px', fontSize: 12, color: DC.dimmer } }, '没有匹配的命令')),
+        ));
+    }
+
+    function DetailTabs(props) {
+      return h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', borderBottom: '1px solid ' + DC.rowLine, paddingBottom: 8 } },
+        props.tabs.map(function (t) {
+          var active = props.active === t[0];
+          return h('button', {
+            key: t[0],
+            onClick: function () { props.onChange(t[0]); },
+            style: {
+              fontSize: 11.5, padding: '4px 12px', borderRadius: 999, cursor: 'pointer', fontFamily: 'inherit',
+              border: '1px solid ' + (active ? colorMix(DC.accent, 40) : 'transparent'),
+              background: active ? DC.accentSoft : 'transparent',
+              color: active ? DC.accent : DC.dim,
+            },
+          }, t[1]);
+        }),
+      );
+    }
+
+    function DETAIL_FIELD_STYLE() { return { width: '100%', boxSizing: 'border-box', fontSize: 12, fontFamily: 'inherit', color: DC.text, background: DC.card2, border: '1px solid ' + DC.border, borderRadius: 7, padding: '7px 9px', resize: 'vertical', lineHeight: 1.6 }; }
+
+    /** 「收藏为经验」弹层：结构化字段，预填可信内容，确认才 POST /experience/save。 */
+    function SaveExperienceDialog(props) {
+      var [form, setForm] = useState(function () {
+        var seed = props.seed || {};
+        return { title: seed.title || '', symptom: seed.symptom || '', rootCause: seed.rootCause || '', steps: seed.steps || '', verified: false, verifyNote: '' };
+      });
+      var [busy, setBusy] = useState(false);
+      var [error, setError] = useState('');
+      var [done, setDone] = useState(null);
+      var set = function (key, value) { setForm(function (prev) { return Object.assign({}, prev, { [key]: value }); }); };
+      var submit = function () {
+        if (busy) return;
+        if (!form.title.trim() || !form.symptom.trim() || !form.steps.trim()) { setError('标题、适用场景和处理步骤都要填'); return; }
+        setBusy(true);
+        setError('');
+        api('/experience/save?source=workbench' + businessQuery(props.moduleId), {
+          title: form.title, symptom: form.symptom, rootCause: form.rootCause, steps: form.steps,
+          verified: form.verified, verifyNote: form.verifyNote,
+        }).then(function (result) {
+          setBusy(false);
+          if (!result || result.ok === false) { setError((result && result.error) || '保存失败'); return; }
+          setDone(result);
+          if (props.notify) props.notify(result.existing ? '已有同样的经验卡，未重复创建' : '已收藏为经验');
+          if (props.onSaved) props.onSaved(result);
+        }).catch(function (err) { setBusy(false); setError(String(err && err.message ? err.message : err)); });
+      };
+      return h('div', { style: { position: 'fixed', inset: 0, zIndex: 80, background: 'rgba(0,0,0,0.36)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }, onClick: props.close },
+        h('div', { onClick: function (e) { e.stopPropagation(); }, style: { width: 'min(560px, 100%)', maxHeight: '88vh', overflowY: 'auto', background: 'var(--dsw-alias-bg-layer-1, #202226)', border: '1px solid ' + DC.border, borderRadius: 14, padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 10, color: DC.text } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+            h('span', { style: { fontSize: 14, fontWeight: 700, flex: 1 } }, '收藏为经验'),
+            h(GhostButton, { onClick: props.close }, '关闭')),
+          h('div', { style: { fontSize: 11, color: DC.dimmer } }, '只保存可复用的要点，不复制整段聊天原文；保存后人工经验不会被 AI 覆盖。'),
+          done
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+                h('div', { style: { fontSize: 12.5, color: DC.ok } }, done.existing ? '这条经验已存在，没有重复创建。' : '已保存为经验卡：' + String(done.path || '')),
+                h(GhostButton, { onClick: props.close }, '完成'))
+            : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 9 } },
+                DetailSection({ label: '标题', children: h('input', { style: DETAIL_FIELD_STYLE(), value: form.title, maxLength: 100, onChange: function (e) { set('title', e.target.value); } }) }),
+                DetailSection({ label: '适用场景（什么情况下复用）', children: h('textarea', { style: DETAIL_FIELD_STYLE(), rows: 2, value: form.symptom, onChange: function (e) { set('symptom', e.target.value); } }) }),
+                DetailSection({ label: '关键判断 / 根因（可留空）', children: h('textarea', { style: DETAIL_FIELD_STYLE(), rows: 2, value: form.rootCause, onChange: function (e) { set('rootCause', e.target.value); } }) }),
+                DetailSection({ label: '处理步骤', children: h('textarea', { style: DETAIL_FIELD_STYLE(), rows: 4, value: form.steps, onChange: function (e) { set('steps', e.target.value); } }) }),
+                h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: DC.dim } },
+                  h('input', { type: 'checkbox', checked: form.verified, onChange: function (e) { set('verified', e.target.checked); } }), '结果已验证'),
+                form.verified ? h('input', { style: DETAIL_FIELD_STYLE(), placeholder: '验证方式 / 结果（可留空）', value: form.verifyNote, onChange: function (e) { set('verifyNote', e.target.value); } }) : null,
+                error ? h('div', { style: { fontSize: 11.5, color: DC.error } }, error) : null,
+                h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8 } },
+                  h(GhostButton, { onClick: props.close }, '取消'),
+                  h(GhostButton, { onClick: submit, disabled: busy }, busy ? '保存中…' : '保存'))),
+        ));
+    }
+
     var nowFn = function () {
       return Date.now();
     };
@@ -6286,6 +6366,10 @@ window.__ModuleLoader__.load({
           // 统一走 whenUiIdle：设置页开着就一直等，关掉后自动继续（最多 60s，超时按失败收尾）。
           return idleWait().then(function (idle) {
             if (!idle) throw new Error('工作台一直不可见或有设置弹窗挡着，已放弃打开这条会话');
+            if (opts.canReveal && !opts.canReveal()) {
+              warning = '已切换业务线，会话已保留，请回到原业务线打开';
+              return;
+            }
             if (RUNTIME.uiWorkspace && typeof RUNTIME.uiWorkspace.openSession === 'function') RUNTIME.uiWorkspace.openSession(sessionId);
             // openSession('reveal') 内部通常已经 selectPanel(null) 切回对话；只有它没切、主面板还占着时才补一刀
             if (readActivePanelId() !== null && RUNTIME.layout && typeof RUNTIME.layout.selectPanel === 'function') {
@@ -6321,7 +6405,7 @@ window.__ModuleLoader__.load({
     }
 
     /** 消费一批待开请求：串行排队，前一条开完会话/预填完才处理下一条；已处理过的 actionId 一律跳过。 */
-    function consumePending(list, onResult) {
+    function consumePending(list, onResult, canReveal) {
       var tasks = [];
       (list || []).forEach(function (item) {
         var actionId = String((item && item.actionId) || '');
@@ -6334,7 +6418,11 @@ window.__ModuleLoader__.load({
       });
       tasks.forEach(function (item) {
         pendingChain = pendingChain.then(function () {
-          return openPendingItem(item).then(function (result) {
+          if (canReveal && !canReveal()) {
+            delete pendingRecords[item.actionId];
+            return null;
+          }
+          return openPendingItem(item, { canReveal: canReveal }).then(function (result) {
             try {
               if (onResult) onResult(result, item);
             } catch (error) {}
@@ -6352,7 +6440,7 @@ window.__ModuleLoader__.load({
       var priority = item.priority || '';
       var sumLine = String(item.summary || (item.source && item.source.quote) || '').trim();
       var loopAction = props.loopAction || null;
-      var loopInfo = loopAction ? loopMeta(loopAction.state) : null;
+      var loopInfo = loopAction ? loopMeta(loopAction.state, loopAction) : null;
       var loopBusy = !!props.loopBusy;
       var [hover, setHover] = useState(false);
       var [confirmDel, setConfirmDel] = useState(false);
@@ -6386,8 +6474,8 @@ window.__ModuleLoader__.load({
             display: 'flex',
             alignItems: 'center',
             gap: 10,
-            padding: '10px 12px 10px 18px',
-            borderBottom: '1px solid ' + DC.soft,
+            padding: rowPadY() + 'px 12px ' + rowPadY() + 'px 18px',
+            borderBottom: '1px solid ' + DC.rowLine,
             opacity: done ? 0.55 : 1,
             position: 'relative',
             cursor: props.onSelect ? 'pointer' : 'default',
@@ -6395,7 +6483,7 @@ window.__ModuleLoader__.load({
             transition: 'background 120ms ease',
           },
         },
-        h('span', { style: { position: 'absolute', left: 8, top: 12, bottom: 12, width: 2, borderRadius: 2, background: catColor(item.cat || 'other') } }),
+        h('span', { className: 'aiw-stripe', style: { position: 'absolute', left: 8, top: 12, bottom: 12, width: 2, borderRadius: 2, background: catColor(item.cat || 'other') } }),
         h('input', {
           type: 'checkbox',
           checked: !!done,
@@ -6409,8 +6497,8 @@ window.__ModuleLoader__.load({
               style: {
                 fontSize: 10,
                 fontWeight: 700,
-                color: URGENCY_COLORS[priority] || DC.dimmer,
-                border: '1px solid ' + colorMix(URGENCY_COLORS[priority] || DC.dimmer, 34),
+                color: urgColor(priority) || DC.dimmer,
+                border: '1px solid ' + colorMix(urgColor(priority) || DC.dimmer, 34),
                 borderRadius: 4,
                 padding: '0 4px',
                 flex: '0 0 auto',
@@ -6529,7 +6617,7 @@ window.__ModuleLoader__.load({
       var cur = Math.min(props.page || 0, pages - 1);
       return h(
         'div',
-        { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderTop: '1px solid ' + DC.soft, flex: '0 0 auto' } },
+        { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderTop: '1px solid ' + DC.rowLine, flex: '0 0 auto' } },
         h(GhostButton, { onClick: function () { props.onPage(Math.max(0, cur - 1)); } }, '上一页'),
         h('span', { style: { fontSize: 11.5, color: DC.dim } }, (cur + 1) + ' / ' + pages + ' 页 · 共 ' + total + ' 条'),
         h(GhostButton, { onClick: function () { props.onPage(Math.min(pages - 1, cur + 1)); } }, '下一页'),
@@ -6557,6 +6645,8 @@ window.__ModuleLoader__.load({
       var detailReqRef = useRef('');
       var [view, setView] = useState('todo');
       var [mode, setMode] = useState('list');
+      var [wrapRef, wrapWidth] = useMeasuredWidth();
+      var narrow = wrapWidth > 0 && wrapWidth < 720;
       var [syncDone, setSyncDone] = useState(function () {
         try {
           return localStorage.getItem('aiw.todo.syncdone.v1') !== '0';
@@ -6572,6 +6662,31 @@ window.__ModuleLoader__.load({
       // 换视图/筛选时回第一页；搜索词在防抖落定时和页码一起归零，避免敲字时多打一条旧页请求
       useEffect(function () { setTodoPage(0); }, [view, catF, bizF, mode]);
       var [selTodo, setSelTodo] = useState('');
+      // 详情/列表分栏宽度可拖拽 + 记忆
+      var [listW, setListW] = useState(function () {
+        try { var v = Number(localStorage.getItem('aiw.todoListW')); return v >= 260 && v <= 640 ? v : 380; } catch (e) { return 380; }
+      });
+      var dragRef = useRef(null);
+      var onSplitDown = function (e) {
+        e.preventDefault();
+        var startX = e.clientX;
+        var startW = listW;
+        var move = function (ev) {
+          var w = Math.max(260, Math.min(640, startW + (ev.clientX - startX)));
+          dragRef.current = w;
+          setListW(w);
+        };
+        var up = function () {
+          window.removeEventListener('mousemove', move);
+          window.removeEventListener('mouseup', up);
+          try { localStorage.setItem('aiw.todoListW', String(dragRef.current || startW)); } catch (err) {}
+        };
+        window.addEventListener('mousemove', move);
+        window.addEventListener('mouseup', up);
+      };
+      var [detailTab, setDetailTab] = useState('overview');
+      useEffect(function () { setDetailTab('overview'); }, [selTodo]);
+      var [saveExpOpen, setSaveExpOpen] = useState(false);
       // 乐观更新：{todoId: {status, done, completedAt, priority, due, _deleted}} 叠在服务端行上渲染，
       // checkbox 即时响应；写成功后静默重查当前页再清理 patch，失败回滚（去掉 patch）并 notify。
       var [localPatch, setLocalPatch] = useState({});
@@ -6673,7 +6788,7 @@ window.__ModuleLoader__.load({
           if (bizF) params.push('biz=' + encodeURIComponent(bizF));
           if (debouncedTodoQuery) params.push('q=' + encodeURIComponent(debouncedTodoQuery));
         }
-        if (props.moduleFilter) params.push('module=' + encodeURIComponent(props.moduleFilter));
+        if (props.moduleFilter) params.push('scope=business', 'module=' + encodeURIComponent(props.moduleFilter));
         // 换页/换筛选后旧行已不代表本页：进加载态给骨架；静默刷新才保留当前页内容
         if (!quiet) {
           setTodoState(function (prev) {
@@ -6761,7 +6876,7 @@ window.__ModuleLoader__.load({
           }
           if (detailReqRef.current === selTodo) return;
           detailReqRef.current = selTodo;
-          api('/todos/list?id=' + encodeURIComponent(selTodo))
+          api('/todos/list?id=' + encodeURIComponent(selTodo) + businessQuery(props.moduleFilter))
             .then(function (payload) {
               if (!alive.current) return;
               var hit = payload && payload.todos && payload.todos[0];
@@ -6792,21 +6907,50 @@ window.__ModuleLoader__.load({
 
       // 详情面板的同会话上下文：按会话单独查一页消息（/feishu/state 已不再返回 400 条 messages）
       var [todoChatCtx, setTodoChatCtx] = useState({ chatId: '', rows: [] });
+      // 外壳工作区列表（待办级「处理工作区」下拉用）：RUNTIME.workspaces.list 是 {getSnapshot, subscribe} 源
+      var [wsOptions, setWsOptions] = useState([]);
+      useEffect(function () {
+        var source = RUNTIME && RUNTIME.workspaces && RUNTIME.workspaces.list;
+        if (!source || typeof source.getSnapshot !== 'function') return undefined;
+        var readList = function () {
+          if (!alive.current) return;
+          var snapshot = null;
+          try { snapshot = source.getSnapshot(); } catch (error) { return; }
+          var items = snapshot && Array.isArray(snapshot.items) ? snapshot.items : [];
+          setWsOptions(items.filter(function (row) { return row && row.workspaceId; }).map(function (row) {
+            return { value: String(row.workspaceId), label: String(row.title || row.path || row.workspaceId), path: String(row.path || '') };
+          }));
+        };
+        readList();
+        if (typeof source.subscribe !== 'function') return undefined;
+        var unsubscribe = null;
+        try { unsubscribe = source.subscribe(readList); } catch (error) { return undefined; }
+        return function () { if (typeof unsubscribe === 'function') unsubscribe(); };
+      }, []);
       useEffect(
         function () {
           if (!selTodo) return;
           var srcChat = '';
+          var srcTime = 0;
           (todoState.rows || []).forEach(function (row) {
-            if (!srcChat && row.id === selTodo && row.source) srcChat = String(row.source.chatId || '');
+            if (!srcChat && row.id === selTodo && row.source) { srcChat = String(row.source.chatId || ''); srcTime = Number(row.source.time || 0); }
           });
-          if (!srcChat && detailTodo && detailTodo.id === selTodo && detailTodo.source) srcChat = String(detailTodo.source.chatId || '');
+          if (!srcChat && detailTodo && detailTodo.id === selTodo && detailTodo.source) { srcChat = String(detailTodo.source.chatId || ''); srcTime = Number(detailTodo.source.time || 0); }
           if (!srcChat || todoChatCtx.chatId === srcChat) return;
-          api('/messages?chatId=' + encodeURIComponent(srcChat) + '&view=all&pageSize=100')
+          var loadLocal = function () {
+            return api('/messages?chatId=' + encodeURIComponent(srcChat) + '&view=all&pageSize=100' + businessQuery(props.moduleFilter))
+              .then(function (payload) {
+                if (!alive.current) return;
+                setTodoChatCtx({ chatId: srcChat, rows: payload && Array.isArray(payload.rows) ? payload.rows : [] });
+              });
+          };
+          api('/messages/live-context?chatId=' + encodeURIComponent(srcChat) + '&time=' + encodeURIComponent(srcTime || '') + '&span=10800000')
             .then(function (payload) {
               if (!alive.current) return;
-              setTodoChatCtx({ chatId: srcChat, rows: payload && Array.isArray(payload.rows) ? payload.rows : [] });
+              if (payload && payload.ok && Array.isArray(payload.rows) && payload.rows.length) setTodoChatCtx({ chatId: srcChat, rows: payload.rows });
+              else return loadLocal();
             })
-            .catch(function () {});
+            .catch(function () { return loadLocal(); });
         },
         [selTodo, todoState.rows, detailTodo],
       );
@@ -6834,9 +6978,15 @@ window.__ModuleLoader__.load({
 
       // ---- 飞书处理闭环：action 按 todoId 建索引（活跃最新一条优先，终态兜底给「再发起」）
       // 顶层传了 loop（共享 /loop/state 快照）就订阅它，否则回落自轮询
-      var loopData = useLoopState('', props.loop);
+      var loopData = useLoopState(props.moduleFilter || '', props.loop);
       var loopByTodo = {};
-      (loopData.loop.actions || []).forEach(function (action) {
+      // 回填 AI 结果按 todoId 索引：todoId 全局唯一，不能因 action.module 与当前线不一致而丢
+      // （群卡片闭环的 action.module 可能为空/通用），所以合并未过滤的共享快照一起索引。
+      var loopActions = (loopData.loop.actions || []).concat(
+        props.loop && Array.isArray(props.loop.actions) ? props.loop.actions : []
+      );
+      loopActions.forEach(function (action) {
+        if (!action || !action.todoId) return;
         var prev = loopByTodo[action.todoId];
         if (!prev) {
           loopByTodo[action.todoId] = action;
@@ -6848,6 +6998,20 @@ window.__ModuleLoader__.load({
         else if (nextActive === prevActive && (action.updatedAt || 0) > (prev.updatedAt || 0)) loopByTodo[action.todoId] = action;
       });
       var [loopBusy, setLoopBusy] = useState('');
+      // 键盘导航：j/k 上下条、Enter 打开/关闭详情（输入框内不拦截）
+      useEffect(function () {
+        var onKey = function (e) {
+          var tag = (e.target && e.target.tagName || '').toLowerCase();
+          if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+          var list = todos || [];
+          if (!list.length) return;
+          var idx = list.findIndex(function (r) { return r.id === selTodo; });
+          if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); setSelTodo(list[Math.min(list.length - 1, idx + 1)].id); }
+          else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); setSelTodo(list[Math.max(0, idx - 1)].id); }
+        };
+        window.addEventListener('keydown', onKey);
+        return function () { window.removeEventListener('keydown', onKey); };
+      }, [todos, selTodo]);
 
       var runLoop = function (kind, item, action) {
         if (loopBusy) return;
@@ -6856,8 +7020,8 @@ window.__ModuleLoader__.load({
         // 只剩两种写操作：start 生成待开请求（客户端 /loop/pending 开工），dismiss 忽略一轮
         var request =
           kind === 'start'
-            ? api('/loop/start', { todoId: item.id })
-            : api('/loop/dismiss', { actionId: action.id });
+            ? api('/loop/start?source=workbench' + businessQuery(props.moduleFilter), { todoId: item.id })
+            : api('/loop/dismiss?source=workbench' + businessQuery(props.moduleFilter), { actionId: action.id });
         request
           .then(function (result) {
             setLoopBusy('');
@@ -6963,7 +7127,7 @@ window.__ModuleLoader__.load({
         var text = draft.trim();
         if (!text) return;
         setDraft('');
-        api('/todos/create', { text: text })
+        api('/todos/create?source=workbench' + businessQuery(props.moduleFilter), { text: text })
           .then(function (result) {
             afterWrite(result, { scope: 'create' });
           })
@@ -6986,6 +7150,14 @@ window.__ModuleLoader__.load({
       };
       // 待办列表数据；详情面板/看板兜底用
       var todos = pagedFiltered;
+      // 默认打开第一条：本页有数据且当前没选中/选中的不在本页（跳转未命中）时自动选第一条
+      useEffect(function () {
+        if (props.moduleFilter === undefined) return;
+        if (!todos.length) return;
+        if (selTodo && todos.some(function (row) { return row.id === selTodo; })) return;
+        var first = todos[0].id;
+        if (first && first !== selTodo) setSelTodo(first);
+      }, [todos[0] && todos[0].id, selTodo]);
       // 看板列取「全部视图」的一页（已含 open+done，cancelled 单列）
       var boardRows = pagedFiltered.filter(function (row) {
         return row.status !== 'cancelled';
@@ -6999,7 +7171,7 @@ window.__ModuleLoader__.load({
       var todoListLoading = todoState.status === 'loading';
       var todoListError = todoState.error || '';
       // 工具栏下拉统一样式（与消息视图共用一份）
-      var toolSelectStyle = TOOL_SELECT_STYLE;
+      var toolSelectStyle = TOOL_SELECT_STYLE();
 
       var dedupeBusy = useRef(false);
       var dedupeRun = function () {
@@ -7062,7 +7234,7 @@ window.__ModuleLoader__.load({
           ? h(
               'div',
               // 列表自己滚动：flex 撑满剩余高度 + minHeight:0，overflowY 才真的生效（原来 overflow:hidden 会把后面的待办裁掉）
-              { style: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', border: '1px solid ' + DC.soft, borderRadius: 10, boxSizing: 'border-box' } },
+              { style: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: 10, boxSizing: 'border-box' } },
               todoListError
                 ? h(LoadErrorState, {
                     title: '待办列表读不出来',
@@ -7165,7 +7337,7 @@ window.__ModuleLoader__.load({
                 });
                 return h(
                   'div',
-                  { key: column[0], style: { flex: 1, minWidth: 0, background: DC.card, border: '1px solid ' + DC.soft, borderRadius: 10, padding: 8 } },
+                  { key: column[0], style: { flex: 1, minWidth: 0, background: DC.card, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: 10, padding: 8 } },
                   h(
                     'div',
                     { style: { fontSize: 11, color: DC.dimmer, display: 'flex', gap: 6, marginBottom: 6 } },
@@ -7211,7 +7383,7 @@ window.__ModuleLoader__.load({
           var target = selTodo;
           relatedReqRef.current = target;
           setRelatedExp({ todoId: target, status: 'loading', rows: [], error: '' });
-          api('/experience/related?text=' + encodeURIComponent(text.slice(0, 200)) + '&limit=3')
+          api('/experience/related?todoId=' + encodeURIComponent(target) + '&text=' + encodeURIComponent(text.slice(0, 200)) + '&limit=3' + businessQuery(props.moduleFilter))
             .then(function (payload) {
               if (relatedReqRef.current !== target) return;
               setRelatedExp({
@@ -7238,189 +7410,277 @@ window.__ModuleLoader__.load({
         if (!item && detailTodo && detailTodo.id === selTodo) item = todoRowWithPatch(detailTodo);
         if (!item) return null;
         var ctx = [];
+        var srcQuote = null;
         if (item.source && item.source.messageId && todoChatCtx.chatId === String(item.source.chatId || '')) {
           var idx = -1;
           todoChatCtx.rows.forEach(function (m, i) {
-            if (m.id === item.source.messageId) idx = i;
+            if (m.id === item.source.messageId) {
+              idx = i;
+              if (m.quote) srcQuote = m.quote;
+            }
           });
           if (idx >= 0) ctx = todoChatCtx.rows.slice(Math.max(0, idx - 3), idx + 4);
         }
         var due2 = dueLabel(item.due);
+        var action = loopByTodo[item.id];
+        var report = action && action.report;
+        var status = loopMeta(action ? action.state : item.done ? 'sent' : 'notified', action);
+        var metaBits = [
+          item.source && item.source.senderName,
+          item.source && item.source.chatName && item.source.chatName !== (item.source && item.source.senderName) ? item.source.chatName : '',
+          item.createdAt ? clockOf(item.createdAt) : '',
+        ].filter(Boolean);
+        // 主操作按闭环状态决定（参考 QHR：一个主按钮 + 少量次操作）
+        var primaryBtn = action && action.sessionId && props.openSession
+          ? h(GhostButton, { onClick: function () { props.openSession(action.sessionId); } }, '打开会话')
+          : !item.done && item.status !== 'cancelled' && (!action || action.state === 'notified' || action.state === 'dismissed')
+            ? h(GhostButton, { disabled: !!loopBusy, onClick: function () { runLoop('start', item, action); } }, '开始处理')
+            : null;
+        var statusButtons = h(
+          'div',
+          { style: { display: 'flex', gap: 4 } },
+          ['todo', 'doing', 'done', 'cancelled'].map(function (st) {
+            var active = (item.status || (item.done ? 'done' : 'todo')) === st;
+            var label = st === 'todo' ? '待处理' : st === 'doing' ? '进行中' : st === 'done' ? '已完成' : '已取消';
+            return h('button', {
+              key: st,
+              onClick: function () { setStatus(item, st); },
+              style: {
+                flex: 1, fontSize: 11, padding: '4px 0', borderRadius: 6,
+                border: '1px solid ' + (active ? DC.accent : DC.soft),
+                background: active ? DC.accentSoft : 'transparent',
+                color: active ? DC.accent : DC.dim, cursor: 'pointer',
+                transition: 'background 120ms ease, color 120ms ease',
+              },
+            }, label);
+          }),
+        );
+        var overviewBody = h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+          statusButtons,
+          h(
+            'div',
+            { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 11, color: DC.dimmer } }, '优先级'),
+            h('select', {
+              value: item.priority || 'P2',
+              onChange: function (e) { updateField(item, { priority: e.target.value }); },
+              style: { fontSize: 11, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 6, padding: '2px 6px', cursor: 'pointer' },
+            }, h('option', { value: 'P0' }, 'P0'), h('option', { value: 'P1' }, 'P1'), h('option', { value: 'P2' }, 'P2')),
+            h('span', { style: { fontSize: 11, color: DC.dimmer, marginLeft: 4 } }, '截止'),
+            h('input', {
+              type: 'date',
+              value: item.due || '',
+              onChange: function (e) { updateField(item, { due: e.target.value }); },
+              style: { fontSize: 11, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 6, padding: '2px 6px', colorScheme: 'light dark', fontFamily: 'inherit' },
+            }),
+          ),
+          dsec(
+            '处理工作区',
+            h(
+              'div',
+              { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+              h(
+                'select',
+                {
+                  value: item.workspaceId || '',
+                  onChange: function (e) { updateField(item, { workspaceId: e.target.value, cwd: '' }); },
+                  style: { fontSize: 11.5, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 6, padding: '4px 7px', cursor: 'pointer', fontFamily: 'inherit' },
+                  title: '「发起处理」开会话落在这个工作区；空=跟随模块配置',
+                },
+                h('option', { value: '' }, '跟随模块（默认）'),
+                wsOptions.map(function (w) { return h('option', { key: w.value, value: w.value, title: w.path || '' }, w.label); }),
+                item.workspaceId && !wsOptions.some(function (w) { return w.value === item.workspaceId; })
+                  ? h('option', { value: item.workspaceId }, item.workspaceId + '（工作区已不存在）')
+                  : null,
+              ),
+              h(CwdInput, {
+                value: item.cwd || '',
+                placeholder: '或自定义文件夹路径（没选工作区时生效）',
+                onCommit: function (v) { updateField(item, { cwd: v, workspaceId: '' }); },
+              }),
+              h('span', { style: { fontSize: 10.5, color: DC.dimmer, lineHeight: 1.5 } }, '选了工作区就以它为准；自定义文件夹只在没选工作区时生效；都不填则跟随模块配置。'),
+            ),
+          ),
+          item.summary ? dsec('AI 摘要', h('div', { style: { fontSize: 12, color: DC.dim, lineHeight: 1.6 } }, item.summary)) : null,
+          item.reason ? dsec('判断依据', h('div', { style: { fontSize: 11.6, color: DC.dimmer, lineHeight: 1.6 } }, item.reason)) : null,
+          item.reply ? dsec('建议回复', h('div', { style: { fontSize: 12, color: DC.dim, lineHeight: 1.6 } }, item.reply)) : null,
+          item.done && action && (action.answer || (action.report && action.report.conclusion))
+            ? h('div', { className: 'aiw-ai', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '8px 10px', borderRadius: 8, background: DC.aiBg, border: '1px solid ' + colorMix(DC.accent, 30) } },
+                h('span', { style: { fontSize: 11.5, color: DC.dim, flex: 1, minWidth: 120 } }, '已完成。要把结论回复给原会话吗？'),
+                h(GhostButton, {
+                  active: true,
+                  disabled: loopBusy === 'reply:' + item.id,
+                  onClick: function () {
+                    if (loopBusy) return;
+                    setLoopBusy('reply:' + item.id);
+                    api('/loop/reply-draft', { actionId: action.id, text: action.report ? action.report.conclusion : action.answer })
+                      .then(function (result) {
+                        setLoopBusy('');
+                        if (!result || result.ok === false) { if (props.notify) props.notify((result && result.error) || '生成草稿失败'); return; }
+                        if (props.notify) props.notify('已生成回复草稿，可在消息页「草稿」里发给飞书');
+                      })
+                      .catch(function (error) { setLoopBusy(''); if (props.notify) props.notify(String((error && error.message) || error)); });
+                  },
+                }, loopBusy === 'reply:' + item.id ? '生成中…' : '生成回复草稿'))
+            : null,
+          h(GhostButton, { tone: 'danger', onClick: function () { remove(item); setSelTodo(''); }, title: '删除这条待办' }, '删除待办'),
+        );
+        var aiBody = report || (action && action.answer)
+          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+              h('div', { style: { fontSize: 12.4, color: DC.text, lineHeight: 1.7, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', background: DC.card2, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: 9, padding: '10px 12px' } }, report ? report.conclusion : action.answer),
+              report && report.evidence && report.evidence.length
+                ? dsec('证据', h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } }, report.evidence.map(function (e, i) {
+                    return h('div', { key: i, style: { fontSize: 11.6, color: DC.dim, background: DC.card2, borderRadius: 8, padding: '6px 9px', lineHeight: 1.5 } },
+                      h('div', null, e.claim),
+                      h('div', { style: { fontSize: 10.5, color: DC.dimmer, marginTop: 2 } }, e.source));
+                  })))
+                : null,
+              report && report.questions && report.questions.length
+                ? dsec('待确认问题', h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } }, report.questions.map(function (q, i) {
+                    return h('div', { key: i, style: { fontSize: 11.6, color: q.blocking ? DC.warn : DC.dim, background: DC.card2, borderRadius: 8, padding: '6px 9px', lineHeight: 1.5 } }, (q.blocking ? '阻塞 · ' : '') + q.question);
+                  })))
+                : null,
+              action
+                ? h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid ' + DC.rowLine } },
+                    h(GhostButton, {
+                      active: true,
+                      disabled: loopBusy === 'reply:' + item.id,
+                      title: '把这条结论变成草稿，编辑后以你的身份发回原会话',
+                      onClick: function () {
+                        if (loopBusy) return;
+                        setLoopBusy('reply:' + item.id);
+                        api('/loop/reply-draft', { actionId: action.id, text: report ? report.conclusion : action.answer })
+                          .then(function (result) {
+                            setLoopBusy('');
+                            if (!result || !result.ok) { if (props.notify) props.notify((result && result.error) || '生成草稿失败'); return; }
+                            if (props.notify) props.notify('已生成回复草稿，可在消息页「草稿」里发给飞书');
+                          })
+                          .catch(function (error) { setLoopBusy(''); if (props.notify) props.notify(String((error && error.message) || error)); });
+                      },
+                    }, loopBusy === 'reply:' + item.id ? '生成中…' : '生成回复草稿'),
+                    h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '草稿发出时默认使用你的飞书身份，未登录则用机器人身份'))
+                : null,
+            )
+          : h(DarkEmptyState, { title: '还没有 AI 分析结果', hint: action ? '会话还没产出结论，点「打开会话」继续' : '点「开始处理」发起 AI 分析' });
+        var sourceBody = h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+          item.source && item.source.quote
+            ? dsec('来源消息', h('div', null,
+                srcQuote ? h(QuoteBlock, { quote: srcQuote, limit: 200 }) : null,
+                h('div', { style: { fontSize: 12, color: DC.dim, lineHeight: 1.6, background: DC.card2, borderRadius: 8, padding: '8px 10px' } }, item.source.quote),
+                h('div', { style: { display: 'flex', gap: 8, marginTop: 6, fontSize: 10.5, color: DC.dimmer, flexWrap: 'wrap', alignItems: 'center' } },
+                  item.source.senderName ? h('span', null, item.source.senderName) : null,
+                  item.source.chatName && item.source.chatName !== item.source.senderName ? h('span', null, item.source.chatName) : null,
+                  item.source.time ? h('span', null, new Date(item.source.time).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })) : null,
+                  item.source.messageId && props.onOpenMessage ? h(GhostButton, { onClick: function () { props.onOpenMessage(item.source.messageId); } }, '定位消息') : null,
+                  item.source.link ? h(GhostButton, { onClick: function () { openUrl(item.source.link); } }, '打开飞书 ↗') : null,
+                ),
+              ))
+            : null,
+          (item.sources || []).length
+            ? dsec('其他来源（同事项合并 ' + item.sources.length + ' 条）', h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } }, item.sources.map(function (s, i) {
+                return h('div', { key: i, style: { fontSize: 11.6, color: DC.dim, background: DC.card2, borderRadius: 8, padding: '6px 9px', lineHeight: 1.5, display: 'flex', gap: 6, alignItems: 'center' } },
+                  h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, (s.senderName || '？') + '：' + String(s.quote || '').slice(0, 80)),
+                  s.messageId && props.onOpenMessage ? h(GhostButton, { onClick: function () { props.onOpenMessage(s.messageId); } }, '定位') : null,
+                );
+              })))
+            : null,
+          ctx.length
+            ? dsec('同会话上下文', h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } }, ctx.map(function (m) {
+                return h('div', { key: m.id, style: { fontSize: 11.6, color: m.id === item.source.messageId ? DC.accent : DC.dim, background: DC.card2, borderRadius: 8, padding: '6px 9px', lineHeight: 1.5 } },
+                  m.quote ? h(QuoteBlock, { quote: m.quote, limit: 100 }) : null,
+                  h('span', { style: { color: DC.dimmer } }, (m.senderName || '？') + '：'),
+                  String(m.text || '').slice(0, 120),
+                );
+              })))
+            : null,
+          !(item.source && item.source.quote) && !(item.sources || []).length && !ctx.length
+            ? h(DarkEmptyState, { title: '没有来源信息', hint: '这条待办是手动建的，没有关联飞书消息' })
+            : null,
+        );
+        var expBody = h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+          h(GhostButton, {
+            onClick: function () {
+              setSaveExpOpen(true);
+            },
+            title: '把这条待办的可复用处理沉淀成经验卡',
+            style: { alignSelf: 'flex-start' },
+          }, '收藏为经验'),
+          relatedExp.status === 'loading'
+          ? h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '正在找相似经验…')
+          : relatedExp.status === 'error'
+            ? h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '经验库暂时读不出来：' + relatedExp.error)
+            : !relatedExp.rows.length
+              ? h(DarkEmptyState, { title: '没有找到相似的历史经验', hint: '处理完并验收后，这条会沉淀进经验库' })
+              : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } }, relatedExp.rows.map(function (exp) {
+                  return h('button', {
+                    key: exp.id,
+                    onClick: function () { if (props.goExperience) props.goExperience(exp.id); },
+                    title: '在经验库打开这条经验',
+                    style: { display: 'flex', flexDirection: 'column', gap: 2, width: '100%', textAlign: 'left', border: DC.edgeW + 'px solid ' + DC.cardEdge, background: DC.card2, borderRadius: 8, padding: '6px 9px', cursor: 'pointer', color: DC.text, fontFamily: 'inherit' },
+                  },
+                    h('span', { style: { fontSize: 11.8, fontWeight: 600, lineHeight: 1.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, exp.title || '(没标题)'),
+                    h('span', { style: { fontSize: 10.5, color: DC.dimmer, display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                      h(Pill, { color: DC.running }, exp.module || 'general'),
+                      h(Pill, { color: DC.dim }, categoryLabel(exp.category)),
+                      Number(exp.recur_count) > 1 ? h(Pill, { color: DC.accent }, '复发 ×' + exp.recur_count) : null,
+                    ),
+                  );
+                }),
+          ),
+        );
+        var tabDefs = [['overview', '概览'], ['ai', 'AI 结果'], ['source', '来源'], ['exp', '经验']];
+        var tabBody = detailTab === 'ai' ? aiBody : detailTab === 'source' ? sourceBody : detailTab === 'exp' ? expBody : overviewBody;
+        var saveDialog = saveExpOpen
+          ? h(SaveExperienceDialog, {
+              moduleId: props.moduleFilter,
+              notify: props.notify,
+              close: function () { setSaveExpOpen(false); },
+              onSaved: function () {
+                setSaveExpOpen(false);
+                if (props.notify) props.notify('经验已保存，可在「经验」页查看');
+              },
+              seed: {
+                title: (item.text || '').slice(0, 100),
+                symptom: [item.summary, item.source && item.source.quote ? '来源：' + String(item.source.quote).slice(0, 300) : ''].filter(Boolean).join('\n\n'),
+                rootCause: item.reason || (report && report.conclusion) || (action && action.answer ? String(action.answer).slice(0, 800) : ''),
+                steps: '',
+              },
+            })
+          : null;
         return h(
           'div',
-          { style: { width: 'min(380px, 100%)', maxWidth: '100%', flex: '0 1 380px', border: '1px solid ' + DC.soft, borderRadius: 12, background: DC.card, padding: '14px 16px', overflowY: 'auto', minHeight: 0, boxSizing: 'border-box' } },
+          { className: 'aiw-sec aiw-card', style: DETAIL_PANEL_STYLE() },
           h(
             'div',
             { style: { display: 'flex', alignItems: 'flex-start', gap: 8 } },
             h('span', { style: { width: 3, alignSelf: 'stretch', borderRadius: 2, background: catColor(item.cat || 'other'), flex: '0 0 auto' } }),
-            h('div', { style: { flex: 1, minWidth: 0, fontSize: 13.4, fontWeight: 650, color: DC.text } }, item.text || '（无标题）'),
-            h(GhostButton, { onClick: function () { setSelTodo(''); } }, '关闭'),
+            h('div', { style: Object.assign({ flex: 1, minWidth: 0 }, DETAIL_TITLE_STYLE()) }, item.text || '（无标题）'),
+            h(GhostButton, { onClick: function () { setSelTodo(''); } }, narrow ? '‹ 返回列表' : '关闭'),
           ),
           h(
             'div',
-            { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 } },
+            { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+            h(Pill, { text: status.label, color: status.color }),
             h(Pill, { text: categoryLabel(item.cat || 'other'), color: catColor(item.cat || 'other') }),
             h(Pill, { text: item.bizLabel || '通用', color: DC.dimmer }),
             item.priority ? h(Pill, { text: item.priority, color: item.priority === 'P0' ? DC.error : DC.warn }) : null,
             due2.text ? h(Pill, { text: due2.text, color: due2.color }) : null,
           ),
+          metaBits.length ? h('div', { style: DETAIL_META_STYLE() }, metaBits.join(' · ')) : null,
           h(
             'div',
-            { style: { display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10, paddingTop: 10, borderTop: '1px solid ' + DC.soft } },
-            h(
-              'div',
-              { style: { display: 'flex', gap: 4 } },
-              ['todo', 'doing', 'done', 'cancelled'].map(function (st) {
-                var active = (item.status || (item.done ? 'done' : 'todo')) === st;
-                var label = st === 'todo' ? '待处理' : st === 'doing' ? '进行中' : st === 'done' ? '已完成' : '已取消';
-                return h('button', {
-                  key: st,
-                  onClick: function () { setStatus(item, st); },
-                  style: {
-                    flex: 1,
-                    fontSize: 11,
-                    padding: '4px 0',
-                    borderRadius: 6,
-                    border: '1px solid ' + (active ? DC.accent : DC.soft),
-                    background: active ? DC.accentSoft : 'transparent',
-                    color: active ? DC.accent : DC.dim,
-                    cursor: 'pointer',
-                    transition: 'background 120ms ease, color 120ms ease',
-                  },
-                }, label);
-              }),
-            ),
-            h(
-              'div',
-              { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
-              h('span', { style: { fontSize: 11, color: DC.dimmer } }, '优先级'),
-              h('select', {
-                value: item.priority || 'P2',
-                onChange: function (e) { updateField(item, { priority: e.target.value }); },
-                style: { fontSize: 11, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 6, padding: '2px 6px', cursor: 'pointer' },
-              }, h('option', { value: 'P0' }, 'P0'), h('option', { value: 'P1' }, 'P1'), h('option', { value: 'P2' }, 'P2')),
-              h('span', { style: { fontSize: 11, color: DC.dimmer, marginLeft: 4 } }, '截止'),
-              h('input', {
-                type: 'date',
-                value: item.due || '',
-                onChange: function (e) { updateField(item, { due: e.target.value }); },
-                style: { fontSize: 11, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 6, padding: '2px 6px', colorScheme: 'light dark', fontFamily: 'inherit' },
-              }),
-            ),
-            h(GhostButton, { tone: 'danger', onClick: function () { remove(item); setSelTodo(''); }, title: '删除这条待办' }, '删除待办'),
+            { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+            primaryBtn,
+            !item.done && item.status !== 'cancelled'
+              ? h(GhostButton, { onClick: function () { setStatus(item, 'done'); } }, '标记完成')
+              : null,
+            action && (action.state === 'notified' || action.state === 'opening' || action.state === 'running' || action.state === 'review')
+              ? h(GhostButton, { onClick: function () { runLoop('dismiss', item, action); }, disabled: !!loopBusy }, '忽略')
+              : null,
           ),
-          item.summary ? dsec('AI 摘要', h('div', { style: { fontSize: 12, color: DC.dim, lineHeight: 1.6 } }, item.summary)) : null,
-          item.reason ? dsec('判断依据', h('div', { style: { fontSize: 11.6, color: DC.dimmer, lineHeight: 1.6 } }, item.reason)) : null,
-          item.reply ? dsec('建议回复', h('div', { style: { fontSize: 12, color: DC.dim, lineHeight: 1.6 } }, item.reply)) : null,
-          // 相似历史经验：只在详情里出现；点一条跳到经验库页并打开该条（navigate util experience + openId）
-          relatedExp.status !== 'idle'
-            ? dsec(
-                '相似历史经验' + (relatedExp.status === 'ready' && relatedExp.rows.length ? ' ' + relatedExp.rows.length : ''),
-                relatedExp.status === 'loading'
-                  ? h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '正在找相似经验…')
-                  : relatedExp.status === 'error'
-                    ? h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '经验库暂时读不出来：' + relatedExp.error)
-                    : !relatedExp.rows.length
-                      ? h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '没有找到相似的历史经验')
-                      : h(
-                          'div',
-                          { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
-                          relatedExp.rows.map(function (exp) {
-                            return h(
-                              'button',
-                              {
-                                key: exp.id,
-                                onClick: function () {
-                                  if (props.goExperience) props.goExperience(exp.id);
-                                },
-                                title: '在经验库打开这条经验',
-                                style: {
-                                  display: 'flex',
-                                  flexDirection: 'column',
-                                  gap: 2,
-                                  width: '100%',
-                                  textAlign: 'left',
-                                  border: '1px solid ' + DC.soft,
-                                  background: DC.card2,
-                                  borderRadius: 8,
-                                  padding: '6px 9px',
-                                  cursor: 'pointer',
-                                  color: DC.text,
-                                  fontFamily: 'inherit',
-                                },
-                              },
-                              h(
-                                'span',
-                                { style: { fontSize: 11.8, fontWeight: 600, lineHeight: 1.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-                                exp.title || '(没标题)',
-                              ),
-                              h(
-                                'span',
-                                { style: { fontSize: 10.5, color: DC.dimmer, display: 'flex', gap: 6, flexWrap: 'wrap' } },
-                                h(Pill, { color: DC.running }, exp.module || 'general'),
-                                h(Pill, { color: DC.dim }, categoryLabel(exp.category)),
-                                Number(exp.recur_count) > 1 ? h(Pill, { color: DC.accent }, '复发 ×' + exp.recur_count) : null,
-                              ),
-                            );
-                          }),
-                        ),
-              )
-            : null,
-          item.source && item.source.quote
-            ? dsec(
-                '来源消息',
-                h(
-                  'div',
-                  null,
-                  h('div', { style: { fontSize: 12, color: DC.dim, lineHeight: 1.6, background: DC.card2, borderRadius: 8, padding: '8px 10px' } }, item.source.quote),
-                  h(
-                    'div',
-                    { style: { display: 'flex', gap: 8, marginTop: 6, fontSize: 10.5, color: DC.dimmer, flexWrap: 'wrap', alignItems: 'center' } },
-                    item.source.senderName ? h('span', null, item.source.senderName) : null,
-                    item.source.chatName && item.source.chatName !== item.source.senderName ? h('span', null, item.source.chatName) : null,
-                    item.source.time ? h('span', null, new Date(item.source.time).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })) : null,
-                    item.source.messageId && props.onOpenMessage
-                      ? h(GhostButton, { onClick: function () { props.onOpenMessage(item.source.messageId); } }, '定位消息')
-                      : null,
-                    item.source.link ? h(GhostButton, { onClick: function () { openUrl(item.source.link); } }, '打开飞书 ↗') : null,
-                  ),
-                ),
-              )
-            : null,
-          (item.sources || []).length
-            ? dsec(
-                '其他来源（同事项合并 ' + item.sources.length + ' 条）',
-                h(
-                  'div',
-                  { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
-                  item.sources.map(function (s, i) {
-                    return h(
-                      'div',
-                      { key: i, style: { fontSize: 11.6, color: DC.dim, background: DC.card2, borderRadius: 8, padding: '6px 9px', lineHeight: 1.5, display: 'flex', gap: 6, alignItems: 'center' } },
-                      h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, (s.senderName || '？') + '：' + String(s.quote || '').slice(0, 80)),
-                      s.messageId && props.onOpenMessage ? h(GhostButton, { onClick: function () { props.onOpenMessage(s.messageId); } }, '定位') : null,
-                    );
-                  }),
-                ),
-              )
-            : null,
-          ctx.length
-            ? dsec(
-                '同会话上下文',
-                h(
-                  'div',
-                  { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
-                  ctx.map(function (m) {
-                    return h(
-                      'div',
-                      { key: m.id, style: { fontSize: 11.6, color: m.id === item.source.messageId ? DC.accent : DC.dim, background: DC.card2, borderRadius: 8, padding: '6px 9px', lineHeight: 1.5 } },
-                      h('span', { style: { color: DC.dimmer } }, (m.senderName || '？') + '：'),
-                      String(m.text || '').slice(0, 120),
-                    );
-                  }),
-                ),
-              )
-            : null,
+          h(DetailTabs, { tabs: tabDefs, active: detailTab, onChange: setDetailTab }),
+          h('div', { style: { flex: 1, minHeight: 0 } }, tabBody),
+          saveDialog,
         );
       })();
 
@@ -7521,8 +7781,8 @@ window.__ModuleLoader__.load({
         h(
           'div',
           // 父行拉伸到剩余高度：里面的 listBody 才有确定高度可滚，别用 flex-start 让列表被内容撑高后裁掉
-          { style: { display: 'flex', gap: 14, minHeight: 0, flex: 1, alignItems: 'stretch', overflow: 'hidden' } },
-          h('div', { style: { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 10, overflow: 'hidden' } },
+          { ref: wrapRef, style: { display: 'flex', gap: 14, minHeight: 0, flex: 1, alignItems: 'stretch', overflow: 'hidden' } },
+          h('div', { style: { flex: narrow ? '1 1 auto' : '0 0 ' + listW + 'px', minWidth: 0, minHeight: 0, display: narrow && detailPanel ? 'none' : 'flex', flexDirection: 'column', gap: 10, overflow: 'hidden' } },
         listBody,
         mode === 'list'
           ? h('div', { style: { flex: '0 0 auto' } }, h(Pager, { page: todoPageSafe, total: filteredTotal, size: 30, onPage: setTodoPage }))
@@ -7542,7 +7802,16 @@ window.__ModuleLoader__.load({
           h(GhostButton, { onClick: add }, '添加'),
         ),
         ),
-        detailPanel,
+        !narrow && detailPanel
+          ? h('div', {
+              onMouseDown: onSplitDown,
+              title: '拖动调整列表宽度',
+              style: { flex: '0 0 6px', cursor: 'col-resize', background: 'transparent', borderRadius: 3, alignSelf: 'stretch' },
+              onMouseEnter: function (e) { e.currentTarget.style.background = DC.soft; },
+              onMouseLeave: function (e) { e.currentTarget.style.background = 'transparent'; },
+            })
+          : null,
+        detailPanel || (!narrow && props.moduleFilter && mode === 'list' && todos.length ? h(DetailPlaceholder, { title: '点一条待办看详情', hint: '状态、AI 结果与来源都在这里' }) : null),
         ),
         ),
       );
@@ -7556,6 +7825,7 @@ window.__ModuleLoader__.load({
       var [draftName, setDraftName] = useState('');
       var [content, setContent] = useState('');
       var [loaded, setLoaded] = useState(false);
+      var [editing, setEditing] = useState(false);
 
       useEffect(
         function () {
@@ -7574,6 +7844,7 @@ window.__ModuleLoader__.load({
             setDraftName(json.name);
             setContent(json.content || '');
             setLoaded(true);
+            setEditing(false);
           })
           .catch(function (error) {
             props.notify(error.message);
@@ -7585,6 +7856,7 @@ window.__ModuleLoader__.load({
         setDraftName('');
         setContent('');
         setLoaded(true);
+        setEditing(true);
       };
 
       var save = function () {
@@ -7619,75 +7891,58 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: 12, alignItems: 'start' } },
+        { style: { display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'stretch', minHeight: 480, minWidth: 0 } },
         h(
-          Card,
-          {
-            title: '笔记',
-            icon: h(IconNote, { size: 13 }),
-            extra: h(GhostButton, { onClick: startNew }, '+ 写一篇'),
-          },
-          notes.length
+          'div',
+          { className: 'aiw-card', style: { flex: '0 1 300px', minWidth: 220, display: 'flex', flexDirection: 'column', background: DC.card, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: DC.radius, overflow: 'hidden' } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderBottom: '1px solid ' + DC.rowLine } },
+            h(IconNote, { size: 13, color: DC.accent }),
+            h('span', { style: { fontSize: 13, fontWeight: 650, flex: 1 } }, '笔记'),
+            h(Pill, { text: notes.length + ' 篇', color: DC.dimmer, size: 9.6 }),
+            h(GhostButton, { onClick: startNew }, '+ 写一篇')),
+          h('div', { className: 'aiw-stagger', style: { flex: 1, minHeight: 0, overflowY: 'auto' } },
+            notes.length
+              ? notes.map(function (note) {
+                  var on = picked === note.name;
+                  return h(
+                    'button',
+                    { key: note.name, type: 'button', className: 'aiw-row', onClick: function () { open(note.name); },
+                      style: { '--c': on ? DC.accent : DC.dimmer, display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left', background: on ? DC.accentSoft : 'transparent', border: 0, borderTop: '1px solid ' + DC.rowLine, padding: '8px 12px 8px 16px', cursor: 'pointer', color: DC.text, fontFamily: 'inherit' } },
+                    h('span', { style: { flex: 1, minWidth: 0, fontSize: 12.2, fontWeight: on ? 650 : 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, note.name),
+                    h('span', { style: { fontSize: 10, color: DC.dimmer, flex: '0 0 auto' } }, dayLabel(note.updatedAt)),
+                  );
+                })
+              : h('div', { style: { padding: '14px 12px', fontSize: 11.5, color: DC.dimmer } }, '还一篇都没有')),
+        ),
+        h(
+          'div',
+          { className: 'aiw-card aiw-sec', style: { flex: '1 1 320px', minWidth: 260, display: 'flex', flexDirection: 'column', background: DC.card, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: DC.radius, overflow: 'hidden' } },
+          loaded
             ? h(
                 'div',
-                { style: { display: 'flex', flexDirection: 'column', gap: 1, maxHeight: 460, overflow: 'auto' } },
-                notes.map(function (note) {
-                  return h(ListRow, {
-                    key: note.name,
-                    title: note.name,
-                    right: dayLabel(note.updatedAt),
-                    onClick: function () {
-                      open(note.name);
-                    },
-                  });
-                }),
-              )
-            : h('div', { style: { fontSize: 12, color: DC.dimmer } }, '还一篇都没有'),
-        ),
-        loaded
-          ? h(
-              Card,
-              {
-                title: '编辑',
-                icon: h(IconNote, { size: 13 }),
-                extra: h(
-                  'div',
-                  { style: { display: 'flex', gap: 6 } },
+                { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderBottom: '1px solid ' + DC.rowLine, flexWrap: 'wrap' } },
+                  h(IconNote, { size: 13, color: DC.accent }),
+                  h('span', { style: { fontSize: 13, fontWeight: 650, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, editing ? '编辑' : (draftName || picked)),
                   picked && picked !== 'new' ? h(GhostButton, { onClick: function () { remove(picked); }, tone: 'danger' }, '删掉') : null,
-                  h(GhostButton, { onClick: save, active: true }, '保存'),
-                ),
-              },
-              h(TextInput, {
-                value: draftName,
-                placeholder: '笔记标题，会变成文件名',
-                onChange: setDraftName,
-                style: { width: '100%' },
-              }),
-              h('textarea', {
-                value: content,
-                onChange: function (event) {
-                  setContent(event.target.value);
-                },
-                placeholder: '随便写。Markdown 格式，存在 ~/.dsh/ai-workbench/notes/ 下面。',
-                spellCheck: false,
-                style: {
-                  width: '100%',
-                  minHeight: 380,
-                  resize: 'vertical',
-                  fontSize: 12.5,
-                  lineHeight: 1.6,
-                  color: DC.text,
-                  background: DC.card2,
-                  border: '1px solid ' + DC.soft,
-                  borderRadius: 8,
-                  padding: 10,
-                  outline: 'none',
-                  fontFamily: 'inherit',
-                  boxSizing: 'border-box',
-                },
-              }),
-            )
-          : h(DarkEmptyState, { title: '左边选一篇，或者右上角写一篇', hint: 'AI 踩过的坑、跑通的命令、结论，都值得记一笔' }),
+                  h(GhostButton, { onClick: function () { setEditing(function (v) { return !v; }); } }, editing ? '阅读' : '编辑'),
+                  editing ? h(GhostButton, { onClick: save, active: true }, '保存') : null),
+                editing
+                  ? h(TextInput, { value: draftName, placeholder: '笔记标题，会变成文件名', onChange: setDraftName, style: { width: '100%', boxSizing: 'border-box', margin: '10px 12px 0' } })
+                  : null,
+                editing
+                  ? h('textarea', {
+                      value: content,
+                      onChange: function (event) { setContent(event.target.value); },
+                      placeholder: '随便写。Markdown 格式，存在 ~/.dsh/ai-workbench/notes/ 下面。',
+                      spellCheck: false,
+                      style: { flex: 1, minHeight: 320, resize: 'none', fontSize: 12.5, lineHeight: 1.6, color: DC.text, background: DC.card2, border: 0, borderTop: '1px solid ' + DC.rowLine, padding: '12px 14px', outline: 'none', fontFamily: 'inherit', boxSizing: 'border-box', width: '100%' },
+                    })
+                  : h('div', { style: { flex: 1, minHeight: 320, overflowY: 'auto', background: DC.card2, padding: '12px 14px', boxSizing: 'border-box' } },
+                      renderMarkdown(content || '（空笔记）')),
+              )
+            : h(DarkEmptyState, { title: '左边选一篇，或者右上角写一篇', hint: 'AI 踩过的坑、跑通的命令、结论，都值得记一笔' }),
+        ),
       );
     }
 
@@ -7740,7 +7995,7 @@ window.__ModuleLoader__.load({
         h(
           Card,
           {
-            title: props.sessionFilter ? '本模块的 AI 对话' : '所有工作区的对话',
+            title: props.sessionFilter ? '本模块的处理会话' : '所有工作区的处理会话',
             icon: h(IconChat, { size: 13 }),
             extra: h(
               'div',
@@ -7761,6 +8016,12 @@ window.__ModuleLoader__.load({
             ),
           },
           h(TextInput, { value: keyword, placeholder: '搜对话标题或文件夹', onChange: setKeyword }),
+          !shown.length
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start', padding: '14px 4px' } },
+                h('span', { style: { fontSize: 12.5, fontWeight: 650, color: DC.text } }, '还没有处理会话'),
+                h('span', { style: { fontSize: 11.5, color: DC.dimmer, lineHeight: 1.7 } }, '处理会话是闭环「去完成」时创建的 AI 工作会话。在待办里点「去完成」发起一条闭环，这里就会出现对应会话；不是 bug，只是还没跑过。'),
+                props.onGoTodos ? h(GhostButton, { onClick: props.onGoTodos, active: true }, '去待办发起闭环') : null)
+            : null,
           h(
             'div',
             { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
@@ -8019,7 +8280,7 @@ window.__ModuleLoader__.load({
         analysis
           ? h(
               'div',
-              { style: { background: DC.accentSoft, border: '1px solid ' + DC.soft, borderRadius: 12, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 } },
+              { className: 'aiw-ai', style: { background: DC.aiBg, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: DC.radius, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 } },
               h(
                 'div',
                 { style: { display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' } },
@@ -8051,9 +8312,9 @@ window.__ModuleLoader__.load({
                 key: 'digest-' + turn.index,
                 style: {
                   background: DC.card,
-                  border: '1px solid ' + DC.soft,
-                  borderRadius: 12,
-                  padding: '9px 11px',
+                  border: DC.edgeW + 'px solid ' + DC.cardEdge,
+                  borderRadius: DC.radius,
+                  padding: rowPadY() + 'px 11px',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 6,
@@ -8167,6 +8428,8 @@ window.__ModuleLoader__.load({
       var [debounced, setDebounced] = useState('');
       var [page, setPage] = useState(0);
       var [picked, setPicked] = useState(null); // { id, title, content, path, folder, row }
+      var [expWrapRef, expWrapWidth] = useMeasuredWidth();
+      var expNarrow = expWrapWidth > 0 && expWrapWidth < 760;
       var [detailStatus, setDetailStatus] = useState('idle');
       var [feedback, setFeedback] = useState(null); // { kind, text }
       var [rootDraft, setRootDraft] = useState('');
@@ -8198,7 +8461,8 @@ window.__ModuleLoader__.load({
         function (quiet) {
           var seq = ++seqRef.current;
           var params = ['page=' + encodeURIComponent(String(page)), 'pageSize=30'];
-          if (moduleF) params.push('module=' + encodeURIComponent(moduleF));
+          if (props.moduleId) params.push('scope=business', 'module=' + encodeURIComponent(props.moduleId));
+          else if (moduleF) params.push('module=' + encodeURIComponent(moduleF));
           if (categoryF) params.push('category=' + encodeURIComponent(categoryF));
           if (dateF) params.push('date=' + encodeURIComponent(dateF));
           if (debounced) params.push('q=' + encodeURIComponent(debounced));
@@ -8253,7 +8517,7 @@ window.__ModuleLoader__.load({
         pickedRef.current = row.id;
         setPicked({ id: row.id, title: row.title || '', content: '', path: row.path || '', folder: '', row: row });
         setDetailStatus('loading');
-        api('/experience/file?id=' + encodeURIComponent(row.id))
+        api('/experience/file?id=' + encodeURIComponent(row.id) + businessQuery(props.moduleId))
           .then(function (payload) {
             if (pickedRef.current !== row.id) return;
             if (!payload || !payload.ok) {
@@ -8285,6 +8549,14 @@ window.__ModuleLoader__.load({
 
       // 从待办详情跳进来的 target id：当前筛选/分页里找不到时按 id 单条补读（GET /experience/file）
       var focusReqRef = useRef('');
+      // 模块视图默认打开第一条经验（没指定聚焦、用户也还没选、列表已就绪时）
+      useEffect(
+        function () {
+          if (!props.moduleId || picked || focusId || state.status !== 'ready' || !state.rows.length) return;
+          openRow(state.rows[0]);
+        },
+        [props.moduleId, picked, focusId, state.status, state.rows.length && state.rows[0] && state.rows[0].id],
+      );
       // 已挂载时再次导航过来（props.openId 变化）：同步到 focusId，由下面的 effect 打开
       useEffect(
         function () {
@@ -8312,7 +8584,7 @@ window.__ModuleLoader__.load({
           // 列表还没加载完（loading）就等下一轮；加载完仍没有 → 按 id 补读一次
           if (state.status !== 'ready' || focusReqRef.current === focusId) return;
           focusReqRef.current = focusId;
-          api('/experience/file?id=' + encodeURIComponent(focusId))
+          api('/experience/file?id=' + encodeURIComponent(focusId) + businessQuery(props.moduleId))
             .then(function (payload) {
               if (!payload || !payload.ok || !payload.row) {
                 setFocusId('');
@@ -8344,7 +8616,7 @@ window.__ModuleLoader__.load({
         if (!row || !row.id) return;
         setBusy('stale:' + row.id);
         setFeedback(null);
-        api('/experience/stale', { id: row.id, stale: !!stale })
+        api('/experience/stale?source=workbench' + businessQuery(props.moduleId), { id: row.id, stale: !!stale })
           .then(function (payload) {
             if (!payload || !payload.ok) throw new Error((payload && payload.error) || '标记失败');
             setFeedback({ kind: 'ok', text: stale ? '已标记为过时，检索时不再召回' : '已恢复为可用经验' });
@@ -8371,7 +8643,7 @@ window.__ModuleLoader__.load({
         if (!row || !row.id) return;
         setBusy('del:' + row.id);
         setFeedback(null);
-        api('/experience/delete', { id: row.id })
+        api('/experience/delete?source=workbench' + businessQuery(props.moduleId), { id: row.id })
           .then(function (payload) {
             if (!payload || !payload.ok) throw new Error((payload && payload.error) || '删除失败');
             setFeedback({ kind: 'ok', text: '已删除文件与索引' });
@@ -8458,19 +8730,21 @@ window.__ModuleLoader__.load({
       var sourceOfRow = function (row) {
         var key = String((row && row.source) || 'loop');
         if (key === 'feishu-bridge') return { label: '飞书对话', color: DC.accent };
+        if (key === 'manual') return { label: '人工收藏', color: DC.ok };
         return { label: '闭环', color: DC.dimmer };
       };
 
+      var [reviewOnly, setReviewOnly] = useState(false);
       var toolbar = h(
         'div',
         { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', rowGap: 6 } },
-        h(
+        props.moduleId ? null : h(
           'select',
           {
             value: moduleF,
             onChange: function (ev) { setModuleF(ev.target.value); },
             title: '按业务模块筛选经验',
-            style: TOOL_SELECT_STYLE,
+            style: TOOL_SELECT_STYLE(),
           },
           h('option', { key: 'all', value: '' }, '全部模块'),
           (state.modules || []).map(function (mod) {
@@ -8483,7 +8757,7 @@ window.__ModuleLoader__.load({
             value: categoryF,
             onChange: function (ev) { setCategoryF(ev.target.value); },
             title: '按问题类型筛选经验',
-            style: TOOL_SELECT_STYLE,
+            style: TOOL_SELECT_STYLE(),
           },
           h('option', { key: 'all', value: '' }, '全部类型'),
           EXP_CATEGORIES.map(function (cat) {
@@ -8504,6 +8778,11 @@ window.__ModuleLoader__.load({
           style: { flex: '1 1 170px', minWidth: 0, fontSize: 11.5 },
         }),
         dateF ? h(GhostButton, { onClick: function () { setDateF(''); } }, '清空日期') : null,
+        h('button', {
+          onClick: function () { setReviewOnly(!reviewOnly); },
+          title: '只看旧档（飞书对话/闭环自动沉淀），逐条确认移出召回或保留',
+          style: { fontSize: 11, padding: '4px 10px', borderRadius: 999, cursor: 'pointer', fontFamily: 'inherit', border: '1px solid ' + (reviewOnly ? colorMix(DC.warn, 40) : DC.soft), background: reviewOnly ? colorMix(DC.warn, 10) : 'transparent', color: reviewOnly ? DC.warn : DC.dim },
+        }, '旧档复核'),
         h('span', { style: { fontSize: 10.5, color: DC.dimmer, whiteSpace: 'nowrap' } }, '共 ' + state.total + ' 条'),
       );
 
@@ -8518,7 +8797,7 @@ window.__ModuleLoader__.load({
             rowGap: 6,
             padding: '7px 10px',
             borderRadius: 10,
-            border: '1px solid ' + DC.soft,
+            border: DC.edgeW + 'px solid ' + DC.cardEdge,
             background: DC.card,
             fontSize: 11.5,
           },
@@ -8585,9 +8864,18 @@ window.__ModuleLoader__.load({
                   paddingRight: 2,
                 },
               },
-              state.rows.map(function (row) {
+              (reviewOnly ? state.rows.filter(function (row) { return row.source !== 'manual'; }) : state.rows).map(function (row) {
                 var active = picked && picked.id === row.id;
                 var stale = !!row.stale;
+                // 复核模式：不需要点开也能就地移出召回/恢复，列表够密
+                var reviewToggle = reviewOnly
+                  ? h('span', {
+                      role: 'button',
+                      title: stale ? '恢复到召回' : '移出召回（不删文件，可恢复）',
+                      onClick: function (e) { e.stopPropagation(); setStale(row, !stale); },
+                      style: { flex: '0 0 auto', alignSelf: 'center', fontSize: 10.5, padding: '3px 9px', borderRadius: 999, cursor: 'pointer', color: stale ? DC.ok : DC.warn, border: '1px solid ' + (stale ? colorMix(DC.ok, 40) : colorMix(DC.warn, 40)), background: 'transparent', whiteSpace: 'nowrap' },
+                    }, stale ? '恢复' : '移出召回')
+                  : null;
                 return h(
                   'button',
                   {
@@ -8637,6 +8925,7 @@ window.__ModuleLoader__.load({
                       : null,
                   ),
                   h(IconChevron, { size: 12, open: active }),
+                  reviewToggle,
                 );
               }),
               h(Pager, {
@@ -8657,8 +8946,8 @@ window.__ModuleLoader__.load({
             gap: 8,
             minWidth: 0,
             minHeight: 0,
-            border: '1px solid ' + DC.soft,
-            borderRadius: 12,
+            border: DC.edgeW + 'px solid ' + DC.cardEdge,
+            borderRadius: DC.radius,
             background: DC.card,
             padding: '10px 12px',
           },
@@ -8680,6 +8969,26 @@ window.__ModuleLoader__.load({
                   'div',
                   { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
                   h(GhostButton, {
+                    onClick: function () {
+                      api('/experience/feedback', { id: picked.id, vote: 1 }).then(function (r) {
+                        if (r && r.ok) { if (props.notify) props.notify('已标记有用'); load(true); }
+                        else if (props.notify) props.notify((r && r.error) || '反馈失败');
+                      });
+                    },
+                    active: Number(picked.row && picked.row.feedback) > 0,
+                    title: '这条经验帮上忙了',
+                  }, '有用'),
+                  h(GhostButton, {
+                    onClick: function () {
+                      api('/experience/feedback', { id: picked.id, vote: -1 }).then(function (r) {
+                        if (r && r.ok) { if (props.notify) props.notify('已标记没用并移出召回'); load(true); }
+                        else if (props.notify) props.notify((r && r.error) || '反馈失败');
+                      });
+                    },
+                    active: Number(picked.row && picked.row.feedback) < 0,
+                    title: '这条经验没用/过时，移出召回',
+                  }, '没用'),
+                  h(GhostButton, {
                     onClick: function () { setStale(picked.row, !(picked.row && picked.row.stale)); },
                     disabled: busy === 'stale:' + picked.id,
                     active: !(picked.row && picked.row.stale),
@@ -8700,7 +9009,7 @@ window.__ModuleLoader__.load({
                     onClick: function () { removeRow(picked.row); },
                     disabled: busy === 'del:' + picked.id,
                   }, busy === 'del:' + picked.id ? '删除中…' : '删除'),
-                  h(GhostButton, { onClick: function () { pickedRef.current = ''; setPicked(null); setDetailStatus('idle'); } }, '关闭'),
+                  h(GhostButton, { onClick: function () { pickedRef.current = ''; setPicked(null); setDetailStatus('idle'); } }, expNarrow ? '‹ 返回列表' : '关闭'),
                 ),
               ),
               picked.folder
@@ -8710,26 +9019,21 @@ window.__ModuleLoader__.load({
                 ? h(LoadingBlock, { label: '正在读 Markdown…', rows: 3 })
                 : detailStatus === 'error'
                   ? h(LoadErrorState, { title: '这条经验读不出来', message: picked.error || '', onRetry: function () { openRow(picked.row); } })
-                  : h('pre', {
+                  : h('div', {
                       style: {
                         margin: 0,
                         flex: '1 1 auto',
                         minHeight: 260,
-                        maxHeight: 'calc(100vh - 250px)',
+                        maxHeight: 'none',
                         overflow: 'auto',
-                        whiteSpace: 'pre-wrap',
                         wordBreak: 'break-word',
-                        fontSize: 11.8,
-                        lineHeight: 1.7,
-                        color: DC.text,
                         background: DC.card2,
-                        border: '1px solid ' + DC.soft,
+                        border: DC.edgeW + 'px solid ' + DC.cardEdge,
                         borderRadius: 9,
-                        padding: 12,
-                        fontFamily: 'inherit',
+                        padding: '10px 14px',
                         boxSizing: 'border-box',
                       },
-                    }, picked.content || '（空文件）'),
+                    }, renderMarkdown(picked.content || '')),
             )
           : h(DarkEmptyState, {
               title: '左侧点一条经验看全文',
@@ -8752,18 +9056,19 @@ window.__ModuleLoader__.load({
         h(
           'div',
           {
-            className: 'aiw-experience-grid',
+            ref: expWrapRef,
+            className: 'aiw-experience-grid aiw-stagger',
             style: {
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(min(340px, 100%), 1fr))',
+              gridTemplateColumns: expNarrow ? 'minmax(0, 1fr)' : 'minmax(min(340px, 40%), 2fr) minmax(min(380px, 55%), 3fr)',
               gap: 12,
               alignItems: 'stretch',
               flex: '1 1 auto',
               minHeight: 0,
             },
           },
-          listPanel,
-          detailPanel,
+          expNarrow && picked ? null : listPanel,
+          expNarrow && !picked ? null : detailPanel,
         ),
       );
     }
@@ -8924,7 +9229,7 @@ window.__ModuleLoader__.load({
                         display: 'flex',
                         alignItems: 'center',
                         gap: 8,
-                        border: '1px solid ' + DC.soft,
+                        border: DC.edgeW + 'px solid ' + DC.cardEdge,
                         background: DC.card2,
                         borderRadius: 8,
                         padding: '6px 8px',
@@ -8948,7 +9253,7 @@ window.__ModuleLoader__.load({
                           fontSize: 11.5,
                           color: DC.text,
                           background: DC.card,
-                          border: '1px solid ' + DC.soft,
+                          border: DC.edgeW + 'px solid ' + DC.cardEdge,
                           borderRadius: 6,
                           padding: '2px 7px',
                           minWidth: 110,
@@ -8966,7 +9271,7 @@ window.__ModuleLoader__.load({
             : h('div', { style: { fontSize: 12, color: DC.dimmer } }, '还一条都没有'),
           h(
             'div',
-            { style: { display: 'flex', flexDirection: 'column', gap: 6, borderTop: '1px solid ' + DC.soft, paddingTop: 8 } },
+            { style: { display: 'flex', flexDirection: 'column', gap: 6, borderTop: '1px solid ' + DC.rowLine, paddingTop: 8 } },
             h(
               'div',
               { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
@@ -9030,6 +9335,28 @@ window.__ModuleLoader__.load({
       var sessions = props.sessions || [];
       var feishu = (data.feishu && data.feishu.recent) || [];
       var needle = keyword.trim().toLowerCase();
+      var [businessResults, setBusinessResults] = useState(null);
+      useEffect(function () {
+        if (!props.moduleId || !needle) return;
+        var alive = true;
+        var timer = setTimeout(function () {
+          api('/search?q=' + encodeURIComponent(needle) + businessQuery(props.moduleId)).then(function (result) {
+            if (alive) setBusinessResults({ module: props.moduleId, query: needle, result: result });
+          }).catch(function (error) {
+            if (alive) setBusinessResults({ module: props.moduleId, query: needle, error: String(error.message || error) });
+          });
+        }, 220);
+        return function () { alive = false; clearTimeout(timer); };
+      }, [props.moduleId, needle]);
+      var scoped = businessResults && businessResults.module === props.moduleId && businessResults.query === needle ? businessResults : null;
+      if (props.moduleId) {
+        todos = (scoped && scoped.result && scoped.result.todos) || [];
+        feishu = (scoped && scoped.result && scoped.result.messages) || [];
+        notes = [];
+        sessions = [];
+      }
+      if (props.moduleId && needle && !scoped) return h(LoadingBlock, { label: '正在搜索当前业务线…', rows: 3 });
+      if (scoped && scoped.error) return h(DarkEmptyState, { title: '搜索失败', hint: scoped.error });
 
       var hit = function (text) {
         return String(text || '').toLowerCase().indexOf(needle) >= 0;
@@ -9181,7 +9508,74 @@ window.__ModuleLoader__.load({
         counts: { important: 0, all: 0, todo: 0 },
         error: '',
       });
-      var [filter, setFilter] = useState('important');
+      var [filter, setFilter] = useState(props.actionable ? 'actionable' : 'important');
+      var [selectedItem, setSelectedItem] = useState(null);
+      var [itemError, setItemError] = useState('');
+      var [itemSaveExp, setItemSaveExp] = useState(false);
+      var [itemWrapRef, itemWrapWidth] = useMeasuredWidth();
+      var itemNarrow = itemWrapWidth > 0 && itemWrapWidth < 720;
+      // 关联待办的处理记录：选中事项时按需读一次（同线 /loop/state），右栏直接展示 AI 结论
+      var [linkedAction, setLinkedAction] = useState({ todoId: '', action: null, loading: false });
+      useEffect(function () {
+        var todoId = selectedItem && selectedItem.todoId;
+        if (!todoId || !moduleId) { setLinkedAction({ todoId: '', action: null, loading: false }); return undefined; }
+        var aliveLink = true;
+        setLinkedAction({ todoId: todoId, action: null, loading: true });
+        api('/loop/state?module=' + encodeURIComponent(moduleId)).then(function (payload) {
+          if (!aliveLink) return;
+          var hit = null;
+          (payload && payload.actions || []).forEach(function (a) {
+            if (a.todoId === todoId && (!hit || (a.updatedAt || 0) > (hit.updatedAt || 0))) hit = a;
+          });
+          setLinkedAction({ todoId: todoId, action: hit, loading: false });
+        }).catch(function () { if (aliveLink) setLinkedAction({ todoId: todoId, action: null, loading: false }); });
+        return function () { aliveLink = false; };
+      }, [selectedItem && selectedItem.todoId, moduleId]);
+      // 来源消息原文：选中事项时按 messageId 补读一条（同线），让详情能看到原始诉求而不是只有摘要
+      var [srcMsg, setSrcMsg] = useState({ messageId: '', row: null, loading: false });
+      useEffect(function () {
+        var messageId = selectedItem && selectedItem.messageId;
+        if (!messageId || !moduleId) { setSrcMsg({ messageId: '', row: null, loading: false }); return undefined; }
+        var aliveSrc = true;
+        setSrcMsg({ messageId: messageId, row: null, loading: true });
+        api('/messages?id=' + encodeURIComponent(messageId) + businessQuery(moduleId)).then(function (payload) {
+          if (!aliveSrc) return;
+          setSrcMsg({ messageId: messageId, row: (payload && payload.rows && payload.rows[0]) || null, loading: false });
+        }).catch(function () { if (aliveSrc) setSrcMsg({ messageId: messageId, row: null, loading: false }); });
+        return function () { aliveSrc = false; };
+      }, [selectedItem && selectedItem.messageId, moduleId]);
+      // 同会话上下文：优先直读飞书拿完整对话（含中间来回），失败回落本地采集
+      var [itemCtx, setItemCtx] = useState({ chatId: '', rows: [], open: false });
+      useEffect(function () {
+        var chatId = srcMsg.row && srcMsg.row.chatId;
+        if (!chatId || !moduleId) { setItemCtx({ chatId: '', rows: [], open: false }); return undefined; }
+        var aliveCtx = true;
+        var anchor = srcMsg.row && srcMsg.row.time;
+        var apply = function (rows) {
+          if (!aliveCtx) return;
+          setItemCtx(function (prev) { return { chatId: chatId, rows: rows || [], open: prev.chatId === chatId ? prev.open : false }; });
+        };
+        var loadLocal = function () {
+          return api('/messages?chatId=' + encodeURIComponent(chatId) + '&view=all&pageSize=8' + businessQuery(moduleId)).then(function (payload) {
+            apply((payload && payload.rows) || []);
+          });
+        };
+        api('/messages/live-context?chatId=' + encodeURIComponent(chatId) + '&time=' + encodeURIComponent(anchor || '') + '&span=10800000')
+          .then(function (payload) {
+            if (payload && payload.ok && Array.isArray(payload.rows) && payload.rows.length) apply(payload.rows);
+            else return loadLocal();
+          })
+          .catch(function () { return loadLocal(); });
+        return function () { aliveCtx = false; };
+      }, [srcMsg.row && srcMsg.row.chatId, moduleId]);
+      useEffect(function () {
+        if (!props.openId) return;
+        var alive = true;
+        api('/items?id=' + encodeURIComponent(props.openId) + businessQuery(moduleId)).then(function (result) {
+          if (alive) { setItemError(''); setSelectedItem(result.rows[0] || null); }
+        }).catch(function (error) { if (alive) setItemError(String(error.message || error)); });
+        return function () { alive = false; };
+      }, [props.openId, moduleId]);
       var [page, setPage] = useState(0);
       var alive = useRef(true);
       var listRefreshRef = useRef(null);
@@ -9189,9 +9583,11 @@ window.__ModuleLoader__.load({
       var load = useCallback(
         function (quiet) {
           var seq = ++itemSeqRef.current;
-          var params = ['module=' + encodeURIComponent(moduleId), 'page=' + encodeURIComponent(String(page)), 'pageSize=30'];
+          var params = ['page=' + encodeURIComponent(String(page)), 'pageSize=30'];
+          if (moduleId) params.push('scope=business', 'module=' + encodeURIComponent(moduleId));
           if (filter === 'important') params.push('filter=important');
           else if (filter === 'todo') params.push('filter=todo');
+          else if (filter === 'actionable') params.push('filter=actionable');
           // 换页/换过滤后旧行已不代表本页：进加载态给骨架；静默刷新才保留当前页内容
           if (!quiet) {
             setState(function (prev) {
@@ -9279,15 +9675,21 @@ window.__ModuleLoader__.load({
         [sharedItemsStamp],
       );
       var items = state.items || [];
+      // 默认打开第一条：本页有数据且还没选中时自动选首条
+      useEffect(function () {
+        if (!moduleId || selectedItem || !items.length) return;
+        setItemError('');
+        setSelectedItem(items[0]);
+      }, [moduleId, selectedItem, items.length && items[0] && (items[0].messageId || items[0].id)]);
       var status = state.status;
       var loadError = state.error;
       var counts = state.counts || { important: 0, all: 0, todo: 0 };
       var shown = items;
-      var filters = [
+      var filters = (props.actionable ? [['actionable', '可行动']] : []).concat([
         ['important', '重要'],
         ['all', '全部'],
         ['todo', '已建待办'],
-      ];
+      ]);
 
       var list = null;
       if (status === 'loading' && !items.length) {
@@ -9326,10 +9728,10 @@ window.__ModuleLoader__.load({
                   display: 'flex',
                   alignItems: 'flex-start',
                   gap: 9,
-                  border: '1px solid ' + DC.soft,
+                  border: DC.edgeW + 'px solid ' + DC.cardEdge,
                   borderRadius: 10,
                   background: DC.card,
-                  padding: '9px 11px',
+                  padding: rowPadY() + 'px 11px',
                   minWidth: 0,
                 },
               },
@@ -9341,7 +9743,7 @@ window.__ModuleLoader__.load({
                   height: 7,
                   marginTop: 6,
                   borderRadius: 999,
-                  background: URGENCY_COLORS[row.urgency] || DC.dimmer,
+                  background: urgColor(row.urgency) || DC.dimmer,
                 },
               }),
               h(
@@ -9359,7 +9761,7 @@ window.__ModuleLoader__.load({
                       whiteSpace: 'nowrap',
                     },
                   },
-                  row.summary || '（没有要点）',
+                  h('button', { type: 'button', onClick: function () { setItemError(''); setSelectedItem(row); }, style: { color: 'inherit', font: 'inherit', cursor: 'pointer', textAlign: 'left', background: 'transparent', border: 0, padding: 0 } }, row.summary || '（没有要点）'),
                 ),
                 h(
                   'div',
@@ -9379,6 +9781,7 @@ window.__ModuleLoader__.load({
                     meta,
                   ),
                   h(Pill, { text: row.categoryLabel || categoryLabel(row.category), color: catColor(row.category) }),
+                  row.todoId ? h(Pill, { text: '已建待办', color: DC.ok }) : h(Pill, { text: '未建待办', color: DC.dimmer }),
                   row.watch ? h(Pill, { text: '监听', color: DC.dimmer }) : null,
                 ),
               ),
@@ -9455,10 +9858,124 @@ window.__ModuleLoader__.load({
         ),
         h(
           'div',
-          { style: { flex: 1, minHeight: 0, minWidth: 0, overflowY: 'auto', overflowX: 'hidden', paddingRight: 2 } },
-          list,
+          { ref: itemWrapRef, style: { display: 'flex', gap: 14, flex: 1, minHeight: 0, minWidth: 0, alignItems: 'stretch', overflow: 'hidden' } },
+          h(
+            'div',
+            { style: { flex: itemNarrow ? '1 1 auto' : '0 0 380px', minWidth: 0, minHeight: 0, display: itemNarrow && (selectedItem || itemError) ? 'none' : 'flex', flexDirection: 'column', gap: 8 } },
+            h(
+              'div',
+              { style: { flex: 1, minHeight: 0, minWidth: 0, overflowY: 'auto', overflowX: 'hidden', paddingRight: 2 } },
+              list,
+            ),
+            h('div', { style: { flex: '0 0 auto' } }, h(Pager, { page: state.page || 0, total: state.total || 0, size: 30, onPage: setPage })),
+          ),
+          (function () {
+            if (!selectedItem && !itemError) {
+              return !itemNarrow && items.length ? h(DetailPlaceholder, { title: '点一条事项看详情', hint: '要点、AI 结论与来源都在这里' }) : null;
+            }
+            var action = linkedAction.todoId && selectedItem && linkedAction.todoId === selectedItem.todoId ? linkedAction.action : null;
+            var report = action && action.report;
+            var st = loopMeta(action ? action.state : 'notified', action);
+            return h(
+              'div',
+              { className: 'aiw-sec aiw-card', style: DETAIL_PANEL_STYLE() },
+              itemNarrow ? h('div', { style: { marginBottom: 8 } }, h(GhostButton, { onClick: function () { setSelectedItem(null); setItemError(''); } }, '‹ 返回列表')) : null,
+              itemError
+                ? h(LoadErrorState, { title: '事项暂不可用', message: itemError, onRetry: function () { setItemError(''); setSelectedItem(null); } })
+                : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+                    h(
+                      'div',
+                      { style: { display: 'flex', alignItems: 'flex-start', gap: 8 } },
+                      h('span', { style: { width: 3, alignSelf: 'stretch', borderRadius: 2, background: urgColor(selectedItem.urgency) || DC.dimmer, flex: '0 0 auto' } }),
+                      h('div', { style: Object.assign({ flex: 1, minWidth: 0 }, DETAIL_TITLE_STYLE()) }, selectedItem.summary || '（没有要点）'),
+                      h(GhostButton, { onClick: function () { setSelectedItem(null); } }, '关闭'),
+                    ),
+                    h(
+                      'div',
+                      { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                      h(Pill, { text: selectedItem.categoryLabel || categoryLabel(selectedItem.category), color: catColor(selectedItem.category) }),
+                      selectedItem.urgency ? h(Pill, { text: selectedItem.urgency, color: urgColor(selectedItem.urgency) || DC.dimmer }) : null,
+                      selectedItem.todoId ? h(Pill, { text: st.label, color: st.color }) : h(Pill, { text: '未建待办', color: DC.dimmer }),
+                    ),
+                    h('div', { style: { fontSize: 11, color: DC.dimmer } }, [selectedItem.chatName, selectedItem.senderName, clockOf(selectedItem.time)].filter(Boolean).join(' · ')),
+                    selectedItem.reason
+                      ? h('div', { style: { fontSize: 11.8, lineHeight: 1.7, color: DC.dim, background: DC.card2, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: 9, padding: '9px 12px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, selectedItem.reason)
+                      : null,
+                    h(
+                      'div',
+                      { style: { borderTop: '1px solid ' + DC.rowLine, paddingTop: 10 } },
+                      h('div', { style: { fontSize: 10.2, color: DC.dimmer, letterSpacing: 0.6, marginBottom: 6 } }, '原始消息'),
+                      srcMsg.loading
+                        ? h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '正在读原始消息…')
+                        : srcMsg.row
+                          ? h('div', null,
+                              srcMsg.row.quote ? h(QuoteBlock, { quote: srcMsg.row.quote, limit: 200 }) : null,
+                              h('div', { style: { fontSize: 12, color: DC.dim, lineHeight: 1.7, background: DC.card2, borderRadius: 8, padding: '8px 10px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, srcMsg.row.text || '（空消息）'),
+                              h('div', { style: { fontSize: 10.5, color: DC.dimmer, marginTop: 5 } }, [srcMsg.row.senderName, srcMsg.row.chatName, clockOf(srcMsg.row.time)].filter(Boolean).join(' · ')),
+                            )
+                          : h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '原始消息不在采集范围或已清理，点「查看原消息」去飞书看'),
+                    ),
+                    itemCtx.rows.length
+                      ? h(
+                          'div',
+                          { style: { borderTop: '1px solid ' + DC.rowLine, paddingTop: 10 } },
+                          h('button', {
+                            onClick: function () { setItemCtx(function (prev) { return Object.assign({}, prev, { open: !prev.open }); }); },
+                            style: { border: 0, background: 'transparent', color: DC.dimmer, fontSize: 10.2, letterSpacing: 0.6, cursor: 'pointer', padding: 0, fontFamily: 'inherit' },
+                          }, (itemCtx.open ? '▾ ' : '▸ ') + '同会话上下文（' + itemCtx.rows.length + '）'),
+                          itemCtx.open
+                            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5, marginTop: 6 } },
+                                itemCtx.rows.map(function (m) {
+                                  return h('div', { key: m.id, style: { fontSize: 11.6, color: m.id === (srcMsg.row && srcMsg.row.id) ? DC.accent : DC.dim, background: DC.card2, borderRadius: 8, padding: '6px 9px', lineHeight: 1.5 } },
+                                    h('span', { style: { color: DC.dimmer } }, (m.senderName || '？') + '：'),
+                                    String(m.text || '').slice(0, 120));
+                                }))
+                            : null,
+                        )
+                      : null,
+                    selectedItem.todoId
+                      ? h(
+                          'div',
+                          { style: { borderTop: '1px solid ' + DC.rowLine, paddingTop: 10 } },
+                          h('div', { style: { fontSize: 10.2, color: DC.dimmer, letterSpacing: 0.6, marginBottom: 6 } }, 'AI 分析结果'),
+                          linkedAction.loading
+                            ? h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '正在读处理记录…')
+                            : !action
+                              ? h('div', { style: { fontSize: 11.5, color: DC.dimmer } }, '这条待办还没发起 AI 处理，去待办页点「发起处理」')
+                              : h('div', { style: { fontSize: 11.8, lineHeight: 1.7, color: DC.dim, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } },
+                                  report ? report.conclusion : (action.answer || '（会话还没有产出结论）'),
+                                  report && report.evidence && report.evidence.length
+                                    ? h('ul', { style: { margin: '6px 0 0', paddingLeft: 18 } }, report.evidence.map(function (e, i) { return h('li', { key: i }, e.claim + ' · ' + e.source); }))
+                                    : null,
+                                  report && report.questions && report.questions.length
+                                    ? h('ul', { style: { margin: '6px 0 0', paddingLeft: 18 } }, report.questions.map(function (q, i) { return h('li', { key: i }, (q.blocking ? '阻塞：' : '') + q.question); }))
+                                    : null),
+                        )
+                      : null,
+                    h(
+                      'div',
+                      { style: { display: 'flex', gap: 8, flexWrap: 'wrap', borderTop: '1px solid ' + DC.rowLine, paddingTop: 10 } },
+                      props.openMessage ? h(GhostButton, { onClick: function () { props.openMessage({ messageId: selectedItem.messageId }); } }, '查看原消息') : null,
+                      selectedItem.todoId && props.goTodo ? h(GhostButton, { onClick: function () { props.goTodo(selectedItem.todoId); } }, '去待办处理') : null,
+                      h(GhostButton, { onClick: function () { setItemSaveExp(true); }, title: '把这条事项的可复用处理沉淀成经验卡' }, '收藏为经验'),
+                    ),
+                    itemSaveExp && selectedItem
+                      ? h(SaveExperienceDialog, {
+                          moduleId: moduleId,
+                          notify: props.notify,
+                          close: function () { setItemSaveExp(false); },
+                          seed: {
+                            title: String(selectedItem.summary || '').slice(0, 100),
+                            symptom: String(selectedItem.reason || selectedItem.summary || ''),
+                            rootCause: '',
+                            steps: '',
+                          },
+                        })
+                      : null,
+                  ),
+            );
+          })(),
         ),
-        h('div', { style: { flex: '0 0 auto' } }, h(Pager, { page: state.page || 0, total: state.total || 0, size: 30, onPage: setPage })),
       );
     }
 
@@ -9478,7 +9995,7 @@ window.__ModuleLoader__.load({
       var loopLatest = loopActiveRows.slice().sort(function (a, b) {
         return (b.updatedAt || 0) - (a.updatedAt || 0);
       })[0] || null;
-      var loopLatestInfo = loopLatest ? loopMeta(loopLatest.state) : null;
+      var loopLatestInfo = loopLatest ? loopMeta(loopLatest.state, loopLatest) : null;
       // 「待我处理」= 待验收（review）：其余活跃态都是机器/用户在会话里推进，不需要在这里点
       var loopLimit = loopActiveRows.filter(function (action) {
         return action.state === 'review';
@@ -9521,7 +10038,7 @@ window.__ModuleLoader__.load({
                   },
                   style: { color: DC.error, cursor: 'pointer', textDecoration: 'underline' },
                 },
-                '闭环已开但未配通知群，去模块管理配置（群 + 飞书通道）',
+                '闭环已开但未配通知群，去设置配置（群 + 飞书通道）',
               )
             : null,
         );
@@ -9537,6 +10054,7 @@ window.__ModuleLoader__.load({
             'div',
             { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
             h('span', { style: { fontSize: 15, fontWeight: 700, color: DC.text } }, module.name || module.id),
+            props.onSettings && sub !== 'settings' ? h(GhostButton, { onClick: props.onSettings }, '业务线设置') : null,
             preset ? h(Pill, { text: preset, color: DC.accent, size: 10 }) : null,
           ),
           loopBar,
@@ -9562,6 +10080,54 @@ window.__ModuleLoader__.load({
      *  群归属由「群分类映射」决定，这里只读展示映射到本模块的群，不再手动绑群。 */
     function ModuleSettings(props) {
       var module = props.module || {};
+      // 采集设置：本页自取 /feishu/state（只在设置页打开时轮询这一份，不影响消息列表）
+      var [collect, setCollect] = useState({ config: null, presets: [], triagePreset: '', error: '' });
+      var [collectReload, setCollectReload] = useState(0);
+      var [pollDraft, setPollDraft] = useState('300');
+      var [pollCustomDraft, setPollCustomDraft] = useState('');
+      var [backfillDraft, setBackfillDraft] = useState('');
+      var [collectStatus, setCollectStatus] = useState(null);
+      useEffect(function () {
+        if (!props.showCollect) return undefined;
+        var aliveCollect = true;
+        Promise.all([api('/state'), api('/feishu/presets')]).then(function (results) {
+          if (!aliveCollect) return;
+          var feishu = (results[0] && results[0].feishu) || results[0] || {};
+          var config = feishu.config || {};
+          var presetPayload = results[1] || {};
+          var list = Array.isArray(presetPayload.presets) ? presetPayload.presets : [];
+          var current = String(config.triagePreset || presetPayload.triagePreset || '');
+          setCollect({ config: config, presets: list, triagePreset: current, error: '' });
+          var seconds = Number(config.pollSeconds) > 0 ? Math.round(Number(config.pollSeconds)) : 0;
+          if (seconds) {
+            if ([15, 30, 60, 300].indexOf(seconds) >= 0) { setPollDraft(String(seconds)); setPollCustomDraft(''); }
+            else { setPollDraft('custom'); setPollCustomDraft(String(Math.max(10, Math.min(3600, seconds)))); }
+          } else {
+            var mins = Math.max(1, Number(config.pollMinutes) || 5);
+            if (mins === 1 || mins === 5) { setPollDraft(String(mins * 60)); setPollCustomDraft(''); }
+            else { setPollDraft('custom'); setPollCustomDraft(String(Math.max(10, Math.min(3600, mins * 60)))); }
+          }
+          setBackfillDraft(String(config.backfillHours || 24));
+        }).catch(function (error) {
+          if (aliveCollect) setCollect({ config: null, presets: [], triagePreset: '', error: String((error && error.message) || error) });
+        });
+        return function () { aliveCollect = false; };
+      }, [props.showCollect, collectReload]);
+      var collectConfig = collect.config || {};
+      var applyFeishuConfig = function (patch, doneText) {
+        setCollectStatus({ kind: 'saving', text: '正在保存…' });
+        api('/feishu/config', patch).then(function (result) {
+          if (!result || result.ok === false) {
+            setCollectStatus({ kind: 'err', text: (result && result.error) || '保存失败' });
+            return;
+          }
+          setCollectStatus({ kind: 'ok', text: doneText || '已保存' });
+          setCollectReload(function (n) { return n + 1; });
+          if (props.reload) props.reload();
+        }).catch(function (error) {
+          setCollectStatus({ kind: 'err', text: String((error && error.message) || error) });
+        });
+      };
       var [form, setForm] = useState(function () {
         return {
           id: module.id || '',
@@ -9729,6 +10295,10 @@ window.__ModuleLoader__.load({
       };
 
       var labelStyle = { fontSize: 11.5, color: DC.dimmer, flex: '0 0 88px', paddingTop: 6 };
+      var groupTitle = function (text) {
+        return h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, letterSpacing: 0.6, color: DC.accent, fontWeight: 600, margin: '10px 0 2px', paddingTop: 8, borderTop: '1px solid ' + DC.rowLine } },
+          h('span', { style: { width: 3, height: 10, borderRadius: 2, background: DC.grad !== 'none' ? DC.grad : DC.accent } }), text);
+      };
       var fieldRow = function (label, control) {
         return h(
           'div',
@@ -9737,7 +10307,103 @@ window.__ModuleLoader__.load({
           h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 } }, control),
         );
       };
-      var selectStyle = { fontSize: 12, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 8, padding: '5px 7px', fontFamily: 'inherit', maxWidth: 320, cursor: 'pointer' };
+      // 下拉样式必须先于 collectCard 定义：collectCard 是立即求值表达式，晚定义会拿到 undefined 变原生灰面板
+      var selectStyle = { fontSize: 12, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 8, padding: '5px 7px', fontFamily: 'inherit', maxWidth: 320, cursor: 'pointer', colorScheme: 'dark' };
+      // 采集两个下拉：与工作区下拉同款，仅收为内容宽不占满
+      var collectSelectStyle = Object.assign({}, selectStyle, { width: 'auto', alignSelf: 'flex-start' });
+      var collectCard = props.showCollect
+        ? h(
+            Card,
+            { title: '飞书采集设置', icon: h(IconFeishu, { size: 13 }) },
+            collect.error ? h('div', { style: { fontSize: 11.5, color: DC.error } }, '采集配置读不出来：' + collect.error) : null,
+            h(
+              'div',
+              { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+              fieldRow('采集间隔', h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+                h('select', {
+                  value: pollDraft,
+                  onChange: function (event) {
+                    var value = event.target.value;
+                    setPollDraft(value);
+                    if (value === 'custom' && !pollCustomDraft) setPollCustomDraft('30');
+                  },
+                  style: collectSelectStyle,
+                },
+                  [
+                    { value: '15', label: '15 秒（准实时）' },
+                    { value: '30', label: '30 秒' },
+                    { value: '60', label: '1 分钟' },
+                    { value: '300', label: '5 分钟' },
+                    { value: 'custom', label: '自定义秒数' },
+                  ].map(function (item) { return h('option', { key: item.value, value: item.value }, item.label); })),
+                pollDraft === 'custom' ? h(TextInput, { value: pollCustomDraft, onChange: setPollCustomDraft, style: { width: 64 } }) : null,
+                pollDraft === 'custom' ? h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '秒（10–3600）') : null,
+              )),
+              fieldRow('首次回填（小时）', h(TextInput, { value: backfillDraft, onChange: setBackfillDraft, style: { width: 72 } })),
+              fieldRow('采集开关', h(
+                'div',
+                { style: { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' } },
+                h(FeishuToggle, { on: !!collectConfig.matchMe, label: '群消息只看 @我/@机器人', onChange: function (next) { applyFeishuConfig({ matchMe: next }, '已保存'); } }),
+                h(FeishuToggle, { on: collectConfig.autoTriage !== false, label: '新消息自动分析', onChange: function (next) { applyFeishuConfig({ autoTriage: next }, next ? '已开启自动分析' : '已关闭自动分析'); } }),
+                h(FeishuToggle, { on: collectConfig.autoTodo !== false, label: '自动生成待办', onChange: function (next) { applyFeishuConfig({ autoTodo: next }, '已保存'); } }),
+              )),
+              fieldRow('AI 默认预设', h(
+                'select',
+                {
+                  value: collect.triagePreset,
+                  onChange: function (event) { applyFeishuConfig({ triagePreset: event.target.value }, '分析预设已切换：' + event.target.value); },
+                  style: collectSelectStyle,
+                },
+                collect.presets.length
+                  ? collect.presets.map(function (item) { return h('option', { key: item.id, value: item.id }, item.name || item.id); })
+                  : h('option', { value: '' }, '（未接入预设置服务，用全局默认）'),
+              )),
+              fieldRow('维护操作', h(
+                'div',
+                { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                h(GhostButton, {
+                  title: '对最近没有业务线标记的消息跑一轮轻量 AI 归类',
+                  onClick: function () { api('/feishu/biz/backfill', { limit: 24 }).then(function (r) { if (props.notify) props.notify(r && r.ok ? '已开始补析 ' + (r.started || 0) + ' 条' : (r && r.error) || '补析没启动'); }); },
+                }, '补析业务线'),
+                h(GhostButton, {
+                  title: '把各会话更早的消息拉回来给 AI 分类当上下文',
+                  onClick: function () { api('/feishu/history', { pages: 10 }).then(function (r) { if (props.notify) props.notify(r && r.ok ? '历史补拉已开始' : (r && r.error) || '历史补拉没启动'); }); },
+                }, '补拉历史'),
+                h(GhostButton, {
+                  title: '补回被引用的原消息，作废受影响旧分析',
+                  onClick: function () { api('/feishu/thread/repair', {}).then(function (r) { if (props.notify) props.notify(r && r.ok ? '已补 ' + r.added + ' 条原消息' : (r && r.error) || '补拉没启动'); }); },
+                }, '补被引用原消息'),
+                h(GhostButton, {
+                  title: 'AI 汇总本周消息与完成待办，写进笔记',
+                  onClick: function () { api('/feishu/digest', {}).then(function (r) { if (props.notify) props.notify(r && r.ok ? '周报已写进笔记：' + r.note : (r && r.error) || '周报没生成'); }); },
+                }, '生成周报'),
+              )),
+              h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                h(GhostButton, {
+                  active: true,
+                  onClick: function () {
+                    var seconds = pollDraft === 'custom' ? Math.round(Number(pollCustomDraft)) : Number(pollDraft);
+                    if (!Number.isFinite(seconds)) seconds = 300;
+                    seconds = Math.max(10, Math.min(3600, seconds));
+                    var minuteTier = pollDraft === '60' || pollDraft === '300';
+                    var payload = minuteTier
+                      ? { pollSeconds: null, pollMinutes: seconds === 60 ? 1 : 5 }
+                      : { pollSeconds: seconds, pollMinutes: Math.max(1, Math.ceil(seconds / 60)) };
+                    payload.backfillHours = Math.max(1, Math.min(720, Number(backfillDraft) || 24));
+                    applyFeishuConfig(payload, minuteTier ? '采集间隔已保存（每 ' + payload.pollMinutes + ' 分钟）' : '采集间隔已保存（每 ' + seconds + ' 秒）');
+                  },
+                }, '保存间隔与回填'),
+                collectStatus ? h(InlineFeedback, { status: collectStatus }) : null,
+              ),
+              h('div', { style: { fontSize: 10.5, lineHeight: 1.6, color: DC.dimmer } },
+                '采集用你的飞书身份（scope=user），无需把机器人拉进业务群。间隔越短越实时，注意飞书接口频率。'),
+            ),
+          )
+        : null;
 
       // 工作区下拉选项：标题重复时附路径区分；已保存但已被删除的工作区也留一个占位项，免得下拉显示空白
       var workspaceTitleCount = {};
@@ -9789,7 +10455,7 @@ window.__ModuleLoader__.load({
               minWidth: 0,
               padding: '4px 8px',
               borderRadius: 7,
-              border: '1px solid ' + DC.soft,
+              border: DC.edgeW + 'px solid ' + DC.cardEdge,
               background: 'transparent',
               fontSize: 11.8,
               color: DC.dim,
@@ -9809,7 +10475,13 @@ window.__ModuleLoader__.load({
         );
       };
 
+      if (props.onlyCollect) return collectCard;
       return h(
+        'div',
+        // 宽面板上两栏并排（采集设置在左、模块设置在右），窄面板自动叠成一列；不再把内容锁在中间一条
+        { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(440px, 100%), 1fr))', gap: 14, width: '100%', alignItems: 'start' } },
+        collectCard,
+        h(
         Card,
         {
           title: '模块设置',
@@ -9819,6 +10491,27 @@ window.__ModuleLoader__.load({
             { style: { display: 'flex', alignItems: 'center', gap: 6 } },
             h(Pill, { text: form.id, color: DC.dimmer, size: 10 }),
             h(GhostButton, { onClick: save, active: true, disabled: saving, title: '保存后立即生效，不用重启' }, saving ? '保存中…' : '保存'),
+            h(GhostButton, {
+              title: '把当前配置导出为 JSON（复制到剪贴板）',
+              onClick: function () {
+                try {
+                  navigator.clipboard.writeText(JSON.stringify(form, null, 2));
+                  notify('配置已复制到剪贴板');
+                } catch (e) { notify('复制失败：' + String(e && e.message || e)); }
+              },
+            }, '导出'),
+            h(GhostButton, {
+              title: '粘贴 JSON 覆盖当前表单（仍需点保存生效）',
+              onClick: function () {
+                var raw = window.prompt('粘贴配置 JSON：');
+                if (!raw) return;
+                try {
+                  var parsed = JSON.parse(raw);
+                  setForm(function (prev) { return Object.assign({}, prev, parsed, { id: prev.id }); });
+                  notify('已导入表单，点保存生效');
+                } catch (e) { notify('JSON 解析失败：' + String(e && e.message || e)); }
+              },
+            }, '导入'),
           ),
         },
         saveStatus ? h(InlineFeedback, { status: saveStatus }) : null,
@@ -9840,6 +10533,7 @@ window.__ModuleLoader__.load({
             h(FeishuToggle, { on: !!form.loop, label: '飞书闭环', title: '处理完由飞书卡片确认发送', onChange: function (v) { setField('loop', v); } }),
           ),
         ),
+        groupTitle('路由与监听'),
         fieldRow(
           '映射群聊',
           h(
@@ -9901,6 +10595,7 @@ window.__ModuleLoader__.load({
               : null,
           ),
         ),
+        groupTitle('AI 预设'),
         fieldRow(
           '处理预设',
           h(
@@ -9923,6 +10618,7 @@ window.__ModuleLoader__.load({
             }),
           ),
         ),
+        groupTitle('会话工作区'),
         fieldRow(
           '工作区',
           h(
@@ -9959,13 +10655,14 @@ window.__ModuleLoader__.load({
         advanced
           ? h(
               'div',
-              { style: { display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 4, borderTop: '1px solid ' + DC.soft } },
+              { style: { display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 4, borderTop: '1px solid ' + DC.rowLine } },
               fieldRow('cwd', h(TextInput, { value: form.cwd, placeholder: '没选工作区时开会话的工作目录（空=全局）', onChange: function (v) { setField('cwd', v); } })),
               fieldRow('provider', h(TextInput, { value: form.provider, placeholder: '空=全局', onChange: function (v) { setField('provider', v); } })),
               fieldRow('model', h(TextInput, { value: form.model, placeholder: '空=全局', onChange: function (v) { setField('model', v); } })),
             )
           : null,
-      );
+        ),
+        );
     }
 
     /**
@@ -9973,6 +10670,67 @@ window.__ModuleLoader__.load({
      * 取数 GET /group-classes（classes + assign + chats），每个写操作成功后整份重取，
      * 保证分类计数、未分配群、映射模块名都是同一个快照。
      */
+    /** 全局设置：分析文件存储文件夹（经验库根目录）。分析沉淀的经验 md 文件存这里，可指定任意文件夹。 */
+    function AnalysisStorageSetting(props) {
+      var [root, setRoot] = useState('');
+      var [resolved, setResolved] = useState('');
+      var [status, setStatus] = useState(null);
+      var [loaded, setLoaded] = useState(false);
+      useEffect(function () {
+        var alive = true;
+        api('/experience/config').then(function (p) {
+          if (!alive) return;
+          if (p && p.ok) { setRoot(p.root || ''); setResolved(p.resolvedRoot || p.root || ''); }
+          setLoaded(true);
+        }).catch(function () { if (alive) setLoaded(true); });
+        return function () { alive = false; };
+      }, []);
+      var commit = function (next) {
+        var dir = String(next || '').trim();
+        if (!dir) { setStatus({ kind: 'err', text: '文件夹不能为空' }); return; }
+        if (dir === root) return;
+        setStatus({ kind: 'saving', text: '正在切换目录并重建索引…' });
+        api('/experience/config', { root: dir }).then(function (p) {
+          if (!p || !p.ok) throw new Error((p && p.error) || '切换失败');
+          setRoot(p.root || dir);
+          setResolved(p.root || dir);
+          setStatus({ kind: 'ok', text: '分析文件存储文件夹已改为 ' + (p.root || dir) });
+          if (props.notify) props.notify('分析文件存储文件夹已改为 ' + (p.root || dir));
+        }).catch(function (e) {
+          setStatus({ kind: 'err', text: String((e && e.message) || e) });
+        });
+      };
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, padding: '10px 12px', border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: 10, background: DC.card } },
+        h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 12.5, fontWeight: 700, color: DC.text } }, '分析文件存储文件夹'),
+          h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, '分析沉淀的经验文件（经验库）存这里，可指定任意文件夹')),
+        h(CwdInput, { value: root, placeholder: loaded ? '例如 E:/knowledge' : '读取中…', onCommit: commit }),
+        resolved ? h('span', { style: { fontSize: 10.5, color: DC.dim, fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: resolved }, '当前：' + resolved) : null,
+        status ? h('span', { style: { fontSize: 11, color: status.kind === 'err' ? DC.error : status.kind === 'ok' ? DC.ok : DC.dimmer } }, status.text) : null);
+    }
+
+    /** 统一设置页：上=当前模块设置，下=全局设置（飞书采集 + 模块注册 / 通知机器人）。 */
+    function SettingsView(props) {
+      var mod = props.module || null;
+      var sectionHead = function (title, hint) {
+        return h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, margin: '4px 0 2px' } },
+          h('span', { style: { fontSize: 13.5, fontWeight: 700, color: DC.text } }, title),
+          hint ? h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, hint) : null);
+      };
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 12, width: '100%', minWidth: 0 } },
+        sectionHead('模块设置', mod ? (mod.name || mod.id) : '未选择业务线'),
+        mod
+          ? h(ModuleSettings, { module: mod, reload: props.reload, notify: props.notify, showCollect: false, openClasses: props.openClasses })
+          : h(DarkEmptyState, { title: '先选一条业务线', hint: '模块设置针对当前业务线；全局设置在下方' }),
+        sectionHead('全局设置', '飞书采集 / 模块注册 / 通知机器人 / 分析文件存储'),
+        h(ModuleSettings, { showCollect: true, onlyCollect: true, reload: props.reload, notify: props.notify }),
+        h(ModuleAdmin, { data: props.data, notify: props.notify, reload: props.reload, go: props.go, close: props.close }),
+        h(AnalysisStorageSetting, { notify: props.notify }),
+      );
+    }
+
     function GroupClassesPanel(props) {
       var [state, setState] = useState({ status: 'loading', classes: [], assign: {}, chats: [], modules: [], error: '' });
       // filter：'' 全部 / CLASS_FILTER_NONE 通用（未分类） / 具体分类 id
@@ -9984,6 +10742,12 @@ window.__ModuleLoader__.load({
       var [renameValue, setRenameValue] = useState('');
       var [selected, setSelected] = useState({});
       var [batchTarget, setBatchTarget] = useState('');
+      // 业务线卡片视角：openModule=null 看卡片网格；'general' 看未分类；否则看该模块绑定群
+      var [openModule, setOpenModule] = useState(null);
+      var [addOpen, setAddOpen] = useState(false);
+      var [addQuery, setAddQuery] = useState('');
+      var [showClasses, setShowClasses] = useState(false);
+      var [showAllGroups, setShowAllGroups] = useState(false);
       var [armDelete, setArmDelete] = useState('');
       var [busy, setBusy] = useState(false);
       var [status, setStatus] = useState(null);
@@ -10283,7 +11047,7 @@ window.__ModuleLoader__.load({
         ),
         h(
           'div',
-          { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid ' + DC.soft } },
+          { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid ' + DC.rowLine } },
           h(TextInput, {
             value: newName,
             placeholder: '新分类名称，如 密码策略',
@@ -10375,6 +11139,135 @@ window.__ModuleLoader__.load({
           if (ok && alive.current) setSelected({});
         });
       };
+
+      // —— 业务线视角：模块 -> 其分类 -> 绑定群 ——
+      var classIdsOfModule = function (mid) {
+        return classes.filter(function (c) { return c.moduleId === mid; }).map(function (c) { return c.id; });
+      };
+      var moduleOfChat = function (row) {
+        var cid = classIdOfChat(row);
+        if (!cid || cid === 'general') return '';
+        var cls = classIndex[cid];
+        return (cls && cls.moduleId) || '';
+      };
+      var boundGroupsOf = function (mid) {
+        if (mid === 'general') return groups.filter(function (r) { return !moduleOfChat(r); });
+        return groups.filter(function (r) { return moduleOfChat(r) === mid; });
+      };
+      var unboundGroups = groups.filter(function (r) { return !moduleOfChat(r); });
+      var moduleCards = moduleOptions.map(function (mod) {
+        return { id: mod.id, name: moduleNameById[mod.id] || mod.id, count: boundGroupsOf(mod.id).length };
+      });
+      moduleCards.push({ id: 'general', name: '通用 / 未分类', count: unboundGroups.length });
+
+      var boundRow = function (row) {
+        var chatId = String(row.chatId || '');
+        var cid = classIdOfChat(row);
+        return h(
+          'div',
+          { key: 'bound:' + chatId, className: 'aiw-row', style: { '--c': cid ? catColor('need') : DC.dimmer, display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px 8px 16px', borderTop: '1px solid ' + DC.rowLine, minWidth: 0 } },
+          h('span', { style: { flex: 1, minWidth: 0, fontSize: 12.2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name || row.chatName || chatId),
+          h('span', { style: { fontSize: 10, color: DC.dimmer, flex: '0 0 auto', maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, classNameOf(cid)),
+          smallGhost('解绑', function () { assignChat(chatId, ''); }, { tone: 'danger', title: '取消分配，回到通用' }),
+        );
+      };
+
+      // 添加群聊弹窗：把未绑定群批量绑到当前业务线（无分类时先建一个）
+      var bindSelected = function (mid) {
+        var ids = selectedIds.slice();
+        if (!ids.length || mid === 'general') return;
+        var doAssign = function (classId) {
+          runAction('/group-classes/batch-assign', { chatIds: ids, classId: classId }, '已绑定 ' + ids.length + ' 个群到「' + (moduleNameById[mid] || mid) + '」').then(function (ok) {
+            if (ok && alive.current) { setSelected({}); setAddOpen(false); setAddQuery(''); }
+          });
+        };
+        var cid = classIdsOfModule(mid)[0];
+        if (cid) return doAssign(cid);
+        setBusy(true);
+        setStatus({ kind: 'saving', text: '该业务线还没有分类，先创建…' });
+        api('/group-classes/add', { name: moduleNameById[mid] || mid, moduleId: mid })
+          .then(function (res) {
+            if (!res || res.ok === false) { setBusy(false); setStatus({ kind: 'err', text: (res && res.error) || '创建分类失败' }); return null; }
+            return api('/group-classes').then(function (p) {
+              setBusy(false);
+              var fresh = ((p && p.classes) || []).filter(function (c) { return c.moduleId === mid; });
+              if (fresh[0] && fresh[0].id) doAssign(fresh[0].id);
+              else setStatus({ kind: 'err', text: '分类创建后未找到，请重试' });
+            });
+          })
+          .catch(function (error) { setBusy(false); setStatus({ kind: 'err', text: String(error && error.message ? error.message : error) }); });
+      };
+      var addKw = addQuery.trim().toLowerCase();
+      var addCandidates = unboundGroups.filter(function (r) {
+        if (!addKw) return true;
+        return (String(r.name || r.chatName || '') + ' ' + String(r.chatId || '')).toLowerCase().indexOf(addKw) >= 0;
+      });
+      var addModal = addOpen && openModule && openModule !== 'general'
+        ? h(
+            'div',
+            { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 60, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 } },
+            h(
+              'div',
+              { style: { width: 'min(520px, 94vw)', maxHeight: '72vh', display: 'flex', flexDirection: 'column', background: DC.card, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: DC.radius, boxShadow: DC.glow, overflow: 'hidden' } },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '12px 14px', borderBottom: '1px solid ' + DC.rowLine } },
+                h('span', { style: { fontSize: 13, fontWeight: 700, flex: 1 } }, '添加群聊到「' + (moduleNameById[openModule] || openModule) + '」'),
+                smallGhost('关闭', function () { setAddOpen(false); setSelected({}); })),
+              h('div', { style: { padding: '10px 14px 0' } },
+                h('input', { value: addQuery, onChange: function (e) { setAddQuery(e.target.value); }, placeholder: '搜索未绑定群名 / chat_id…', style: { width: '100%', boxSizing: 'border-box', background: DC.card2, color: DC.text, border: '1px solid ' + DC.border, borderRadius: 8, padding: '6px 10px', fontSize: 12, fontFamily: 'inherit' } })),
+              h('div', { className: 'aiw-stagger', style: { flex: 1, minHeight: 0, overflowY: 'auto', padding: '8px 14px' } },
+                addCandidates.length
+                  ? addCandidates.map(function (r) {
+                      var chatId = String(r.chatId || '');
+                      var checked = !!selected[chatId];
+                      return h(
+                        'label',
+                        { key: 'add:' + chatId, style: { display: 'flex', alignItems: 'center', gap: 8, padding: '6px 4px', cursor: 'pointer', fontSize: 12, color: DC.text } },
+                        h('input', { type: 'checkbox', checked: checked, onChange: function () { toggleSelected(chatId); } }),
+                        h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, r.name || r.chatName || chatId),
+                        h('span', { style: { fontSize: 10, color: DC.dimmer, flex: '0 0 auto' } }, chatId),
+                      );
+                    })
+                  : h('div', { style: { fontSize: 11.5, color: DC.dimmer, padding: '10px 4px' } }, addKw ? '没有匹配的未绑定群' : '没有未绑定的群了')),
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderTop: '1px solid ' + DC.rowLine } },
+                h('span', { style: { fontSize: 11, color: DC.dimmer, flex: 1 } }, '已选 ' + selectedIds.length + ' 个'),
+                smallGhost('绑定选中', function () { bindSelected(openModule); }, { active: true, disabled: !selectedIds.length })),
+            ),
+          )
+        : null;
+
+      var moduleCardsGrid = h(
+        'div',
+        { className: 'aiw-stagger', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(220px, 100%), 1fr))', gap: 10 } },
+        moduleCards.map(function (mc) {
+          return h(
+            'button',
+            { key: 'mc:' + mc.id, type: 'button', className: 'aiw-tile', onClick: function () { setOpenModule(mc.id); setSelected({}); },
+              style: { display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start', textAlign: 'left', background: DC.card, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: DC.radius, padding: '12px 14px', cursor: 'pointer', color: DC.text, fontFamily: 'inherit' } },
+            h('span', { style: { fontSize: 13, fontWeight: 700 } }, mc.name),
+            h('span', { style: { fontSize: 11, color: DC.dimmer } }, mc.count + ' 个绑定群'),
+            h('span', { style: { fontSize: 10.5, color: DC.accent } }, '查看绑定群 ›'),
+          );
+        }),
+      );
+
+      var boundDetail = openModule
+        ? h(
+            'div',
+            { style: { display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              smallGhost('‹ 返回卡片', function () { setOpenModule(null); setSelected({}); }),
+              h('span', { style: { fontSize: 13, fontWeight: 700, flex: 1 } }, openModule === 'general' ? '通用 / 未分类' : (moduleNameById[openModule] || openModule)),
+              h(Pill, { text: boundGroupsOf(openModule).length + ' 群', color: DC.dimmer, size: 9.6 }),
+              openModule !== 'general' ? smallGhost('+ 添加群聊', function () { setAddOpen(true); setAddQuery(''); setSelected({}); }, { active: true }) : null),
+            h(
+              'div',
+              { className: 'aiw-card', style: { background: DC.card, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: DC.radius, overflow: 'hidden' } },
+              boundGroupsOf(openModule).length
+                ? h('div', { className: 'aiw-stagger', style: { display: 'flex', flexDirection: 'column' } }, boundGroupsOf(openModule).map(boundRow))
+                : h('div', { style: { padding: '16px 14px', fontSize: 11.5, color: DC.dimmer } }, openModule === 'general' ? '没有未分类的群' : '这个业务线还没绑定群，点「+ 添加群聊」'),
+            ),
+          )
+        : null;
 
       var groupRow = function (row) {
         var chatId = String(row.chatId || '');
@@ -10542,7 +11435,7 @@ window.__ModuleLoader__.load({
         selectedIds.length
           ? h(
               'div',
-              { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', padding: '5px 7px', borderRadius: 8, background: DC.accentSoft, border: '1px solid ' + colorMix(DC.accent, 24) } },
+              { className: 'aiw-ai', style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', padding: '5px 7px', borderRadius: 8, background: DC.aiBg, border: '1px solid ' + colorMix(DC.accent, 24) } },
               h('span', { style: { fontSize: 11, color: DC.accent } }, '已选 ' + selectedIds.length + ' 个'),
               h(
                 'select',
@@ -10598,11 +11491,16 @@ window.__ModuleLoader__.load({
           { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
           h(IconChat, { size: 15, color: DC.accent }),
           h('span', { style: { fontSize: 13.5, fontWeight: 700 } }, '监听群聊分组'),
-          h('span', { style: { fontSize: 10.8, color: DC.dimmer } }, '群分类优先于关键词：路由顺序为 模块绑定 > 群分类映射 > 关键词 > 通用'),
+          h('span', { style: { fontSize: 10.8, color: DC.dimmer, flex: 1, minWidth: 0 } }, '按业务线管理绑定群；路由顺序为 模块绑定 > 群分类映射 > 关键词 > 通用'),
+          smallGhost(refreshing ? '刷新中…' : '刷新群列表', refreshGroups, { disabled: refreshing }),
+          smallGhost(showClasses ? '收起分类管理' : '分类管理', function () { setShowClasses(function (v) { return !v; }); }, { active: showClasses }),
+          smallGhost(showAllGroups ? '收起全部群' : '全部群分配', function () { setShowAllGroups(function (v) { return !v; }); }, { active: showAllGroups }),
         ),
         status ? h(InlineFeedback, { status: status }) : null,
-        classListCard,
-        groupListCard,
+        boundDetail || moduleCardsGrid,
+        showClasses ? classListCard : null,
+        showAllGroups ? groupListCard : null,
+        addModal,
       );
     }
 
@@ -10614,12 +11512,15 @@ window.__ModuleLoader__.load({
       var [busy, setBusy] = useState(false);
       var [notifyQuery, setNotifyQuery] = useState('');
       var [notifyManual, setNotifyManual] = useState('');
+      var [notifyPicking, setNotifyPicking] = useState(false);
       var [refreshing, setRefreshing] = useState(false);
       // 通知群保存的弹窗内联反馈（toast 在遮罩背后看不见，必须就地显示）
       var [notifyStatus, setNotifyStatus] = useState(null);
       // 新增模块 / 模块开关的内联反馈，同样不能只依赖遮罩背后的 toast
       var [createStatus, setCreateStatus] = useState(null);
       var [moduleStatus, setModuleStatus] = useState(null);
+      // 删除业务线二次确认：delTarget 为待删模块对象
+      var [delTarget, setDelTarget] = useState(null);
       // 通知机器人（由 dsh-feishu 插件统一持有）：凭证输入 + 长连接状态；secret 只写不读，接口只回 configured
       var [notifyAppId, setNotifyAppId] = useState('');
       var [notifyAppSecret, setNotifyAppSecret] = useState('');
@@ -10785,6 +11686,8 @@ window.__ModuleLoader__.load({
               return;
             }
             setNotifyStatus({ kind: 'ok', text: value ? '已设为通知群' : '已清除通知群' });
+            setNotifyPicking(false);
+            setNotifyQuery('');
             load();
             if (props.reload) props.reload();
           })
@@ -10876,111 +11779,120 @@ window.__ModuleLoader__.load({
       };
 
       // 通知群：搜索 + 刷新 + 可点列表 + 手动贴 chat_id（纯 select 装不下新群）
+      // 通知群：默认只回显当前选择，点「更换/选择」才展开候选列表，避免一上来铺满所有群
+      var notifyExpanded = notifyPicking || !!notifyKeyword;
       var notifyPicker = h(
         'div',
         { style: { display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0, width: '100%', maxWidth: 560 } },
         h(
           'div',
-          { style: { display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 } },
-          h(TextInput, { value: notifyQuery, placeholder: '搜群名 / chat_id', onChange: setNotifyQuery, style: { flex: 1, minWidth: 0 } }),
-          h(GhostButton, { onClick: refreshGroups, disabled: refreshing, title: '让宿主立刻采一轮飞书，新拉进机器人的群就会出现' }, refreshing ? '刷新中…' : '刷新群列表'),
+          { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap', padding: '5px 8px', borderRadius: 7, background: notifyChat ? DC.accentSoft : DC.card2, border: DC.edgeW + 'px solid ' + DC.cardEdge } },
+          h('span', { style: { flex: 1, minWidth: 0, fontSize: 11.5, color: notifyChat ? DC.accent : DC.dimmer, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+            notifyChat ? '当前通知群：' + (notifyKnown ? notifyRow.name || notifyRow.chatId : notifyChat) : '尚未设置通知群'),
+          notifyChat ? h(GhostButton, { onClick: function () { selectNotifyChat(''); }, title: '清掉通知群设置' }, '清除') : null,
+          h(GhostButton, { onClick: function () { setNotifyPicking(!notifyPicking); }, title: '展开群列表挑选' }, notifyExpanded ? '收起' : (notifyChat ? '更换' : '选择通知群')),
         ),
-        // 常驻回显：只要设了通知群就显示一行，与它是否在（能滚动的）群列表里无关
-        notifyChat
+        notifyExpanded
           ? h(
               'div',
-              {
-                style: {
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  fontSize: 11,
-                  color: DC.dimmer,
-                  minWidth: 0,
-                  flexWrap: 'wrap',
-                  padding: '4px 7px',
-                  borderRadius: 7,
-                  background: DC.accentSoft,
-                },
-              },
-              h(
-                'span',
-                { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-                '当前通知群：' + (notifyKnown ? notifyRow.name || notifyRow.chatId : notifyChat),
-              ),
-              h(GhostButton, { onClick: function () { selectNotifyChat(''); }, title: '清掉通知群设置' }, '清除'),
+              { style: { display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 } },
+              h(TextInput, { value: notifyQuery, placeholder: '搜群名 / chat_id', onChange: setNotifyQuery, style: { flex: 1, minWidth: 0 } }),
+              h(GhostButton, { onClick: refreshGroups, disabled: refreshing, title: '让宿主立刻采一轮飞书，新拉进机器人的群就会出现' }, refreshing ? '刷新中…' : '刷新群列表'),
             )
           : null,
-        h(
-          'div',
-          { style: { maxHeight: 180, overflowY: 'auto', border: '1px solid ' + DC.soft, borderRadius: 8, padding: 4, display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 } },
-          notifyGroups.length
-            ? notifyGroups.map(function (row) {
-                var selected = !!notifyChat && row.chatId === notifyChat;
-                return h(
-                  'button',
-                  {
-                    key: 'notify:' + row.chatId,
-                    onClick: function () {
-                      selectNotifyChat(row.chatId);
-                    },
-                    title: row.chatId,
-                    style: {
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 7,
-                      width: '100%',
-                      minWidth: 0,
-                      padding: '4px 7px',
-                      borderRadius: 7,
-                      cursor: selected ? 'default' : 'pointer',
-                      fontFamily: 'inherit',
-                      textAlign: 'left',
-                      border: '1px solid ' + (selected ? colorMix(DC.accent, 34) : 'transparent'),
-                      borderLeft: '2px solid ' + (selected ? DC.accent : 'transparent'),
-                      background: selected ? DC.accentSoft : 'transparent',
-                      color: selected ? DC.accent : DC.dim,
-                      fontSize: 11.8,
-                    },
-                  },
-                  h(
-                    'span',
-                    { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 } },
-                    h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name || row.chatId),
-                    h('span', { style: { fontSize: 10, color: DC.dimmer, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.chatId),
-                  ),
-                  row.lastTime
-                    ? h('span', { style: { fontSize: 10, color: DC.dimmer, flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' } }, clockOf(row.lastTime))
-                    : null,
-                  h('span', { style: { width: 12, flex: '0 0 auto', fontSize: 10, color: selected ? DC.accent : 'transparent' } }, '✓'),
-                );
-              })
-            : h(
-                'div',
-                { style: { fontSize: 11.5, color: DC.dimmer, padding: 6, lineHeight: 1.7 } },
-                notifyKeyword ? '没有匹配的群，换个词或清空搜索' : '没有已知群，把机器人拉进群后点刷新，或下面手动贴 chat_id',
-              ),
-        ),
-        h(
-          'div',
-          { style: { display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 } },
-          h(TextInput, {
-            value: notifyManual,
-            placeholder: '手动贴群 chat_id（oc_ 开头）',
-            onChange: setNotifyManual,
-            onKeyDown: function (event) {
-              if (event.key === 'Enter') setManualNotifyChat();
-            },
-            style: { flex: 1, minWidth: 0 },
-          }),
-          h(GhostButton, { onClick: setManualNotifyChat }, '设为通知群'),
-        ),
+        notifyExpanded
+          ? h(
+              'div',
+              { style: { maxHeight: 180, overflowY: 'auto', border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: 8, padding: 4, display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 } },
+              notifyGroups.length
+                ? notifyGroups.map(function (row) {
+                    var selected = !!notifyChat && row.chatId === notifyChat;
+                    return h(
+                      'button',
+                      {
+                        key: 'notify:' + row.chatId,
+                        onClick: function () { selectNotifyChat(row.chatId); },
+                        title: row.chatId,
+                        style: {
+                          display: 'flex', alignItems: 'center', gap: 7, width: '100%', minWidth: 0,
+                          padding: '4px 7px', borderRadius: 7, cursor: selected ? 'default' : 'pointer',
+                          fontFamily: 'inherit', textAlign: 'left',
+                          border: '1px solid ' + (selected ? colorMix(DC.accent, 34) : 'transparent'),
+                          borderLeft: '2px solid ' + (selected ? DC.accent : 'transparent'),
+                          background: selected ? DC.accentSoft : 'transparent',
+                          color: selected ? DC.accent : DC.dim, fontSize: 11.8,
+                        },
+                      },
+                      h('span', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 } },
+                        h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name || row.chatId),
+                        h('span', { style: { fontSize: 10, color: DC.dimmer, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.chatId),
+                      ),
+                      row.lastTime ? h('span', { style: { fontSize: 10, color: DC.dimmer, flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' } }, clockOf(row.lastTime)) : null,
+                      h('span', { style: { width: 12, flex: '0 0 auto', fontSize: 10, color: selected ? DC.accent : 'transparent' } }, '✓'),
+                    );
+                  })
+                : h('div', { style: { fontSize: 11.5, color: DC.dimmer, padding: 6, lineHeight: 1.7 } },
+                    notifyKeyword ? '没有匹配的群，换个词或清空搜索' : '没有已知群，把机器人拉进群后点刷新，或下面手动贴 chat_id'),
+            )
+          : null,
+        notifyExpanded
+          ? h(
+              'div',
+              { style: { display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 } },
+              h(TextInput, {
+                value: notifyManual,
+                placeholder: '手动贴群 chat_id（oc_ 开头）',
+                onChange: setNotifyManual,
+                onKeyDown: function (event) { if (event.key === 'Enter') setManualNotifyChat(); },
+                style: { flex: 1, minWidth: 0 },
+              }),
+              h(GhostButton, { onClick: setManualNotifyChat }, '设为通知群'),
+            )
+          : null,
         notifyStatus ? h(InlineFeedback, { status: notifyStatus }) : null,
       );
 
+      // 内置业务线不可删除；其余可删（二次确认）
+      var PROTECTED_MODULES = ['qhr', 'msg', 'todo', 'qmi', 'general'];
+      var confirmDeleteModule = function () {
+        var m = delTarget;
+        if (!m || busy) return;
+        setBusy(true);
+        setModuleStatus({ kind: 'saving', text: '正在删除…' });
+        api('/modules/delete', { id: m.id })
+          .then(function (res) {
+            if (!res || res.ok === false) { setModuleStatus({ kind: 'err', text: (res && res.error) || '删除失败' }); return; }
+            setModuleStatus({ kind: 'ok', text: '已删除「' + (m.name || m.id) + '」' });
+            setDelTarget(null);
+            return load();
+          })
+          .catch(function (e) { setModuleStatus({ kind: 'err', text: String(e && e.message ? e.message : e) }); })
+          .then(function () { if (alive.current) setBusy(false); });
+      };
+      var delModal = delTarget
+        ? h(
+            'div',
+            { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 60, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 } },
+            h(
+              'div',
+              { style: { width: 'min(420px, 94vw)', background: DC.card, border: DC.edgeW + 'px solid ' + DC.cardEdge, borderRadius: DC.radius, boxShadow: DC.glow, padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 10 } },
+              h('span', { style: { fontSize: 14, fontWeight: 700, color: DC.text } }, '删除业务线「' + (delTarget.name || delTarget.id) + '」？'),
+              h('span', { style: { fontSize: 11.5, color: DC.dim, lineHeight: 1.7 } }, '删除后该业务线的消息 / 待办 / 事项会回落到「通用」，绑定群分类映射一并失效。此操作不可撤销。'),
+              moduleStatus ? h(InlineFeedback, { status: moduleStatus }) : null,
+              h(
+                'div',
+                { style: { display: 'flex', gap: 8, justifyContent: 'flex-end' } },
+                h(GhostButton, { onClick: function () { setDelTarget(null); }, disabled: busy }, '取消'),
+                h(GhostButton, { onClick: confirmDeleteModule, tone: 'danger', active: true, disabled: busy }, busy ? '删除中…' : '确认删除'),
+              ),
+            ),
+          )
+        : null;
+
       return h(
         'div',
-        { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        // 模块卡片与飞书通知/机器人配置并排，宽屏两栏、窄屏叠列
+        { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(420px, 100%), 1fr))', gap: 12, width: '100%', alignItems: 'start' } },
         h(
           Card,
           { title: '业务模块', icon: h(IconGrid, { size: 13 }), extra: h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, String(modules.length) + ' 个') },
@@ -10988,7 +11900,7 @@ window.__ModuleLoader__.load({
             ? modules.map(function (m) {
                 return h(
                   'div',
-                  { key: m.id, style: { display: 'flex', alignItems: 'center', gap: 8, padding: '5px 4px', borderBottom: '1px solid ' + DC.soft } },
+                  { key: m.id, style: { display: 'flex', alignItems: 'center', gap: 8, padding: '5px 4px', borderBottom: '1px solid ' + DC.rowLine } },
                   h('span', { style: { fontSize: 12.5, fontWeight: 600, color: DC.text, minWidth: 80 } }, m.name || m.id),
                   h('span', { style: { fontSize: 10.5, color: DC.dimmer, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, m.id + (m.match && m.match.length ? ' · ' + m.match.join('、') : '')),
                   h(FeishuToggle, {
@@ -10999,14 +11911,11 @@ window.__ModuleLoader__.load({
                     },
                   }),
                   h(
-                    GhostButton,
-                    {
-                      onClick: function () {
-                        if (props.close) props.close();
-                        if (props.go) props.go('mod:' + m.id);
-                      },
-                    },
-                    '设置',
+                    'div',
+                    { style: { flex: '0 0 60px', display: 'flex', alignItems: 'center', justifyContent: 'flex-end' } },
+                    PROTECTED_MODULES.indexOf(m.id) >= 0
+                      ? h(GhostButton, { disabled: true, title: '内置业务线，不可删除' }, '内置')
+                      : h(GhostButton, { onClick: function () { setDelTarget(m); }, tone: 'danger', title: '删除该业务线（需二次确认）' }, '删除'),
                   ),
                 );
               })
@@ -11108,6 +12017,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
+        delModal,
       );
     }
 
@@ -11172,18 +12082,343 @@ window.__ModuleLoader__.load({
       return Boundary;
     })();
 
-    /** 工作台：第一列业务线/工具，第二列模块子菜单（条件），第三列内容。 */
+    /**
+     * 轻量 Markdown 渲染（经验详情用）：标题、列表、有序列表、代码块、行内代码、粗体、
+     * 引用、分割线、简单表格。全部走文本节点，不注入 HTML，避免经验文件里的内容被执行。
+     */
+    function renderMarkdown(md) {
+      var src = String(md || '');
+      var fm = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(src);
+      if (fm) src = src.slice(fm[0].length);
+      var inline = function (text, keyBase) {
+        var out = [];
+        var rest = text;
+        var push = function (node) { out.push(node); };
+        // 行内代码 → 粗体 → 链接纯文字
+        var re = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\[[^\]]+\]\([^)]+\))/g;
+        var last = 0;
+        var m;
+        var k = 0;
+        while ((m = re.exec(rest))) {
+          if (m.index > last) push(rest.slice(last, m.index));
+          if (m[1]) push(h('code', { key: keyBase + ':c' + k++, style: { fontFamily: 'monospace', fontSize: '0.92em', background: DC.mono, borderRadius: 4, padding: '1px 5px' } }, m[1].slice(1, -1)));
+          else if (m[2]) push(h('strong', { key: keyBase + ':b' + k++ }, m[2].slice(2, -2)));
+          else if (m[3]) push(h('span', { key: keyBase + ':l' + k++, style: { color: DC.accent, textDecoration: 'underline' } }, m[3].replace(/\[([^\]]+)\].*/, '$1')));
+          last = re.lastIndex;
+        }
+        if (last < rest.length) push(rest.slice(last));
+        return out;
+      };
+      var lines = src.split(/\r?\n/);
+      var blocks = [];
+      var i = 0;
+      var key = 0;
+      while (i < lines.length) {
+        var line = lines[i];
+        // 代码块
+        if (/^```/.test(line)) {
+          var code = [];
+          i += 1;
+          while (i < lines.length && !/^```/.test(lines[i])) { code.push(lines[i]); i += 1; }
+          i += 1;
+          blocks.push(h('pre', { key: 'p' + key++, style: { margin: '6px 0', padding: '10px 12px', background: DC.mono, borderRadius: 8, overflowX: 'auto', fontSize: 11.8, lineHeight: 1.6, fontFamily: 'monospace', whiteSpace: 'pre' } }, code.join('\n')));
+          continue;
+        }
+        // 表格（| a | b | + 分隔行）
+        if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1])) {
+          var head = line.split('|').map(function (c) { return c.trim(); }).filter(function (_, idx, arr) { return !(idx === 0 && arr[0] === '') && !(idx === arr.length - 1 && arr[arr.length - 1] === ''); });
+          i += 2;
+          var rows = [];
+          while (i < lines.length && /^\s*\|/.test(lines[i])) {
+            rows.push(lines[i].split('|').map(function (c) { return c.trim(); }).filter(function (_, idx, arr) { return !(idx === 0 && arr[0] === '') && !(idx === arr.length - 1 && arr[arr.length - 1] === ''); }));
+            i += 1;
+          }
+          blocks.push(h('div', { key: 't' + key++, style: { overflowX: 'auto', margin: '6px 0' } },
+            h('table', { style: { borderCollapse: 'collapse', fontSize: 11.8, width: '100%' } },
+              h('thead', null, h('tr', null, head.map(function (c, ci) { return h('th', { key: ci, style: { textAlign: 'left', padding: '5px 9px', borderBottom: '1px solid ' + DC.border, color: DC.dim } }, inline(c, 'th' + ci)); }))),
+              h('tbody', null, rows.map(function (r, ri) { return h('tr', { key: ri }, r.map(function (c, ci) { return h('td', { key: ci, style: { padding: '5px 9px', borderBottom: '1px solid ' + DC.rowLine, color: DC.text } }, inline(c, 'td' + ri + ci)); })); })))));
+          continue;
+        }
+        var hm = /^(#{1,4})\s+(.*)$/.exec(line);
+        if (hm) {
+          var level = hm[1].length;
+          var sizes = { 1: 16, 2: 14, 3: 12.8, 4: 12 };
+          blocks.push(h('div', { key: 'h' + key++, style: { fontSize: sizes[level] || 12.5, fontWeight: 700, margin: level <= 2 ? '14px 0 6px' : '10px 0 4px', color: DC.text } }, hm[2]));
+          i += 1;
+          continue;
+        }
+        // 列表（- / * / 1.）
+        if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
+          var ordered = /^\s*\d+\./.test(line);
+          var lis = [];
+          while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) {
+            lis.push(lines[i].replace(/^\s*([-*]|\d+\.)\s+/, ''));
+            i += 1;
+          }
+          blocks.push(h(ordered ? 'ol' : 'ul', { key: 'l' + key++, style: { margin: '4px 0', paddingLeft: 20, display: 'flex', flexDirection: 'column', gap: 3 } },
+            lis.map(function (li, li2) { return h('li', { key: li2, style: { fontSize: 12, color: DC.text, lineHeight: 1.6 } }, inline(li, 'li' + li2)); })));
+          continue;
+        }
+        if (/^>\s?/.test(line)) {
+          blocks.push(h('blockquote', { key: 'q' + key++, style: { margin: '6px 0', padding: '6px 12px', borderLeft: '3px solid ' + DC.accent, color: DC.dim, fontSize: 12, background: DC.card2, borderRadius: 6 } }, inline(line.replace(/^>\s?/, ''), 'bq')));
+          i += 1;
+          continue;
+        }
+        if (/^\s*(---|\*\*\*)\s*$/.test(line)) {
+          blocks.push(h('hr', { key: 'hr' + key++, style: { border: 0, borderTop: '1px solid ' + DC.rowLine, margin: '10px 0' } }));
+          i += 1;
+          continue;
+        }
+        if (!line.trim()) { i += 1; continue; }
+        // 段落：连续非空行合成一段
+        var para = [line];
+        i += 1;
+        while (i < lines.length && lines[i].trim() && !/^\s*([-*]|\d+\.)\s+|^#{1,4}\s|^```|^>|^\s*\|/.test(lines[i])) { para.push(lines[i]); i += 1; }
+        blocks.push(h('p', { key: 'p' + key++, style: { margin: '4px 0', fontSize: 12.2, color: DC.text, lineHeight: 1.75 } }, inline(para.join(' '), 'pg')));
+      }
+      return h('div', { style: { display: 'flex', flexDirection: 'column' } }, blocks);
+    }
+
+    function businessQuery(moduleId) {
+      return moduleId ? '&scope=business&module=' + encodeURIComponent(moduleId) : '';
+    }
+
+    function StatTile(props) {
+      var clickable = typeof props.onClick === 'function';
+      return h(
+        clickable ? 'button' : 'div',
+        {
+          type: clickable ? 'button' : undefined,
+          onClick: props.onClick,
+          title: clickable ? '点击查看对应列表' : undefined,
+          className: 'aiw-tile',
+          style: { flex: '1 1 120px', minWidth: 110, padding: '12px 14px', borderRadius: RADIUS.lg, border: DC.edgeW + 'px solid ' + DC.cardEdge, background: DC.card, boxShadow: DC.shadow !== 'none' ? DC.shadow : DC.glass, display: 'flex', flexDirection: 'column', gap: 2, textAlign: 'left', cursor: clickable ? 'pointer' : 'default', fontFamily: 'inherit', color: 'inherit', transition: 'transform .12s ease, box-shadow .12s ease' },
+        },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+          props.icon ? h('span', { style: { color: props.color || DC.accent, display: 'inline-flex', opacity: 0.9 } }, props.icon) : null,
+          h('div', { style: { fontSize: TYPE.hero, fontWeight: DC.digitWeight, lineHeight: 1.15, color: props.color || DC.accent, fontVariantNumeric: 'tabular-nums', fontFamily: DC.digitFont !== 'inherit' ? DC.digitFont : DC.monoFont, textShadow: DC.digitGlow } }, String(props.value))),
+        h('div', { style: { fontSize: 11, color: DC.dimmer } }, props.label),
+      );
+    }
+
+    /** 统计页语义小图标（纯 SVG，14px，currentColor）。 */
+    function SIcon(name) {
+      var paths = {
+        loop: 'M12 3a9 9 0 1 0 9 9M12 7v5l3 3',
+        send: 'M3 11l18-8-8 18-2-8-8-2z',
+        todo: 'M4 6h16M4 12h16M4 18h10',
+        exp: 'M9 18h6M10 21h4M12 3a6 6 0 0 1 4 10c-.8.7-1 1.5-1 2h-6c0-.5-.2-1.3-1-2a6 6 0 0 1 4-10z',
+        recall: 'M6 3v7a6 6 0 0 0 12 0V3M6 3h4M14 3h4',
+        adopt: 'M7 11v9M7 11l4-8c1.5 0 2.5 1 2.5 2.5L13 9h5c1 0 2 1 1.8 2l-1.5 7c-.2 1-1 2-2 2H7',
+        warn: 'M12 3l10 18H2L12 3zM12 10v4M12 17.5v.5',
+        trend: 'M3 17l6-6 4 4 8-8M15 7h6v6',
+        backlog: 'M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01',
+      };
+      return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('path', { d: paths[name] || paths.todo }));
+    }
+
+    /** 近 7 天趋势小柱图（纯 SVG，无依赖）。 */
+    function Sparkline(props) {
+      var days = props.days || [];
+      var max = Math.max(1, ...days.map(function (d) { return d.count; }));
+      var w = 168, hgt = 44, bw = w / Math.max(1, days.length);
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+        h('svg', { width: w, height: hgt, role: 'img', 'aria-label': '近7天完成趋势' },
+          h('line', { x1: 0, y1: hgt - 1, x2: w, y2: hgt - 1, stroke: DC.soft, strokeWidth: 1 }),
+          days.map(function (d, i) {
+            var bh = Math.max(2, Math.round((d.count / max) * (hgt - 8)));
+            return h('rect', { key: i, x: i * bw + 2, y: hgt - 1 - bh, width: bw - 4, height: bh, rx: 2, fill: DC.accent, opacity: 0.35 + 0.65 * (d.count / max) });
+          }),
+          h('text', { x: w - 2, y: 8, textAnchor: 'end', fontSize: 8, fill: DC.dimmer }, '峰值 ' + max)),
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', width: w, fontSize: 8, color: DC.dimmer } },
+          days.map(function (d, i) { return h('span', { key: i }, i === 0 || i === days.length - 1 ? d.day : ''); })));
+    }
+
+    /** 统计/健康页：进化度量 + 趋势 + backlog（建议/报障）驱动迭代。 */
+    function StatsView(props) {
+      var [m, setM] = useState(null);
+      var [backlog, setBacklog] = useState([]);
+      var [draft, setDraft] = useState('');
+      var [kind, setKind] = useState('idea');
+      var [rev, setRev] = useState(0);
+      useEffect(function () {
+        var alive = true;
+        Promise.all([api('/workbench/metrics'), api('/evolution/backlog')]).then(function (r) {
+          if (!alive) return;
+          setM(r[0] && r[0].ok ? r[0] : null);
+          setBacklog((r[1] && r[1].items) || []);
+        }).catch(function () { if (alive) setM(null); });
+        return function () { alive = false; };
+      }, [rev]);
+      var submit = function () {
+        var text = draft.trim();
+        if (!text) return;
+        api('/evolution/backlog', { text: text, kind: kind }).then(function (r) {
+          if (r && r.ok) { setDraft(''); setRev(function (n) { return n + 1; }); if (props.notify) props.notify('已记入进化 backlog'); }
+          else if (props.notify) props.notify((r && r.error) || '提交失败');
+        });
+      };
+      var setStatus = function (id, status) {
+        api('/evolution/backlog/status', { id: id, status: status }).then(function () { setRev(function (n) { return n + 1; }); });
+      };
+      if (!m) return h(LoadingBlock, { label: '正在读统计…', rows: 4 });
+      var card = { border: DC.edgeW + 'px solid ' + DC.cardEdge, background: DC.card, borderRadius: DC.radius, boxShadow: DC.shadow, padding: '12px 14px' };
+      var label = { fontSize: 10.5, color: DC.dimmer, letterSpacing: 0.6, marginBottom: 6 };
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto', minHeight: 0 } },
+        h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap' } },
+          h(StatTile, { label: '闭环成功率', value: m.loop.successRate + '%', icon: h(SIcon, { name: 'loop' }) }),
+          h(StatTile, { label: '已发送', value: m.loop.sent, icon: h(SIcon, { name: 'send' }) }),
+          h(StatTile, { label: '待办完成', value: m.todos.done + '/' + m.todos.total, icon: h(SIcon, { name: 'todo' }) }),
+          h(StatTile, { label: '经验总数', value: m.experience.total, icon: h(SIcon, { name: 'exp' }) }),
+          h(StatTile, { label: '已验证经验', value: m.experience.verified, icon: h(SIcon, { name: 'exp' }) }),
+          h(StatTile, { label: '被召回经验', value: m.experience.recalled, icon: h(SIcon, { name: 'recall' }) }),
+          h(StatTile, { label: '采纳反馈', value: m.experience.adopted, color: DC.ok, icon: h(SIcon, { name: 'adopt' }) }),
+          h(StatTile, { label: '负反馈', value: m.experience.negative, color: m.experience.negative ? DC.warn : undefined, icon: h(SIcon, { name: 'warn' }) })),
+        h('div', { style: card },
+          h('div', { style: Object.assign({}, label, { display: 'flex', alignItems: 'center', gap: 6 }) }, h(SIcon, { name: 'trend' }), '近 7 天完成趋势'),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
+            h(Sparkline, { days: m.trend }),
+            h('span', { style: { fontSize: 11, color: DC.dimmer } }, '平均处理时长 ' + (m.loop.avgResolveMs ? Math.round(m.loop.avgResolveMs / 60000) + ' 分钟' : '—')))),
+        h('div', { style: card },
+          h('div', { style: Object.assign({}, label, { display: 'flex', alignItems: 'center', gap: 6 }) }, h(SIcon, { name: 'backlog' }), '进化 backlog（建议 / 报障）'),
+          h('div', { style: { display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' } },
+            h('input', { value: draft, placeholder: '写一条建议或报障，回车提交', onChange: function (e) { setDraft(e.target.value); }, onKeyDown: function (e) { if (e.key === 'Enter') submit(); }, style: { flex: '1 1 200px', minWidth: 0, background: DC.card2, border: '1px solid ' + DC.border, borderRadius: 7, padding: '6px 9px', color: DC.text, fontSize: 12, fontFamily: 'inherit' } }),
+            h('select', { value: kind, onChange: function (e) { setKind(e.target.value); }, style: { background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 7, padding: '6px 7px', fontSize: 12 } },
+              h('option', { value: 'idea' }, '建议'), h('option', { value: 'bug' }, '报障')),
+            h(GhostButton, { onClick: submit, active: true }, '提交')),
+          backlog.length
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } }, backlog.slice(0, 30).map(function (b) {
+                return h('div', { key: b.id, style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: b.status === 'done' || b.status === 'dropped' ? DC.dimmer : DC.text, borderTop: '1px solid ' + DC.rowLine, paddingTop: 6 } },
+                  h(Pill, { text: b.kind === 'bug' ? '报障' : '建议', color: b.kind === 'bug' ? DC.error : DC.accent, size: 10 }),
+                  h('span', { style: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' } }, b.text),
+                  h('span', { style: { fontSize: 10.5, color: DC.dimmer } }, b.status),
+                  b.status === 'open' ? h(GhostButton, { onClick: function () { setStatus(b.id, 'done'); } }, '标记完成') : null);
+              }))
+            : h('div', { style: { fontSize: 12, color: DC.dimmer } }, '还没有 backlog 条目')),
+      );
+    }
+
+    /** 首页大屏：统计磁贴 → 今日焦点（按优先级/到期排序的待办）+ 业务动态。 */
+    function BusinessHome(props) {
+      var [snapshot, setSnapshot] = useState({ rows: [], focus: [], loading: true });
+      var [revision, retry] = useState(0);
+      var [homeRef, homeWidth] = useMeasuredWidth();
+      var homeNarrow = homeWidth > 0 && homeWidth < 860;
+      useEffect(function () {
+        var alive = true;
+        setSnapshot({ rows: [], focus: [], tiles: [], loading: true });
+        api('/workbench/overview?module=' + encodeURIComponent(props.moduleId))
+          .then(function (payload) {
+            if (!alive) return;
+            if (!payload || payload.ok === false) { setSnapshot({ error: (payload && payload.error) || '读取失败' }); return; }
+            var openOf = { '事项': props.openItem, '消息': props.openMessage, '经验': props.openExperience };
+            var recent = (payload.recent || []).map(function (row) { return Object.assign({}, row, { open: openOf[row.type] || function () {} }); });
+            setSnapshot({ focus: payload.focus || [], rows: recent, tiles: payload.tiles || [] });
+          })
+          .catch(function (error) { if (alive) setSnapshot({ error: String(error.message || error) }); });
+        return function () { alive = false; };
+      }, [props.moduleId, revision]);
+      if (snapshot.loading) return h(LoadingBlock, { label: '正在读取当前业务线…', rows: 4 });
+      if (snapshot.error) return h(LoadErrorState, { title: props.moduleName + '读取失败', message: snapshot.error, onRetry: function () { retry(revision + 1); }, retryLabel: '重试' });
+
+      var cardStyle = { flex: '1 1 auto', border: DC.edgeW + 'px solid ' + DC.cardEdge, background: DC.card, borderRadius: DC.radius, boxShadow: DC.shadow, display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0 };
+      var headStyle = { display: 'flex', alignItems: 'center', gap: 8, padding: '12px 14px', borderBottom: '1px solid ' + DC.rowLine, flex: '0 0 auto' };
+      var listStyle = { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column' };
+      var statusOf = function (action) {
+        return action ? loopMeta(action.state, action) : null;
+      };
+      var focusCard = h(
+        'div',
+        { className: 'aiw-card', style: cardStyle },
+        h('div', { style: headStyle },
+          h('span', { style: { fontSize: 13.5, fontWeight: 650, flex: 1 } }, '今日焦点'),
+          snapshot.focus.length ? h('span', { style: { fontSize: 11, color: DC.dimmer } }, snapshot.focus.length + ' 条待跟进') : null),
+        h('div', { className: 'aiw-stagger', style: listStyle },
+        snapshot.focus.length
+          ? snapshot.focus.map(function (f) {
+              var st = statusOf(f.action);
+              var due = f.row.due ? dueLabel(f.row.due) : null;
+              return h(
+                'button',
+                { key: f.row.id, type: 'button', onClick: function () { props.openTodo(f.row.id); },
+                  className: 'aiw-row',
+                  style: { '--c': urgColor(f.row.priority) || catColor(f.row.cat || 'other'), display: 'flex', alignItems: 'flex-start', gap: 8, width: '100%', textAlign: 'left', background: 'transparent', border: 0, borderTop: '1px solid ' + DC.rowLine, padding: '9px 14px 9px 17px', cursor: 'pointer', color: DC.text } },
+                h('span', { style: { width: 6, height: 6, borderRadius: 999, marginTop: 6, flex: '0 0 auto', background: urgColor(f.row.priority) || catColor(f.row.cat || 'other') } }),
+                h('span', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 } },
+                  h('span', { style: { fontSize: 12.6, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, f.row.text || '（无标题）'),
+                  h('span', { style: { fontSize: 10.5, color: DC.dimmer, display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                    h(Pill, { text: categoryLabel(f.row.cat || 'other'), color: catColor(f.row.cat || 'other') }),
+                    f.row.priority ? h(Pill, { text: f.row.priority, color: f.row.priority === 'P0' ? DC.error : DC.warn }) : null,
+                    due ? h(Pill, { text: due.text, color: due.color }) : null),
+                ),
+                st ? h(Pill, { text: st.label, color: st.color, size: 10 }) : null,
+              );
+            })
+                  : h('div', { style: { padding: '18px 14px', display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start' } },
+                      h('span', { style: { fontSize: 12, color: DC.dimmer } }, '当前没有待跟进的待办'),
+                      props.onTile ? h(GhostButton, { onClick: function () { props.onTile('open'); } }, '去看全部待办') : null),
+        ),
+      );
+      var feedCard = h(
+        'div',
+        { className: 'aiw-card', style: cardStyle },
+        h('div', { style: headStyle }, h('span', { style: { fontSize: 13.5, fontWeight: 650, flex: 1 } }, '业务动态')),
+        h('div', { className: 'aiw-stagger', style: listStyle },
+        snapshot.rows.length
+          ? snapshot.rows.map(function (row) {
+              return h(
+                'button',
+                { key: row.type + ':' + row.id, type: 'button', onClick: function () { row.open(row.id); },
+                  style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left', background: 'transparent', border: 0, borderTop: '1px solid ' + DC.rowLine, padding: '8px 14px', cursor: 'pointer', color: DC.text } },
+                h(Pill, { text: row.type, color: row.type === '事项' ? DC.error : row.type === '消息' ? DC.accent : DC.ok, size: 10 }),
+                h('span', { style: { flex: 1, minWidth: 0, fontSize: 12.2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.label),
+                row.meta ? h('span', { style: { fontSize: 10.5, color: DC.dimmer, flex: '0 0 auto', maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.meta) : null,
+                row.time ? h('span', { style: { fontSize: 10.5, color: DC.dimmer, flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' } }, clockOf(row.time)) : null,
+              );
+            })
+          : h('div', { style: { padding: '18px 14px', display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start' } },
+              h('span', { style: { fontSize: 12, color: DC.dimmer } }, '当前没有新的动态'),
+              props.onGoTab ? h(GhostButton, { onClick: function () { props.onGoTab('feishu'); } }, '去看消息') : null),
+        ),
+      );
+      return h(
+        'div',
+        { ref: homeRef, style: { display: 'flex', flexDirection: 'column', gap: 14, flex: 1, minHeight: 0, minWidth: 0, overflowY: 'auto', paddingRight: 2 } },
+        h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', flex: '0 0 auto' } },
+          snapshot.tiles.map(function (t) {
+            return h(StatTile, {
+              key: t.key || t.label, label: t.label, value: t.value,
+              color: t.key === 'today' && t.value ? DC.warn : t.key === 'review' && t.value ? DC.warn : t.key === 'running' && t.value ? DC.accent : undefined,
+              onClick: props.onTile ? function () { props.onTile(t.key); } : undefined,
+            });
+          })),
+        h('div', { style: { display: 'flex', gap: 14, flex: '1 1 auto', minHeight: 0, flexDirection: homeNarrow ? 'column' : 'row', alignItems: 'stretch' } },
+          h('div', { style: { flex: '3 1 0', minWidth: 0, display: 'flex' } }, focusCard),
+          h('div', { style: { flex: '2 1 0', minWidth: 0, display: 'flex' } }, feedCard)),
+      );
+    }
+
+    /** 工作台：顶部切换业务线与分类，内容区独立滚动。 */
     function WorkbenchHome(props) {
       var [focusSearch, setFocusSearch] = useState(false);
       var searchRef = useRef(null);
+      var [paletteOpen, setPaletteOpen] = useState(false);
+      var [helpOpen, setHelpOpen] = useState(false);
       useEffect(function () {
         var onKey = function (event) {
           var key = String(event.key || '').toLowerCase();
-          if (!(event.ctrlKey || event.metaKey) || key !== 'k') return;
-          if (!searchRef.current) return;
-          event.preventDefault();
-          searchRef.current.focus();
-          searchRef.current.select();
+          var tag = (event.target && event.target.tagName || '').toLowerCase();
+          var typing = tag === 'input' || tag === 'textarea' || tag === 'select';
+          if ((event.ctrlKey || event.metaKey) && key === 'k') {
+            event.preventDefault();
+            setPaletteOpen(function (v) { return !v; });
+            return;
+          }
+          if (!typing && (key === '?' || (event.shiftKey && key === '/'))) {
+            event.preventDefault();
+            setHelpOpen(function (v) { return !v; });
+          }
         };
         window.addEventListener('keydown', onKey, true);
         return function () {
@@ -11212,7 +12447,7 @@ window.__ModuleLoader__.load({
           }
           if (saved && SUB_KEYS.indexOf(saved.sub) >= 0) return saved.sub;
         } catch (err) {}
-        return 'feishu';
+        return 'home';
       });
       var [lineOpen, setLineOpen] = useState(function () {
         try {
@@ -11259,6 +12494,7 @@ window.__ModuleLoader__.load({
       var [search, setSearch] = useState('');
       var [feishuInit, setFeishuInit] = useState({ nonce: 0 });
       var [todoInit, setTodoInit] = useState(null);
+      var [itemInit, setItemInit] = useState('');
       // 经验库定位：从待办详情的「相似历史经验」跳过来时带经验 id，经验库页加载后自动打开
       var [experienceInit, setExperienceInit] = useState('');
       var [autoShell, setAutoShell] = useState(null);
@@ -11349,6 +12585,7 @@ window.__ModuleLoader__.load({
       var workbenchVisible =
         !RUNTIME || !RUNTIME.layout || !RUNTIME.layout.panelInfo || panelActiveId === WORKBENCH_PANEL_ID;
       var pendingAlive = useRef(true);
+      var pendingModule = useRef('');
       var pendingTimer = useRef(null);
       var flash = function (message) {
         if (!pendingAlive.current || !message) return;
@@ -11362,10 +12599,11 @@ window.__ModuleLoader__.load({
           // 设置弹窗开着时整轮跳过：不取 /loop/pending，更不消费（消费会 openSession 顶掉设置，
           // 宿主随后还会把空白主会话当 onboarding 主动 close 设置 → 界面在设置/对话之间闪）。
           if (isSettingsModalOpen()) return Promise.resolve();
-          return api('/loop/pending')
+          var requestedModule = pendingModule.current;
+          return api('/loop/pending' + (requestedModule ? '?source=workbench' + businessQuery(requestedModule) : ''))
             .then(function (payload) {
-              if (!pendingAlive.current || !payload || payload.ok === false) return;
-              var list = Array.isArray(payload.pending) ? payload.pending : [];
+              if (!pendingAlive.current || !requestedModule || pendingModule.current !== requestedModule || !payload || payload.ok === false) return;
+              var list = Array.isArray(payload.pending) ? payload.pending.filter(function (row) { return row.module === requestedModule; }) : [];
               if (!list.length) return;
               return consumePending(list, function (result) {
                 if (!pendingAlive.current) return;
@@ -11376,7 +12614,7 @@ window.__ModuleLoader__.load({
                 if (result && result.warning) flash(result.warning);
                 // 会话已切过去（openSession 会关掉面板），这里只需把共享快照对齐
                 loadShellLoop();
-              });
+              }, function () { return pendingAlive.current && pendingModule.current === requestedModule; });
             })
             .catch(function () {});
         },
@@ -11505,13 +12743,21 @@ window.__ModuleLoader__.load({
       var fsum = S.feishu || {};
       // 业务模块注册表：/state 里的 modules 是注册表对象，模块数组在 .modules 里
       var modules = (S.modules && S.modules.modules) || [];
-      var enabledModules = modules
+      // 导航里可选「通用」：它有独立的筛选口径（没有明确归属的消息/待办），不参与关键词路由
+      var lineModules = modules
         .filter(function (m) {
           return m && m.enabled !== false;
         })
         .sort(function (a, b) {
           return (a.order || 0) - (b.order || 0);
+        })
+        .map(function (m) {
+          return m.id === 'general' ? Object.assign({}, m, { name: m.name || '通用' }) : m;
         });
+      // 归属判定用的模块表：不包含 general，避免未归属的群被「通用」的关键词/绑定吸走
+      var enabledModules = lineModules.filter(function (m) {
+        return m.id !== 'general';
+      });
       var todoRows = S.todos || [];
       var todoByMessage = {};
       todoRows.forEach(function (row) {
@@ -11524,40 +12770,11 @@ window.__ModuleLoader__.load({
       // 业务线 / 模块 / 待办的查找小工具
       var moduleById = function (id) {
         var found = null;
-        enabledModules.forEach(function (m) {
+        lineModules.forEach(function (m) {
           if (m.id === id) found = m;
         });
         return found;
       };
-      var todoBizMatches = function (row, moduleId) {
-        var key = String((row && row.biz) || '');
-        if (moduleId === 'general') return !key || key === 'general';
-        return key === moduleId;
-      };
-      var openTodosOfModule = function (moduleId) {
-        return todoRows.filter(function (row) {
-          if (!row || row.done || row.status === 'done' || row.status === 'cancelled') return false;
-          return todoBizMatches(row, moduleId);
-        }).length;
-      };
-      // 第一列角标口径：未完成待办数（与第二列「待办」子菜单一致），不再是未读消息数
-      var totalOpenTodos = todoRows.filter(function (row) {
-        return row && !row.done && row.status !== 'done' && row.status !== 'cancelled';
-      }).length;
-      // 权威计数优先：/state 的 moduleStats（宿主 buildModuleStats）是唯一口径，
-      // 老宿主没返回时才回落到上面的本地计算
-      var moduleStats = S.moduleStats && typeof S.moduleStats === 'object' ? S.moduleStats : null;
-      var statOpenOf = function (id) {
-        var row = moduleStats ? moduleStats[id] : null;
-        if (!row || typeof row.open !== 'number') return null;
-        return row.open;
-      };
-      var openBadgeOf = function (id) {
-        var value = statOpenOf(id);
-        return value === null ? openTodosOfModule(id) : value;
-      };
-      var allOpenBadge = statOpenOf('all');
-      if (allOpenBadge === null) allOpenBadge = totalOpenTodos;
       var todoRowById = function (id) {
         var row = null;
         todoRows.forEach(function (r) {
@@ -11566,9 +12783,17 @@ window.__ModuleLoader__.load({
         return row;
       };
 
-      var lineId = sel.kind === 'line' ? sel.id : '';
-      var activeModule = lineId && lineId !== 'all' ? moduleById(lineId) : null;
-      var isModuleLine = !!activeModule;
+      var [lastLine, setLastLine] = useState('');
+      var lineId = sel.kind === 'line' ? sel.id : lastLine;
+      var activeModule = moduleById(lineId) || lineModules[0] || null;
+      pendingModule.current = activeModule ? activeModule.id : '';
+      var isModuleLine = sel.kind === 'line' && !!activeModule;
+      useEffect(function () {
+        if (sel.kind === 'line' && activeModule && lineId !== activeModule.id) {
+          setSel({ kind: 'line', id: activeModule.id });
+          setSub('home');
+        }
+      }, [sel.kind, lineId, activeModule && activeModule.id]);
       // 在模块线里直接点时也记一笔，刷新后能回到同一个子菜单（navigate 只覆盖「切走」这一半）
       useEffect(function () {
         if (activeModule && sub) rememberSub(activeModule.id, sub);
@@ -11610,8 +12835,9 @@ window.__ModuleLoader__.load({
         return moduleId || 'general';
       };
       // 「通用」或模块已停用/不存在：要么留在当前模块线，要么提示，不强行跳到别的业务线
+      // 归属判定：「通用」也是可选业务线；只有模块不存在/停用才返回 null
       var targetModuleOrNull = function (moduleId) {
-        if (!moduleId || moduleId === 'general') return null;
+        if (!moduleId) return null;
         return moduleById(moduleId);
       };
 
@@ -11621,7 +12847,12 @@ window.__ModuleLoader__.load({
         if (!targetSel) return;
         // 非 keepInit 的跳转统一清定位参数：即便目标已选中（不再走下面的 changed 分支）也要清，
         // 否则上一条待办带过来的经验 openId 会残留到下一次打开经验库。
-        if (!(opts && opts.keepInit)) setExperienceInit('');
+        if (!(opts && opts.keepInit)) {
+          setExperienceInit('');
+          setTodoInit(null);
+          setItemInit('');
+          setFeishuInit({ nonce: Date.now() });
+        }
         var changed = !sel || targetSel.kind !== sel.kind || targetSel.id !== sel.id;
         // 离开某条模块线时，记住它停在哪个子菜单；切回来再恢复
         if (activeModule) rememberSub(activeModule.id, sub);
@@ -11632,18 +12863,14 @@ window.__ModuleLoader__.load({
           var remembered = targetSel.id !== 'all' ? lineSubsRef.current[targetSel.id] : '';
           nextSub = SUB_KEYS.indexOf(remembered) >= 0 ? remembered : 'feishu';
         }
+        if (activeModule) setLastLine(activeModule.id);
         setSel(targetSel);
         if (nextSub !== sub) setSub(nextSub);
         if (targetSel.kind === 'line' && targetSel.id !== 'all') rememberSub(targetSel.id, nextSub);
-        // 换业务线时清掉上一条线的定位参数，避免新模块里跳到别的模块的消息/待办
-        if (changed && !(opts && opts.keepInit)) {
-          setTodoInit(null);
-          setFeishuInit({ nonce: Date.now() });
-        }
       };
 
       var openModuleAdmin = function () {
-        setAdminOpen(true);
+        navigate({ kind: 'util', id: 'admin' });
       };
 
       var goTodo = function (id) {
@@ -11651,22 +12878,16 @@ window.__ModuleLoader__.load({
         var row = id ? todoRowById(id) : null;
         var moduleId = todoModuleIdOf(row) || String((row && row.biz) || '');
         var resolved = targetModuleOrNull(moduleId);
-        if (resolved) target = resolved;
-        else if (id) {
-          // 通用待办 / 模块不存在：留在当前业务线，别猜一条线跳过去
-          notify('这条待办属于通用，还没归入业务线');
-          if (!target) return;
-        } else if (!target) {
-          notify('先在左侧选一条业务线，再看它的待办');
-          return;
-        }
+        if (!target) { notify('请先选择业务线'); return; }
+        if (resolved && resolved.id !== target.id) { notify('这条待办不属于当前业务线'); return; }
         if (id) setTodoInit({ id: id, nonce: Date.now() });
         navigate({ kind: 'line', id: target.id }, 'todos', { keepInit: true });
       };
 
       var goExperience = function (id) {
+        if (!activeModule) return;
         setExperienceInit(String(id || ''));
-        navigate({ kind: 'util', id: 'experience' }, null, { keepInit: true });
+        navigate({ kind: 'line', id: activeModule.id }, 'experience', { keepInit: true });
       };
 
       var goFeishu = function (patch) {
@@ -11674,16 +12895,16 @@ window.__ModuleLoader__.load({
         var messageId = patch && patch.messageId;
         if (messageId) {
           var resolved = targetModuleOrNull(moduleOfMessage(messageId));
-          if (resolved) target = resolved;
+          if (resolved && target && resolved.id !== target.id) { notify('这条消息不属于当前业务线'); return; }
           if (!target) {
             notify('这条消息属于通用，还没归入业务线');
             return;
           }
         } else if (!target && patch && patch.toggleSettings) {
           // 顶栏「设置」是全局入口，没有定位目标时落到第一个启用模块（顺序确定，不按未读数猜）
-          target = enabledModules[0] || null;
+          target = lineModules[0] || null;
           if (!target) {
-            notify('先在「模块管理」里建一个业务模块');
+            notify('先在「设置」里建一个业务模块');
             return;
           }
         } else if (!target) {
@@ -11697,14 +12918,16 @@ window.__ModuleLoader__.load({
       // 兼容各视图旧的 props.go('feishu'|'todos'|'home'|'search'|'notes'|'vault'|'mod:xx') 调用
       var goById = function (id) {
         var key = String(id || '');
-        if (key === 'home') return navigate({ kind: 'line', id: 'all' });
-        if (key === 'search' || key === 'notes' || key === 'vault' || key === 'classes' || key === 'experience') return navigate({ kind: 'util', id: key });
+        if (key === 'home') return activeModule && navigate({ kind: 'line', id: activeModule.id }, 'home');
+        if (key === 'experience') return goExperience();
+        if (key === 'search' || key === 'notes' || key === 'vault' || key === 'classes') return navigate({ kind: 'util', id: key });
         if (key === 'feishu') return goFeishu();
         if (key === 'todos') return goTodo();
+        if (key === 'items' || key === 'points') return navigate({ kind: 'util', id: 'points' });
         if (key === 'sessions') {
-          var target = activeModule || enabledModules[0] || null;
+          var target = activeModule || lineModules[0] || null;
           if (!target) {
-            notify('先在「模块管理」里建一个业务模块');
+            notify('先在「设置」里建一个业务模块');
             return;
           }
           return navigate({ kind: 'line', id: target.id }, 'sessions');
@@ -11712,327 +12935,14 @@ window.__ModuleLoader__.load({
         if (key.indexOf('mod:') === 0) return navigate({ kind: 'line', id: key.slice(4) }, 'feishu');
       };
 
-      var badgeNode = function (count, color) {
-        if (!count) return null;
-        return h(
-          'span',
-          {
-            style: {
-              fontSize: 10.5,
-              lineHeight: '16px',
-              minWidth: 16,
-              padding: '0 5px',
-              borderRadius: 999,
-              background: color || DC.error,
-              color: '#fff',
-              textAlign: 'center',
-              boxSizing: 'border-box',
-              flex: '0 0 auto',
-            },
-          },
-          count > 99 ? '99+' : String(count),
-        );
-      };
-
-      var railRow = function (opts) {
-        var active = !!opts.active;
-        return h(
-          'button',
-          {
-            key: opts.key,
-            onClick: opts.onClick,
-            title: opts.title || '',
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              width: '100%',
-              padding: '7px 9px',
-              borderRadius: 9,
-              cursor: 'pointer',
-              border: '1px solid ' + (active ? colorMix(DC.accent, 27) : 'transparent'),
-              background: active ? DC.accentSoft : 'transparent',
-              color: active ? DC.accent : DC.dim,
-              fontSize: 12.8,
-              fontWeight: active ? 640 : 500,
-              fontFamily: 'inherit',
-              textAlign: 'left',
-            },
-          },
-          opts.leading || null,
-          h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, opts.label),
-          opts.badge || null,
-        );
-      };
-
-      var utilDefs = [
-        // 监听群聊分组：手动分类 + 群分配（G2），入口挨着搜索/笔记
-        { id: 'classes', label: '监听群聊', icon: IconChat },
-        { id: 'search', label: '搜索', icon: IconSearch },
-        { id: 'notes', label: '笔记', icon: IconNote },
-        { id: 'vault', label: '保险箱', icon: IconLock },
-        { id: 'experience', label: '经验库', icon: IconBook },
-      ];
-
-      // 第一列：业务线分组（全部 + 启用模块）+ 工具项 + 模块管理
-      var firstRail = h(
-        'div',
-        {
-          style: {
-            width: 180,
-            flex: '0 0 auto',
-            borderRight: '1px solid ' + DC.soft,
-            background: DC.card,
-            padding: '12px 10px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 4,
-            minHeight: 0,
-            boxSizing: 'border-box',
-          },
-        },
-        h(
-          'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '0 4px 10px' } },
-          h(
-            'span',
-            { style: { width: 26, height: 26, borderRadius: 8, background: DC.accentSoft, color: DC.accent, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: '0 0 auto' } },
-            h(IconGrid, { size: 14, color: DC.accent }),
-          ),
-          h(
-            'div',
-            { style: { flex: 1, minWidth: 0 } },
-            h('div', { style: { fontSize: 13, fontWeight: 700, color: DC.text } }, '工作台'),
-            h('div', { style: { fontSize: 10, color: DC.dimmer, marginTop: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, fsum.enabled ? '飞书采集中' : '飞书采集未开启'),
-          ),
-        ),
-        h(
-          'div',
-          { style: { flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2, padding: '0 2px' } },
-          h(
-            'button',
-            {
-              key: 'group:line',
-              onClick: function () {
-                setLineOpen(!lineOpen);
-              },
-              title: lineOpen ? '收起业务线' : '展开业务线',
-              style: {
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                width: '100%',
-                padding: '6px 6px 4px',
-                border: 'none',
-                background: 'transparent',
-                cursor: 'pointer',
-                fontFamily: 'inherit',
-                color: DC.dimmer,
-                fontSize: 10.5,
-                letterSpacing: 0.6,
-              },
-            },
-            h(IconChevron, { size: 11, open: lineOpen, color: DC.dimmer }),
-            h('span', { style: { flex: 1, textAlign: 'left' } }, '业务线'),
-          ),
-          lineOpen
-            ? railRow({
-                key: 'line:all',
-                active: sel.kind === 'line' && sel.id === 'all',
-                label: '全部',
-                leading: h(IconGrid, { size: 14, color: sel.kind === 'line' && sel.id === 'all' ? DC.accent : DC.dimmer }),
-                badge: badgeNode(allOpenBadge, DC.accent),
-                onClick: function () {
-                  navigate({ kind: 'line', id: 'all' });
-                },
-              })
-            : null,
-          lineOpen
-            ? enabledModules.map(function (m) {
-                var active = sel.kind === 'line' && sel.id === m.id;
-                return railRow({
-                  key: 'line:' + m.id,
-                  active: active,
-                  title: m.name + (m.match && m.match.length ? ' · 关键词 ' + m.match.join('、') : ''),
-                  label: m.name || m.id,
-                  leading: h(
-                    'span',
-                    {
-                      style: {
-                        width: 16,
-                        height: 16,
-                        flex: '0 0 auto',
-                        borderRadius: 5,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        fontSize: 9.5,
-                        fontWeight: 700,
-                        lineHeight: 1,
-                        color: active ? DC.accent : DC.dimmer,
-                        background: active ? DC.accentSoft : DC.soft,
-                        border: '1px solid ' + (active ? colorMix(DC.accent, 27) : DC.soft),
-                      },
-                    },
-                    initialOf(m.name || m.id),
-                  ),
-                  badge: badgeNode(openBadgeOf(m.id), DC.accent),
-                  onClick: function () {
-                    navigate({ kind: 'line', id: m.id });
-                  },
-                });
-              })
-            : null,
-          h('div', { style: { height: 1, background: DC.soft, margin: '6px 4px' } }),
-          utilDefs.map(function (item) {
-            var active = sel.kind === 'util' && sel.id === item.id;
-            return railRow({
-              key: 'util:' + item.id,
-              active: active,
-              label: item.label,
-              leading: h(item.icon, { size: 14, color: active ? DC.accent : DC.dimmer }),
-              onClick: function () {
-                navigate({ kind: 'util', id: item.id });
-              },
-            });
-          }),
-        ),
-        h(
-          'button',
-          {
-            key: 'nav:admin',
-            onClick: function () {
-              setAdminOpen(true);
-            },
-            title: '模块管理：新增模块、改通知群',
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              width: '100%',
-              marginTop: 6,
-              padding: '7px 9px',
-              borderRadius: 9,
-              cursor: 'pointer',
-              borderTop: '1px solid ' + DC.soft,
-              background: 'transparent',
-              color: DC.dimmer,
-              fontSize: 12.4,
-              fontWeight: 500,
-              fontFamily: 'inherit',
-              textAlign: 'left',
-              flex: '0 0 auto',
-            },
-          },
-          h('span', { style: { width: 15, flex: '0 0 auto', textAlign: 'center', fontSize: 13 } }, '⚙'),
-          h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, '模块管理'),
-        ),
-      );
-
-      // 第二列：只在选中具体业务模块时出现，放该模块的子菜单
-      var subRail = isModuleLine
-        ? h(
-            'div',
-            {
-              style: {
-                width: 130,
-                flex: '0 0 auto',
-                borderRight: '1px solid ' + DC.soft,
-                background: DC.card,
-                padding: '12px 8px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 2,
-                minHeight: 0,
-                boxSizing: 'border-box',
-              },
-            },
-            h(
-              'div',
-              { style: { padding: '2px 6px 8px', fontSize: 10.5, color: DC.dimmer, letterSpacing: 0.6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-              activeModule.name || activeModule.id,
-            ),
-            SUB_ITEMS.map(function (item) {
-              var active = sub === item.key;
-              var badge = item.key === 'todos' ? badgeNode(openBadgeOf(activeModule.id), DC.accent) : null;
-              return railRow({
-                key: 'sub:' + item.key,
-                active: active,
-                label: item.label,
-                leading: item.glyph ? h('span', { style: { width: 15, flex: '0 0 auto', textAlign: 'center', fontSize: 12 } }, item.glyph) : h(item.icon, { size: 14, color: active ? DC.accent : DC.dimmer }),
-                badge: badge,
-                onClick: function () {
-                  setSub(item.key);
-                },
-              });
-            }),
-          )
-        : null;
-
       var tabKey = sel.kind + ':' + sel.id + (isModuleLine ? ':' + sub : '');
       // 模块视图自己管滚动（消息/待办要撑满三栏），外层别再套一层滚动条；
       // 经验库同样是「左列表撑满、右详情自己滚」的布局，也交给视图自己管。
       var subScrolls = isModuleLine || (sel.kind === 'util' && sel.id === 'experience');
 
       // 模块管理面板：全局注册表（新增模块、通知群、私聊路由）
-      var adminPanel = adminOpen
-        ? h(
-            'div',
-            {
-              style: {
-                position: 'fixed',
-                inset: 0,
-                zIndex: 70,
-                background: 'rgba(0,0,0,0.32)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: 20,
-              },
-              onClick: function () {
-                setAdminOpen(false);
-              },
-            },
-            h(
-              'div',
-              {
-                onClick: function (event) {
-                  event.stopPropagation();
-                },
-                style: {
-                  width: 'min(760px, 100%)',
-                  maxHeight: '86vh',
-                  overflowY: 'auto',
-                  background: 'var(--dsw-alias-bg-layer-1, #202226)',
-                  border: '1px solid ' + DC.border,
-                  borderRadius: 16,
-                  padding: '14px 16px 18px',
-                  boxShadow: '0 24px 60px rgba(0,0,0,0.28)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 10,
-                  color: DC.text,
-                },
-              },
-              h(
-                'div',
-                { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-                h(IconGrid, { size: 15, color: DC.accent }),
-                h('span', { style: { fontSize: 14, fontWeight: 700, flex: 1 } }, '模块管理'),
-                h(GhostButton, { onClick: function () { setAdminOpen(false); } }, '关闭'),
-              ),
-              h(ModuleAdmin, {
-                data: S,
-                notify: notify,
-                reload: data.reload,
-                go: goById,
-                close: function () {
-                  setAdminOpen(false);
-                },
-              }),
-            ),
-          )
-        : null;
+      // 模块管理已改为独立页面（util 'admin'），不再用弹窗
+      var adminPanel = null;
 
       var body = null;
       if (data.state.status === 'error') {
@@ -12046,9 +12956,9 @@ window.__ModuleLoader__.load({
         body = h(LoadingBlock, { label: '正在读本地数据…', rows: 5 });
       } else if (sel.kind === 'util') {
         if (sel.id === 'search') {
-          body = h(SearchView, {
-            data: data.state.data,
-            sessions: sessions,
+          body = activeModule ? h(SearchView, {
+            key: 'search:' + activeModule.id,
+            moduleId: activeModule.id,
             query: search,
             onQuery: setSearch,
             go: goById,
@@ -12057,13 +12967,26 @@ window.__ModuleLoader__.load({
             goTodoById: function (id) { goTodo(id); },
             openSession: openSession,
             openNote: openNote,
-          });
+          }) : h(DarkEmptyState, { title: '请选择业务线' });
         } else if (sel.id === 'classes') {
           // 监听群聊分组：独立管理面板，不需要第二列
           body = h(GroupClassesPanel, { key: 'group-classes' });
         } else if (sel.id === 'experience') {
           // openId：从待办详情的「相似历史经验」跳过来时要自动打开的那一条
-          body = h(ExperienceView, { key: 'experience', notify: notify, openId: experienceInit });
+          body = activeModule ? h(ExperienceView, { key: 'experience:' + activeModule.id, moduleId: activeModule.id, notify: notify, openId: experienceInit }) : h(DarkEmptyState, { title: '请选择业务线' });
+        } else if (sel.id === 'admin') {
+          body = h(SettingsView, {
+            module: activeModule || lineModules[0] || null,
+            data: S,
+            notify: notify,
+            reload: data.reload,
+            go: goById,
+            openClasses: function () { navigate({ kind: 'util', id: 'classes' }); },
+          });
+        } else if (sel.id === 'points') {
+          body = h(ItemsView, { key: 'points', moduleId: activeModule ? activeModule.id : '', actionable: true, openId: itemInit, notify: notify, goTodo: goTodo, openMessage: function (patch) { goFeishu(patch); } });
+        } else if (sel.id === 'stats') {
+          body = h(StatsView, { notify: notify });
         } else if (sel.id === 'notes') {
           body = h(NotesView, {
             data: data.state.data,
@@ -12074,32 +12997,11 @@ window.__ModuleLoader__.load({
               setPendingNote(null);
             },
           });
-        } else {
+        } else if (sel.id === 'vault') {
           body = h(VaultView, { data: data.state.data, reload: data.reload, notify: notify });
+        } else {
+          body = h(DarkEmptyState, { title: '请选择业务线' });
         }
-      } else if (lineId === 'all') {
-        body = h(DashboardView, {
-          data: data.state.data,
-          sessions: sessions,
-          notify: notify,
-          reload: data.reload,
-          reloadShared: reloadShared,
-          items: sharedItems,
-          itemsError: sharedItemsError,
-          itemsLoading: !sharedItemsReady,
-          loop: sharedLoop,
-          auto: autoShell,
-          goModule: function (id) {
-            navigate({ kind: 'line', id: id }, 'feishu');
-          },
-          goItems: function (id) {
-            navigate({ kind: 'line', id: id }, 'items');
-          },
-          goTodos: function (id) {
-            navigate({ kind: 'line', id: id }, 'todos');
-          },
-          openSession: openSession,
-        });
       } else if (activeModule) {
         var mod = activeModule;
         // 模块事项视图的数据：共享 /items 全量快照按本模块归属过滤（和 DashboardView 磁贴同口径）
@@ -12109,7 +13011,17 @@ window.__ModuleLoader__.load({
           });
         };
         var content = null;
-        if (sub === 'feishu') {
+        if (sub === 'experience') {
+          content = h(ExperienceView, { key: 'experience:' + mod.id, moduleId: mod.id, notify: notify, openId: experienceInit });
+        } else if (sub === 'home' || lineId !== mod.id) {
+          content = h(BusinessHome, { key: 'home:' + mod.id, moduleId: mod.id, moduleName: mod.name || mod.id, openTodo: goTodo, openMessage: function (id) { goFeishu({ messageId: id }); }, openExperience: goExperience, openItem: function (id) { setItemInit(id); navigate({ kind: 'util', id: 'points' }, null, { keepInit: true }); },
+            onTile: function (key) {
+              if (key === 'today') { setTodoInit(null); navigate({ kind: 'line', id: mod.id }, 'todos'); }
+              else navigate({ kind: 'line', id: mod.id }, 'todos');
+            },
+            onGoTab: function (tab) { navigate({ kind: 'line', id: mod.id }, tab); },
+          });
+        } else if (sub === 'feishu') {
           content = h(FeishuView, {
             key: 'feishu:' + mod.id,
             notify: notify,
@@ -12129,6 +13041,7 @@ window.__ModuleLoader__.load({
         } else if (sub === 'items') {
           content = h(ItemsView, {
             key: 'items:' + mod.id,
+            openId: itemInit,
             moduleId: mod.id,
             // 共享 /items 快照只用来触发子视图重查（大屏磁贴仍用它）；列表本页自取分页数据
             items: itemsOfModuleSnapshot(mod.id),
@@ -12158,6 +13071,7 @@ window.__ModuleLoader__.load({
             },
             init: todoInit,
             moduleFilter: mod.id,
+            openSession: openSession,
             // 待办详情里的「相似历史经验」：点一条跳到经验库并打开该条
             goExperience: goExperience,
           });
@@ -12167,13 +13081,17 @@ window.__ModuleLoader__.load({
             sessions: sessions,
             openSession: openSession,
             sessionFilter: 'ai-workbench:' + mod.id + ':',
+            onGoTodos: function () { navigate({ kind: 'line', id: mod.id }, 'todos'); },
           });
         } else {
-          content = h(ModuleSettings, {
+          // 设置页：上=模块设置，下=全局设置（采集 + 注册/通知），合并为一页
+          content = h(SettingsView, {
             key: 'settings:' + mod.id,
             module: mod,
+            data: S,
             reload: data.reload,
             notify: notify,
+            go: goById,
             // 「映射群聊」空的跳转按钮：切到「监听群聊」分组面板
             openClasses: function () { navigate({ kind: 'util', id: 'classes' }); },
           });
@@ -12201,13 +13119,51 @@ window.__ModuleLoader__.load({
         { tab: 'shell:' + tabKey },
         h(
           'div',
-          { style: { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', color: DC.text, boxSizing: 'border-box' } },
+          { style: { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', color: DC.text, boxSizing: 'border-box', background: DC.page, backgroundImage: DC.pageImage } },
+          h('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10, padding: '8px 16px', borderBottom: '1px solid ' + DC.border, boxShadow: DC.glass, background: DC.topbarBg, backdropFilter: DC.topbarBlur } },
+            h('select', { 'aria-label': '切换业务线', value: activeModule ? activeModule.id : '', onChange: function (e) { setSearch(''); navigate({ kind: 'line', id: e.target.value }, isModuleLine && SUB_KEYS.indexOf(sub) < 5 ? sub : 'home'); }, style: { background: DC.card, color: DC.text, border: '1px solid ' + DC.border, borderRadius: 7, padding: '5px 8px' } },
+              !activeModule ? h('option', { value: '', disabled: true }, '选择业务线') : null,
+              lineModules.map(function (m) {
+                var st = S.moduleStats && S.moduleStats[m.id];
+                var open = st && typeof st.open === 'number' ? st.open : 0;
+                return h('option', { key: m.id, value: m.id }, (m.name || m.id) + (open ? '（' + open + '）' : ''));
+              })),
+            h('nav', { 'aria-label': '工作台导航', style: { display: 'flex', gap: 4, maxWidth: '100%', overflowX: 'auto' } },
+              [['home', '首页'], ['todos', '待办'], ['feishu', '消息'], ['experience', '经验']].map(function (entry) {
+                var current = isModuleLine && sub === entry[0];
+                return h('button', { key: entry[0], type: 'button', disabled: !activeModule, 'aria-current': current ? 'page' : undefined,
+                  style: DC.navMode === 'block'
+                    ? { border: 0, borderRadius: 6, padding: '6px 10px', whiteSpace: 'nowrap', fontWeight: current ? 700 : 400, color: current ? DC.onInk : (DC.topbarText || DC.text), background: current ? DC.hi : 'transparent', cursor: activeModule ? 'pointer' : 'default' }
+                    : { border: 0, borderBottom: '2px solid ' + (current ? DC.accent : 'transparent'), padding: '8px 10px', whiteSpace: 'nowrap', color: current ? DC.accent : (DC.topbarText || DC.text), background: 'transparent', cursor: activeModule ? 'pointer' : 'default' },
+                  onClick: function () { navigate({ kind: 'line', id: activeModule.id }, entry[0]); } }, entry[1]);
+              })),
+            h('nav', { 'aria-label': '工具导航', style: { display: 'flex', gap: 2, marginLeft: 'auto', overflowX: 'auto' } },
+              [
+                { key: 'notes', label: '笔记', kind: 'util', global: true },
+                { key: 'points', label: 'AI 要点', kind: 'util', global: true },
+                { key: 'stats', label: '统计', kind: 'util', global: true },
+                { key: 'classes', label: '监听群聊', kind: 'util', global: true },
+                { key: 'sessions', label: '处理会话', kind: 'line' },
+                { key: 'settings', label: '设置', kind: 'line' },
+              ].map(function (entry) {
+                var disabled = !entry.global && !activeModule;
+                var current = entry.kind === 'util' ? (sel.kind === 'util' && sel.id === entry.key) : (isModuleLine && sub === entry.key);
+                return h('button', {
+                  key: entry.key, type: 'button', disabled: disabled, 'aria-current': current ? 'page' : undefined,
+                  title: disabled ? '先选一条业务线' : entry.label,
+                  style: { border: 0, borderBottom: '2px solid ' + (current && DC.navMode !== 'block' ? (DC.topbarActive || DC.accent) : 'transparent'), padding: '8px 9px', whiteSpace: 'nowrap', fontSize: 12, color: current ? (DC.topbarActive || DC.accent) : (disabled ? DC.dimmer : (DC.topbarText || DC.dim)), background: 'transparent', cursor: disabled ? 'default' : 'pointer' },
+                  onClick: function () {
+                    if (entry.kind === 'util') navigate({ kind: 'util', id: entry.key });
+                    else if (activeModule) navigate({ kind: 'line', id: activeModule.id }, entry.key);
+                  },
+                }, entry.label);
+              }))),
           h(
             'div',
             { style: { padding: '12px 16px 0' } },
             h(
               'div',
-              { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'nowrap', height: 42, overflow: 'hidden' } },
+              { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', rowGap: 8, minHeight: 42, overflow: 'visible' } },
               h(
                 'div',
                 {
@@ -12215,14 +13171,14 @@ window.__ModuleLoader__.load({
                     display: 'flex',
                     alignItems: 'center',
                     gap: 10,
-                    flex: '1 1 auto',
-                    maxWidth: 680,
-                    height: 42,
+                    flex: '1 1 240px',
+                    minWidth: 0,
+                    height: 38,
                     padding: '0 14px',
-                    borderRadius: 999,
+                    borderRadius: DC.searchRadius,
                     background: DC.card,
-                    border: '1px solid ' + (focusSearch ? DC.accent : DC.border),
-                    boxShadow: focusSearch ? '0 0 0 3px ' + DC.accentSoft : '0 4px 14px ' + colorMix(DC.accent, 8),
+                    border: (DC.pillMode === 'ink' ? '2px solid ' : '1px solid ') + (focusSearch ? DC.accent : DC.pillMode === 'ink' ? DC.ink : DC.border),
+                    boxShadow: focusSearch ? '0 0 0 3px ' + DC.accentSoft : DC.pillMode === 'soft' ? '0 4px 14px ' + colorMix(DC.accent, 8) : 'none',
                     transition: 'border-color .15s ease, box-shadow .15s ease',
                   },
                 },
@@ -12230,7 +13186,7 @@ window.__ModuleLoader__.load({
                 h('input', {
                   ref: searchRef,
                   value: search,
-                  placeholder: '搜飞书消息、对话、待办、笔记…',
+                  placeholder: '搜索当前业务线的消息和待办…',
                   onChange: function (event) {
                     setSearch(event.target.value);
                   },
@@ -12302,23 +13258,34 @@ window.__ModuleLoader__.load({
                     autoShell.running ? 'AI 分析中…' : autoShell.pending ? 'AI 待分析 ' + autoShell.pending : 'AI 已同步 · ' + (autoShell.analyzed || 0),
                   )
                 : null,
+              toast ? h('span', { style: { fontSize: 11.5, color: DC.accent, whiteSpace: 'nowrap' } }, toast) : null,
+              h('span', { style: { fontSize: 11, color: DC.dimmer, whiteSpace: 'nowrap' }, title: '当前主题：深空' }, '深空'),
               h(GhostButton, {
                 onClick: function () {
-                  api('/feishu/refresh', {}).then(function () { data.reload(); notify('已同步'); }).catch(function (error) { notify(String(error && error.message ? error.message : error)); });
+                  try { localStorage.setItem('aiw.dense', isDense() ? '0' : '1'); } catch (e) {}
+                  setHelpOpen(function (v) { return v; }); // 触发重渲染以应用新密度
+                  data.reload();
                 },
-                title: '立刻拉一次飞书消息',
-              }, '同步'),
-              h(GhostButton, { onClick: function () { goFeishu({ toggleSettings: true }); }, title: '飞书采集设置' }, '设置'),
-          h(GhostButton, { onClick: function () { goById('experience'); }, title: '打开经验库：闭环沉淀的历史解法，可检索、标记过时' }, '经验库'),
-              toast ? h('span', { style: { fontSize: 11.5, color: DC.accent, whiteSpace: 'nowrap' } }, toast) : null,
-              h(GhostButton, { onClick: data.reload }, '刷新'),
+                title: '切换列表密度（紧凑 / 舒适）',
+              }, isDense() ? '紧凑' : '舒适'),
+              h(NotificationBell, {
+                feishuError: fsum.lastError || '',
+                autoError: (autoShell && autoShell.lastError) || '',
+                reviewCount: (sharedLoop.actions || []).filter(function (a) { return a.state === 'review'; }).length,
+                onGoReview: function () { if (activeModule) navigate({ kind: 'line', id: activeModule.id }, 'todos'); },
+                onGoSettings: function () { navigate({ kind: 'util', id: 'admin' }); },
+              }),
+              h(GhostButton, {
+                onClick: function () {
+                  api('/feishu/refresh', {}).catch(function () {}).then(function () { data.reload(); notify('已刷新'); });
+                },
+                title: '拉一次飞书消息并重读本地数据',
+              }, '刷新'),
             ),
           ),
           h(
             'div',
             { style: { flex: 1, minHeight: 0, display: 'flex', marginTop: 10 } },
-            firstRail,
-            subRail,
             h(
               'div',
               { style: { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', padding: '10px 16px 16px 14px', overflow: 'hidden', boxSizing: 'border-box' } },
@@ -12342,6 +13309,28 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
+        h(CommandPalette, {
+          open: paletteOpen,
+          onClose: function () { setPaletteOpen(false); },
+          commands: (function () {
+            var cmds = [];
+            var lineId = activeModule ? activeModule.id : '';
+            [['home', '首页'], ['todos', '待办'], ['items', '事项'], ['feishu', '消息'], ['experience', '经验']].forEach(function (t) {
+              cmds.push({ label: '去 ' + t[1], hint: '当前业务线', run: function () { if (lineId) navigate({ kind: 'line', id: lineId }, t[0]); } });
+            });
+            lineModules.forEach(function (m) {
+              cmds.push({ label: '切换业务线：' + (m.name || m.id), hint: m.id, run: function () { navigate({ kind: 'line', id: m.id }, 'home'); } });
+            });
+            cmds.push({ label: '搜索消息 / 待办', hint: '聚焦搜索框', run: function () { if (searchRef.current) { searchRef.current.focus(); searchRef.current.select(); } } });
+            cmds.push({ label: '笔记', hint: '工具', run: function () { navigate({ kind: 'util', id: 'notes' }); } });
+            cmds.push({ label: '监听群聊', hint: '工具', run: function () { navigate({ kind: 'util', id: 'classes' }); } });
+            cmds.push({ label: '全局设置', hint: '工具', run: function () { navigate({ kind: 'util', id: 'admin' }); } });
+            if (lineId) cmds.push({ label: '业务线设置', hint: lineId, run: function () { navigate({ kind: 'line', id: lineId }, 'settings'); } });
+            cmds.push({ label: '刷新数据', hint: '拉飞书 + 重读本地', run: function () { api('/feishu/refresh', {}).catch(function () {}).then(function () { data.reload(); }); } });
+            return cmds;
+          })(),
+        }),
+        h(HelpOverlay, { open: helpOpen, onClose: function () { setHelpOpen(false); } }),
         adminPanel,
       );
     }
@@ -12414,6 +13403,31 @@ window.__ModuleLoader__.load({
     function apply(ctx) {
       RUNTIME = ctx;
       applyWorkbenchHome(ctx);
+      // 工作区 id→路径 同步给服务端：经验库按会话 cwd 认工作区，需要把 workspaceId 解析成路径。
+      // 外壳工作区列表只有客户端拿得到，这里订阅快照防抖同步（面板没开也同步）。
+      try {
+        var wsSource = ctx.workspaces && ctx.workspaces.list;
+        if (wsSource && typeof wsSource.getSnapshot === 'function') {
+          var wsSyncTimer = null;
+          var syncWorkspaces = function () {
+            var snap = null;
+            try { snap = wsSource.getSnapshot(); } catch (error) { return; }
+            var items = snap && Array.isArray(snap.items) ? snap.items : [];
+            var list = items
+              .filter(function (r) { return r && r.workspaceId && r.path; })
+              .map(function (r) { return { workspaceId: String(r.workspaceId), path: String(r.path), title: String(r.title || '') }; });
+            api('/workspaces/sync', { workspaces: list }).catch(function () {});
+          };
+          var scheduleWsSync = function () {
+            if (wsSyncTimer) clearTimeout(wsSyncTimer);
+            wsSyncTimer = setTimeout(syncWorkspaces, 400);
+          };
+          scheduleWsSync();
+          if (typeof wsSource.subscribe === 'function') {
+            try { wsSource.subscribe(scheduleWsSync); } catch (error) {}
+          }
+        }
+      } catch (error) {}
       // 兜底：面板里任何未捕获的异常都记一笔，别再无声黑屏
       try {
         window.addEventListener('error', function (event) {

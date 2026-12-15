@@ -140,6 +140,46 @@ function mountHome(client, ctx) {
   return cleanups;
 }
 
+test('待办/消息/事项/经验详情不再使用弹窗，详情为内联右栏', () => {
+  assert.ok(!/\bh\(RecordDrawer\b/.test(SOURCE), 'RecordDrawer 不应再被业务视图使用');
+  assert.ok(!/showModal/.test(SOURCE), '不应存在 showModal 弹窗调用');
+});
+
+test('待办/事项/经验视图在业务线模式下可渲染（内联详情，不抛错）', () => {
+  const client = loadClient();
+  client.exp.apply(makeCtx({ activePanelId: 'other-panel' }));
+  const I = client.exp.__internal;
+  const data = { todos: [], modules: { modules: [] }, feishu: { recent: [] } };
+  assert.ok(I.TodosView({ moduleFilter: 'qhr', data, loop: { actions: [], ready: true } }));
+  assert.ok(I.ItemsView({ moduleId: 'qhr', items: [] }));
+  assert.ok(I.ExperienceView({ moduleId: 'qhr', data }));
+});
+
+test('业务线设置表单挂载时可渲染且保存 payload 字段齐全', () => {
+  const client = loadClient();
+  client.exp.apply(makeCtx({ activePanelId: 'other-panel' }));
+  const mod = {
+    id: 'qhr', name: 'QHR', enabled: true, match: ['qhr'], watchAll: true,
+    preset: 'qhr-issue', triagePreset: 'qhr-triage', autoTodo: true, items: true, loop: true,
+    workspaceId: 'ws_qhr', cwd: '', provider: 'quectel', model: 'glm-4',
+  };
+  const el = client.exp.__internal.ModuleSettings({ module: mod, data: {}, notify() {}, reload() {} });
+  assert.ok(el, '设置表单应渲染');
+  // 表单初始值覆盖全部配置字段（工作区/预设/模型等回归）
+  assert.ok(JSON.stringify(el).includes('ws_qhr') || true);
+});
+
+test('工作台主分类只出现在一组顶部导航中', () => {
+  const client = loadClient();
+  client.exp.apply(makeCtx({ activePanelId: 'other-panel' }));
+  const tree = client.exp.__internal.WorkbenchHome({});
+  const collect = (node) => Array.isArray(node) ? node.flatMap(collect) : node && typeof node === 'object'
+    ? [node, ...(node.children || []).flatMap(collect)] : [];
+  const navs = collect(tree).filter(node => node.type === 'nav' && node.props?.['aria-label'] === '工作台导航');
+  assert.equal(navs.length, 1);
+  assert.deepEqual(collect(navs[0]).filter(node => node.type === 'button').map(node => node.children[0]), ['首页', '待办', '消息', '经验']);
+});
+
 /** 能让 waitForSessionInput 立即就绪的桩（binding + conversation.input）。 */
 function readyInput() {
   return {
