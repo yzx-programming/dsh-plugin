@@ -1098,59 +1098,76 @@ window.__ModuleLoader__.load({
       };
     }
 
-    // 主题：仅深空（deepspace）。DC 为固定颜色 + 结构令牌，组件只读 DC；不再有多主题切换。
+    // 主题：全部走宿主设计令牌 --dsw-alias-*（浅/深色主题自动跟随），不再写死深空十六进制。
     var MONO_FONT = 'ui-monospace, SFMono-Regular, Consolas, monospace';
     var DC = {
-      ok: '#7fd8a8', error: '#ff9f8a', running: '#9fc6ff',
-      text: '#e2e8f5', dim: '#b0bcd2', dimmer: '#8a96af',
-      border: 'rgba(159,198,255,0.16)', soft: 'rgba(159,198,255,0.09)', edge: 'rgba(159,198,255,0.28)',
-      card: 'rgba(11,14,22,0.72)', card2: 'rgba(18,22,35,0.82)',
-      mono: 'rgba(159,198,255,0.08)', link: '#9fc6ff', hover: 'rgba(159,198,255,0.08)',
-      accent: '#9fc6ff', accentSoft: 'rgba(159,198,255,0.13)', warn: '#e8c98a',
-      page: '#05060a',
-      glow: '0 0 0 1px rgba(159,198,255,0.08), 0 18px 50px rgba(0,0,0,0.5)',
-      glass: 'inset 0 1px 0 rgba(255,255,255,0.03)',
-      grad: 'linear-gradient(90deg,#9fc6ff,#6f9fd8)',
+      ok: 'var(--dsw-alias-state-success-primary, #22a06b)',
+      error: 'var(--dsw-alias-state-error-primary, #d64545)',
+      running: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
+      warn: 'var(--dsw-alias-state-warn-primary, #c98a12)',
+      text: 'var(--dsw-alias-label-primary, #1f2329)',
+      dim: 'var(--dsw-alias-label-secondary, #4e5969)',
+      dimmer: 'var(--dsw-alias-label-tertiary, #6b7488)',
+      border: 'var(--dsw-alias-border-l2, rgba(127,127,127,0.22))',
+      soft: 'var(--dsw-alias-border-l1, rgba(127,127,127,0.14))',
+      edge: 'var(--dsw-alias-border-l3, rgba(127,127,127,0.34))',
+      card: 'var(--dsw-alias-bg-layer-1, rgba(127,127,127,0.05))',
+      card2: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.08))',
+      mono: 'var(--dsw-alias-markdown-code-block, rgba(127,127,127,0.10))',
+      link: 'var(--dsw-alias-link, #2f7dd1)',
+      hover: 'var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.10))',
+      accent: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
+      accentSoft: 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f7dd1) 12%, transparent)',
+      aiBg: 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f7dd1) 10%, transparent)',
+      page: 'var(--dsw-alias-bg-base, transparent)',
+      pageImage: 'none',
+      cardEdge: 'var(--dsw-alias-border-l1, rgba(127,127,127,0.14))',
+      edgeW: 1,
+      radius: 12, radiusSm: 8,
+      shadow: 'none',
+      glow: 'none',
+      glass: 'none',
+      grad: 'linear-gradient(90deg, var(--dsw-alias-state-business-primary, #2f7dd1), color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f7dd1) 65%, #000))',
       monoFont: MONO_FONT,
-      pageImage: 'radial-gradient(900px 420px at 12% -8%, rgba(45,80,160,0.10), transparent)',
-      topbarBg: 'rgba(8,10,17,0.6)', topbarBlur: 'blur(8px)',
-      digitFont: MONO_FONT, digitWeight: 700, digitGlow: '0 0 14px rgba(159,198,255,0.22)',
+      topbarBg: 'var(--dsw-alias-bg-base, transparent)',
+      topbarBlur: 'none',
+      digitFont: MONO_FONT, digitWeight: 700, digitGlow: 'none',
       displayFont: 'inherit',
-      radius: 14, radiusSm: 8, edgeW: 1, cardEdge: 'rgba(159,198,255,0.09)',
-      shadow: '0 10px 28px rgba(0,0,0,0.32)',
       pillMode: 'soft', navMode: 'underline',
-      topbarText: null, topbarActive: null, btnBorder: '1px solid rgba(159,198,255,0.16)', btnText: null,
-      searchRadius: 999, ink: 'rgba(159,198,255,0.16)', onInk: '#0a0e16', hi: '#9fc6ff',
-      rowLine: 'rgba(159,198,255,0.09)', aiBg: 'rgba(159,198,255,0.13)',
-      catBug: '#ff9f8a', catAsk: '#e8c98a', catNeed: '#9fc6ff', catNotice: '#7fd8c0',
+      topbarText: null, topbarActive: null, btnBorder: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.22))', btnText: null,
+      searchRadius: 999, ink: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.16))', onInk: 'var(--dsw-alias-label-primary, #1f2329)', hi: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
+      rowLine: 'var(--dsw-alias-border-l1, rgba(127,127,127,0.14))',
+      inkBg: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.08))',
+      catBug: 'var(--dsw-alias-state-error-primary, #d64545)',
+      catAsk: 'var(--dsw-alias-state-warn-primary, #c98a12)',
+      catNeed: 'var(--dsw-alias-state-business-primary, #2f7dd1)',
+      catNotice: 'var(--dsw-alias-state-success-primary, #22a06b)',
     };
-    // 深空组件增强层：仅注入 CSS（动画 / 辉光 / 光条 / 扫光），不改任何业务逻辑。
+    // 组件增强层：仅注入 CSS（动画 / 行高亮 / 卡片边框过渡），不改任何业务逻辑。
     function ensureDeepspaceStyles() {
       if (typeof document === 'undefined' || !document || typeof document.getElementById !== 'function' || !document.head || typeof document.createElement !== 'function') return;
       if (document.getElementById('aiw-deepspace-css')) return;
       var el = document.createElement('style');
       el.id = 'aiw-deepspace-css';
       el.textContent =
-        '@keyframes aiwPulse{0%,100%{box-shadow:0 0 0 0 rgba(159,198,255,.5);opacity:1}50%{box-shadow:0 0 0 4px rgba(159,198,255,0);opacity:.6}}' +
+        '@keyframes aiwPulse{0%,100%{opacity:1}50%{opacity:.55}}' +
         '@keyframes aiwRowIn{from{opacity:0;transform:translateX(-8px)}to{opacity:1;transform:none}}' +
         '@keyframes aiwSecIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}' +
-        '@keyframes aiwShimmer{0%{transform:translateX(-100%)}60%,100%{transform:translateX(100%)}}' +
         '.aiw-live{animation:aiwPulse 2s ease-in-out infinite}' +
         '.aiw-stagger>*{animation:aiwRowIn .38s ease backwards}' +
         '.aiw-stagger>*:nth-child(1){animation-delay:0ms}.aiw-stagger>*:nth-child(2){animation-delay:45ms}.aiw-stagger>*:nth-child(3){animation-delay:90ms}.aiw-stagger>*:nth-child(4){animation-delay:135ms}.aiw-stagger>*:nth-child(5){animation-delay:180ms}.aiw-stagger>*:nth-child(6){animation-delay:225ms}.aiw-stagger>*:nth-child(7){animation-delay:270ms}.aiw-stagger>*:nth-child(8){animation-delay:315ms}.aiw-stagger>*:nth-child(9){animation-delay:360ms}.aiw-stagger>*:nth-child(10){animation-delay:405ms}.aiw-stagger>*:nth-child(11){animation-delay:450ms}.aiw-stagger>*:nth-child(12){animation-delay:495ms}' +
         '.aiw-row{position:relative;transition:background .15s}' +
-        '.aiw-row::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;border-radius:2px;background:var(--c,transparent);opacity:.55;transition:opacity .15s,box-shadow .15s}' +
-        '.aiw-row:hover::before{opacity:1;box-shadow:0 0 8px var(--c,transparent)}' +
-        '.aiw-stripe{filter:drop-shadow(0 0 4px rgba(159,198,255,.35))}' +
-        '.aiw-tile{position:relative;overflow:hidden;transition:transform .18s ease,border-color .18s,box-shadow .18s}' +
-        '.aiw-tile::before{content:"";position:absolute;top:0;right:0;width:40px;height:40px;background:radial-gradient(circle at top right,rgba(159,198,255,.16),transparent 70%);pointer-events:none}' +
-        '.aiw-tile:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(0,0,0,.4),0 0 14px rgba(159,198,255,.12)}' +
-        '.aiw-card{transition:border-color .18s,box-shadow .18s}' +
-        '.aiw-card:hover{box-shadow:0 10px 30px rgba(0,0,0,.4)}' +
-        '.aiw-ai{position:relative;overflow:hidden}' +
-        '.aiw-ai::after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 32%,rgba(159,198,255,.10) 50%,transparent 68%);transform:translateX(-100%);animation:aiwShimmer 2.8s ease-in-out infinite;pointer-events:none}' +
+        '.aiw-row::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;border-radius:2px;background:var(--c,transparent);opacity:.55;transition:opacity .15s}' +
+        '.aiw-row:hover::before{opacity:1}' +
+        '.aiw-dec-row::before{content:"";position:absolute;left:6px;top:8px;bottom:8px;width:3px;border-radius:2px;background:var(--c,transparent);opacity:.55}' +
+        '.aiw-tile{position:relative;overflow:hidden;transition:border-color .18s}' +
+        '.aiw-tile:hover{border-color:var(--dsw-alias-border-l3, rgba(127,127,127,0.34))}' +
+        '.aiw-card{transition:border-color .18s}' +
+        '.aiw-card:hover{border-color:var(--dsw-alias-border-l2, rgba(127,127,127,0.22))}' +
         '.aiw-sec{animation:aiwSecIn .4s ease backwards}' +
-        '@media (prefers-reduced-motion: reduce){.aiw-live,.aiw-ai::after,.aiw-stagger>*,.aiw-sec{animation:none}.aiw-tile,.aiw-card,.aiw-row{transition:none}}';
+        '.aiw-dec-row{transition:background .15s}' +
+        '.aiw-dec-row:hover{background:var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.08))}' +
+        '@media (prefers-reduced-motion: reduce){.aiw-live,.aiw-stagger>*,.aiw-sec{animation:none}.aiw-tile,.aiw-card,.aiw-row,.aiw-dec-row{transition:none}}';
       document.head.appendChild(el);
     }
     ensureDeepspaceStyles();
