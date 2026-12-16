@@ -5905,6 +5905,23 @@ window.__ModuleLoader__.load({
                   '加急 ×' + (item.bump + 1),
                 )
               : null,
+            item.snoozeCount > 0
+              ? h(
+                  'span',
+                  {
+                    title: '截止日已被往后推 ' + item.snoozeCount + ' 次——反复推迟的待办要么尽快做完，要么取消/拆小',
+                    style: {
+                      color: item.snoozeCount >= 3 ? DC.error : DC.warn,
+                      border: '1px solid ' + colorMix(item.snoozeCount >= 3 ? DC.error : DC.warn, 40),
+                      borderRadius: 4,
+                      padding: '0 4px',
+                      fontWeight: item.snoozeCount >= 3 ? 700 : 400,
+                      fontVariantNumeric: 'tabular-nums',
+                    },
+                  },
+                  '推迟 ×' + item.snoozeCount,
+                )
+              : null,
             item.source && item.source.chatName
               ? h(
                   'span',
@@ -6663,7 +6680,7 @@ window.__ModuleLoader__.load({
                             h('span', null, group.rows.length + ' 条'),
                           ),
                           group.rows.map(function (item) {
-                            return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); }, onDue: setDueQuick, snooze: view === 'sleeping' });
+                            return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); }, onDue: setDueQuick, snooze: view === 'sleeping' || view === 'overdue' || view === 'today' });
                           }),
                         );
                       });
@@ -6727,7 +6744,7 @@ window.__ModuleLoader__.load({
                   ),
                   items.length
                     ? items.map(function (item) {
-                        return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); }, onDue: setDueQuick, snooze: view === 'sleeping' });
+                        return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); }, onDue: setDueQuick, snooze: view === 'sleeping' || view === 'overdue' || view === 'today' });
                       })
                     : h('div', { style: { fontSize: 10.5, color: DC.dimmer, padding: 4 } }, '空'),
                 );
@@ -6854,6 +6871,16 @@ window.__ModuleLoader__.load({
               onChange: function (e) { updateField(item, { due: e.target.value }); },
               style: { fontSize: 11, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 6, padding: '2px 6px', colorScheme: 'light dark', fontFamily: 'inherit' },
             }),
+            // 逾期/今日到期：详情里给一键推迟（会记推迟次数，别拿它当无限 snooze）
+            item.due && item.due <= localYmd(0) && item.status !== 'done' && item.status !== 'cancelled'
+              ? [['明天', 1], ['下周', 7]].map(function (choice) {
+                  return h(GhostButton, {
+                    key: 'dueq' + choice[1],
+                    onClick: function () { updateField(item, { due: localYmd(choice[1]) }); },
+                    title: '把截止日推到' + choice[0] + '（' + localYmd(choice[1]) + '）',
+                  }, '推到' + choice[0]);
+                })
+              : null,
           ),
           dsec(
             '处理工作区',
@@ -7070,6 +7097,7 @@ window.__ModuleLoader__.load({
             h(Pill, { text: categoryLabel(item.cat || 'other'), color: catColor(item.cat || 'other') }),
             h(Pill, { text: item.bizLabel || '通用', color: DC.dimmer }),
             item.priority ? h(Pill, { text: item.priority, color: item.priority === 'P0' ? DC.error : DC.warn }) : null,
+            item.snoozeCount > 0 ? h(Pill, { text: '推迟 ×' + item.snoozeCount, color: item.snoozeCount >= 3 ? DC.error : DC.warn }) : null,
             due2.text ? h(Pill, { text: due2.text, color: due2.color }) : null,
           ),
           metaBits.length ? h('div', { style: DETAIL_META_STYLE() }, metaBits.join(' · ')) : null,

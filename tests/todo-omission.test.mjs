@@ -24,6 +24,7 @@ const { collectBrief, buildBriefCard, briefDue } = await import('../lib/brief.js
 const { moduleStore } = await import('../lib/modules.js');
 const { registerWorkbenchApi, dispatchLoopCard } = await import('../lib/api.js');
 const { getDb } = await import('../lib/db.js');
+const { readTodos } = await import('../lib/store.js');
 
 let handler;
 const dispose = registerWorkbenchApi({ register(route) { handler = route.handler; return () => {}; } }, { on() { return () => {}; } });
@@ -178,4 +179,34 @@ test('晨报卡片按钮回调：完成 / 推到明天 直接改待办；/module
   updateTodo({ id: t2.todo.id, due: localYmd(5) });
   const sleeping = queryTodoList({ module: 'qhr', businessScoped: true, view: 'sleeping', page: 0, pageSize: 50 }).rows.map((x) => x.id);
   assert.ok(!sleeping.includes(t2.todo.id));
+});
+
+test('推迟计数：截止日往后推才 +1（新建无日期→明天不计）；晨报徽标带推迟次数', async () => {
+  const t = createTodo({ text: '反复推迟的待办', priority: 'P1' });
+  const id = t.todo.id;
+  // 新建待办时 snoozeCount 尚未初始化（缺省 0）：直接往后改一次截止日，应记为第 1 次
+  assert.equal(t.todo.snoozeCount ?? 0, 0);
+  updateTodo({ id, due: localYmd(2) });
+  assert.equal(updateTodo({ id, note: 'x' }).todo.snoozeCount, 1);
+  // 往前改/不变：不计
+  assert.equal(updateTodo({ id, due: localYmd(1) }).todo.snoozeCount, 1);
+  assert.equal(updateTodo({ id, due: localYmd(1) }).todo.snoozeCount, 1);
+  assert.equal(updateTodo({ id, due: localYmd(5) }).todo.snoozeCount, 2);
+  // 无日期老待办直接补到期：不是推迟，不计
+  saveTodosWithModule({ todos: readTodos().todos.concat([{ id: 'legacy_nodue', text: '老悬空待办', status: 'todo', priority: 'P2', due: '', createdAt: new Date().toISOString() }]) });
+  assert.equal(updateTodo({ id: 'legacy_nodue', due: localYmd(1) }).todo.snoozeCount ?? 0, 0);
+  const legacy = readTodos().todos.find((x) => x.id === id);
+  assert.ok(legacy);
+  // 白名单持久化 snoozeCount：回写后再读回仍在
+  assert.equal(legacy.snoozeCount, 2);
+
+  // 晨报卡片：已推迟的逾期项徽标带「已推迟 ×N」
+  const now = Date.now();
+  const card = buildBriefCard(collectBrief([
+    { id: 'z1', text: '推过两次的逾期项', status: 'todo', priority: 'P1', due: localYmd(-1, now), snoozeCount: 2, createdAt: new Date(now - 5 * 86400000).toISOString() },
+    { id: 'z2', text: '未推迟的逾期项', status: 'todo', priority: 'P2', due: localYmd(-1, now), createdAt: new Date(now - 5 * 86400000).toISOString() },
+  ], now), { now });
+  const text = JSON.stringify(card);
+  assert.ok(text.includes('逾期 1 天 · 已推迟 ×2'));
+  assert.ok(!text.includes('未推迟的逾期项** · 已推迟'));
 });
