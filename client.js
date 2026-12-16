@@ -5044,16 +5044,31 @@ window.__ModuleLoader__.load({
       ['todo', '待处理'],
       ['today', '今天'],
       ['overdue', '逾期'],
+      ['sleeping', '沉睡'],
       ['week', '本周'],
       ['all', '全部'],
       ['done', '已完成'],
     ];
 
+    /** 本地日期 YYYY-MM-DD（与服务端 lib/dates.js 同口径：due 是用户本地日历日，不用 UTC）。 */
+    function localYmd(offsetDays) {
+      var d = new Date();
+      if (offsetDays) d.setDate(d.getDate() + offsetDays);
+      return (
+        d.getFullYear() +
+        '-' +
+        String(d.getMonth() + 1).padStart(2, '0') +
+        '-' +
+        String(d.getDate()).padStart(2, '0')
+      );
+    }
+
     function dueLabel(due) {
       if (!due) return { text: '无期限', color: DC.dimmer };
-      var today = new Date().toISOString().slice(0, 10);
+      var today = localYmd(0);
       if (due < today) return { text: '逾期 ' + due, color: DC.error };
       if (due === today) return { text: '今天到期', color: DC.warn };
+      if (due === localYmd(1)) return { text: '明天到期', color: DC.warn };
       return { text: due, color: DC.dimmer };
     }
 
@@ -5930,6 +5945,20 @@ window.__ModuleLoader__.load({
             : null,
         ),
         h('span', { style: { fontSize: 10.5, color: due.color, flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' } }, due.text),
+        // 悬空待办（无截止日）或沉睡视图：就地排期，一键把日期落到今天/明天/下周，不留无日期待办
+        !done && item.status !== 'cancelled' && (!item.due || props.snooze) && props.onDue
+          ? h(
+              'span',
+              { style: { display: 'flex', gap: 3, flex: '0 0 auto' } },
+              [['今天', 0], ['明天', 1], ['下周', 7]].map(function (choice) {
+                return h(GhostButton, {
+                  key: choice[0],
+                  onClick: function () { props.onDue(item, choice[1]); },
+                  title: '把截止日设为' + choice[0] + '（' + localYmd(choice[1]) + '）',
+                }, choice[0]);
+              }),
+            )
+          : null,
         // 没发起过 / 已结束（已发送、已忽略）的待办给「发起处理」；活跃中的按钮在第二行，不重复
         !done && item.status !== 'cancelled' && !(loopInfo && loopInfo.active) && props.onLoopStart
           ? h(GhostButton, { onClick: function () { props.onLoopStart(item, loopAction); }, disabled: loopBusy, title: '跳过飞书确认，直接生成待开请求（工作台随后自动开新会话并预填提示词）' }, '发起处理')
@@ -6469,6 +6498,12 @@ window.__ModuleLoader__.load({
           });
       };
 
+      // 一键排期：把待办截止日设成「今天偏移 N 天」，走同一条乐观更新通道
+      var setDueQuick = function (item, offset) {
+        if (!item || !item.id) return;
+        updateField(item, { due: localYmd(offset || 0) });
+      };
+
       var add = function () {
         var text = draft.trim();
         if (!text) return;
@@ -6480,8 +6515,8 @@ window.__ModuleLoader__.load({
           .catch(writeError);
       };
 
-      var today = new Date().toISOString().slice(0, 10);
-      var weekEnd = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+      var today = localYmd(0);
+      var weekEnd = localYmd(7);
       var moduleFilter = props.moduleFilter || '';
       // 服务端行 + 乐观 patch 叠加；删除的（_deleted）直接不进列表
       var pagedFiltered = (todoState.rows || [])
@@ -6628,7 +6663,7 @@ window.__ModuleLoader__.load({
                             h('span', null, group.rows.length + ' 条'),
                           ),
                           group.rows.map(function (item) {
-                            return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); } });
+                            return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); }, onDue: setDueQuick, snooze: view === 'sleeping' });
                           }),
                         );
                       });
@@ -6692,7 +6727,7 @@ window.__ModuleLoader__.load({
                   ),
                   items.length
                     ? items.map(function (item) {
-                        return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); } });
+                        return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); }, onDue: setDueQuick, snooze: view === 'sleeping' });
                       })
                     : h('div', { style: { fontSize: 10.5, color: DC.dimmer, padding: 4 } }, '空'),
                 );
@@ -10955,6 +10990,36 @@ window.__ModuleLoader__.load({
       });
       var notifyChat = reg ? reg.notifyChat || '' : '';
       var p2pRouting = reg ? reg.p2pRouting || 'ai' : 'ai';
+      var briefEnabled = reg ? reg.briefEnabled !== false : true;
+      var briefTime = reg ? reg.briefTime || '09:00' : '09:00';
+      var [briefTimeDraft, setBriefTimeDraft] = useState('');
+      var [briefStatus, setBriefStatus] = useState(null);
+      useEffect(function () { setBriefTimeDraft(briefTime); }, [briefTime]);
+      var commitBriefTime = function () {
+        var next = String(briefTimeDraft || '').trim();
+        if (!/^\d{1,2}:\d{2}$/.test(next) || next === briefTime) { setBriefTimeDraft(briefTime); return; }
+        setBriefStatus({ kind: 'saving', text: '正在保存晨报时间…' });
+        api('/modules/config', { briefTime: next })
+          .then(function (result) {
+            if (!alive.current) return;
+            if (!result || result.ok === false) { setBriefStatus({ kind: 'err', text: (result && result.error) || '保存失败' }); return; }
+            setBriefStatus({ kind: 'ok', text: '晨报时间已设为 ' + (result.briefTime || next) });
+            load();
+            if (props.reload) props.reload();
+          })
+          .catch(function (error) { if (alive.current) setBriefStatus({ kind: 'err', text: String(error && error.message ? error.message : error) }); });
+      };
+      var sendBriefNow = function () {
+        setBriefStatus({ kind: 'saving', text: '正在发送晨报…' });
+        api('/brief/send', {})
+          .then(function (result) {
+            if (!alive.current) return;
+            if (!result || result.ok === false) { setBriefStatus({ kind: 'err', text: (result && result.error) || '发送失败' }); return; }
+            setBriefStatus({ kind: 'ok', text: '晨报已发到通知群' });
+            load();
+          })
+          .catch(function (error) { if (alive.current) setBriefStatus({ kind: 'err', text: String(error && error.message ? error.message : error) }); });
+      };
       var selectStyle = { fontSize: 11.5, background: DC.card2, color: DC.dim, border: '1px solid ' + DC.border, borderRadius: 8, padding: '5px 7px', fontFamily: 'inherit', maxWidth: 320, cursor: 'pointer' };
       // 群列表检索：群名和 chat_id 都参与匹配；通知群可能还没被采集到，单独兜底显示
       var notifyKeyword = notifyQuery.trim().toLowerCase();
@@ -11333,8 +11398,41 @@ window.__ModuleLoader__.load({
           ),
           h(
             'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 11.5, color: DC.dimmer } }, '每日晨报'),
+            h(FeishuToggle, {
+              on: briefEnabled,
+              label: briefEnabled ? '开启' : '关闭',
+              title: '每天到点把今日到期 / 逾期 / 沉睡待办推送到通知群，卡片上可直接点「完成」「推到明天」',
+              onChange: function (next) {
+                setBriefStatus({ kind: 'saving', text: '正在保存…' });
+                api('/modules/config', { briefEnabled: !!next })
+                  .then(function (result) {
+                    if (!alive.current) return;
+                    if (!result || result.ok === false) { setBriefStatus({ kind: 'err', text: (result && result.error) || '保存失败' }); return; }
+                    setBriefStatus({ kind: 'ok', text: next ? '每日晨报已开启' : '每日晨报已关闭' });
+                    load();
+                    if (props.reload) props.reload();
+                  })
+                  .catch(function (error) { if (alive.current) setBriefStatus({ kind: 'err', text: String(error && error.message ? error.message : error) }); });
+              },
+            }),
+            h('span', { style: { fontSize: 11.5, color: DC.dimmer, marginLeft: 6 } }, '发送时间'),
+            h(TextInput, {
+              value: briefTimeDraft,
+              placeholder: '09:00',
+              onChange: setBriefTimeDraft,
+              onKeyDown: function (event) { if (event.key === 'Enter') commitBriefTime(); },
+              style: { width: 74 },
+            }),
+            h(GhostButton, { onClick: commitBriefTime, title: '保存晨报发送时间（HH:MM，24 小时制）' }, '保存时间'),
+            h(GhostButton, { onClick: sendBriefNow, title: '不等时间，立刻把今天的晨报发到通知群' }, '立即发送'),
+          ),
+          briefStatus ? h(InlineFeedback, { status: briefStatus }) : null,
+          h(
+            'div',
             { style: { fontSize: 11, color: DC.dimmer, lineHeight: 1.7 } },
-            '通知群只拉自己和机器人，回复不要 @ 机器人。新建群后把机器人拉进去点「刷新群列表」，或直接贴 chat_id；设成通知群后它的消息会全量采集，处理结果发回这里等你确认。',
+            '通知群只拉自己和机器人，回复不要 @ 机器人。新建群后把机器人拉进去点「刷新群列表」，或直接贴 chat_id；设成通知群后它的消息会全量采集，处理结果发回这里等你确认。每日晨报会用规则汇总今日到期 / 逾期 / 沉睡待办推一次到通知群、每天只发一份，不消耗模型额度。',
           ),
         ),
         // 通知机器人：由 dsh-feishu 插件统一持有长连接，凭证也在它那边（~/.dsh/dsh-feishu/config.json）
