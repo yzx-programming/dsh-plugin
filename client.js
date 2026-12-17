@@ -5044,6 +5044,7 @@ window.__ModuleLoader__.load({
       ['todo', '待处理'],
       ['today', '今天'],
       ['overdue', '逾期'],
+      ['waiting', '等待他人'],
       ['sleeping', '沉睡'],
       ['week', '本周'],
       ['all', '全部'],
@@ -5787,6 +5788,7 @@ window.__ModuleLoader__.load({
       var item = props.item;
       var due = dueLabel(item.due);
       var done = item.status === 'done' || item.done;
+      var waiting = item.status === 'waiting' && !done;
       var priority = item.priority || '';
       var sumLine = String(item.summary || (item.source && item.source.quote) || '').trim();
       var loopAction = props.loopAction || null;
@@ -5813,6 +5815,96 @@ window.__ModuleLoader__.load({
         setConfirmDel(true);
         delTimer.current = setTimeout(function () { setConfirmDel(false); }, 3000);
       };
+      var waitDaysOf = function () {
+        var since = Date.parse(item.waitingSince || item.createdAt || '');
+        return Number.isFinite(since) ? Math.max(0, Math.floor((Date.now() - since) / 86400000)) : 0;
+      };
+      // 等待他人：不计逾期/今日/沉睡，显示等待天数 + 催办次数，并提供「催一下 / 对方已回复」
+      var waitDays = waiting ? waitDaysOf() : 0;
+      var dueText = waiting ? ('等待 ' + (waitDays > 0 ? waitDays + ' 天' : '中')) : due.text;
+      var dueColor = waiting ? DC.running : due.color;
+      var metaChips = [];
+      if (item.cat) metaChips.push(h('span', { key: 'cat', style: { color: catColor(item.cat || 'other') } }, categoryLabel(item.cat)));
+      if (item.bizLabel) metaChips.push(h('span', { key: 'biz' }, item.bizLabel));
+      if (item.status === 'doing') metaChips.push(h('span', { key: 'doing', style: { color: DC.accent } }, '进行中'));
+      if (waiting) metaChips.push(h('span', { key: 'waiting', style: { color: DC.running } }, '等待他人' + (Number(item.urgeCount) > 0 ? ' · 已催 ×' + item.urgeCount : '')));
+      if (item.bump > 0) {
+        metaChips.push(h('span', {
+          key: 'bump',
+          title: '同一事项被重复提交 ' + (item.bump + 1) + ' 次，已合并并提升优先级',
+          style: { color: DC.error, border: '1px solid ' + colorMix(DC.error, 40), borderRadius: 4, padding: '0 4px', fontWeight: 700 },
+        }, '加急 ×' + (item.bump + 1)));
+      }
+      if (item.snoozeCount > 0) {
+        metaChips.push(h('span', {
+          key: 'snooze',
+          title: '截止日已被往后推 ' + item.snoozeCount + ' 次——反复推迟的待办要么尽快做完，要么取消/拆小',
+          style: {
+            color: item.snoozeCount >= 3 ? DC.error : DC.warn,
+            border: '1px solid ' + colorMix(item.snoozeCount >= 3 ? DC.error : DC.warn, 40),
+            borderRadius: 4,
+            padding: '0 4px',
+            fontWeight: item.snoozeCount >= 3 ? 700 : 400,
+            fontVariantNumeric: 'tabular-nums',
+          },
+        }, '推迟 ×' + item.snoozeCount));
+      }
+      if (item.autoExpired) metaChips.push(h('span', { key: 'expired', title: '一次性事件（会议/培训等）过了截止日自动关闭', style: { color: DC.dimmer } }, '已过期自动关闭'));
+      if (item.source && item.source.chatName) {
+        metaChips.push(h('span', {
+          key: 'src',
+          title: '跳回飞书消息定位这条',
+          onClick: function () {
+            if (item.source.messageId && props.onOpenMessage) props.onOpenMessage(item.source.messageId);
+            else if (item.source.link) openUrl(item.source.link);
+          },
+          style: { cursor: item.source.link ? 'pointer' : 'default', color: item.source.link ? DC.accent : DC.dimmer },
+        }, '来源：' + item.source.chatName));
+      }
+      var quickDue = !done && item.status !== 'cancelled' && props.onDue;
+      // 悬空待办（无截止日）常驻快捷排期；已有截止日的只在悬停/聚焦时出现——不显示时直接不渲染，别占位把标题挤窄
+      var showQuickDue = quickDue && (!item.due || props.snooze) && (!item.due || showRowActions);
+      var actionBtns = [];
+      if (waiting && props.onUrge) {
+        actionBtns.push(h(GhostButton, {
+          key: 'urge',
+          onClick: function () { props.onUrge(item); },
+          disabled: loopBusy,
+          title: '往原会话发一条提醒催对方（记催办次数）',
+        }, Number(item.urgeCount) > 0 ? '再催一下' : '催一下'));
+        actionBtns.push(h(GhostButton, {
+          key: 'replied',
+          onClick: function () { props.onStatus(item, 'todo'); },
+          title: '对方已回复/已处理：回到待处理，重新按截止日盯',
+        }, '对方已回复'));
+      }
+      if (showQuickDue) {
+        [['今天', 0], ['明天', 1], ['下周', 7]].forEach(function (choice) {
+          actionBtns.push(h(GhostButton, {
+            key: 'due' + choice[0],
+            onClick: function () { props.onDue(item, choice[1]); },
+            title: '把截止日设为' + choice[0] + '（' + localYmd(choice[1]) + '）',
+          }, choice[0]));
+        });
+      }
+      // 没发起过 / 已结束（已发送、已忽略）的待办给「发起处理」；活跃中的按钮在第二行，不重复
+      if (!done && item.status !== 'cancelled' && !(loopInfo && loopInfo.active) && props.onLoopStart) {
+        actionBtns.push(h(GhostButton, {
+          key: 'start',
+          onClick: function () { props.onLoopStart(item, loopAction); },
+          disabled: loopBusy,
+          title: '跳过飞书确认，直接生成待开请求（工作台随后自动开新会话并预填提示词）',
+        }, '发起处理'));
+      }
+      if (showRowActions || confirmDel) {
+        actionBtns.push(h(GhostButton, {
+          key: 'del',
+          tone: 'danger',
+          active: confirmDel,
+          onClick: askDelete,
+          title: confirmDel ? '再点一次确认删除' : '删除',
+        }, confirmDel ? '确认删除' : '×'));
+      }
       return h(
         'div',
         {
@@ -5837,180 +5929,95 @@ window.__ModuleLoader__.load({
           },
           style: {
             display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-            padding: rowPadY() + 'px 12px ' + rowPadY() + 'px 18px',
+            flexDirection: 'column',
+            gap: 3,
+            padding: '8px 12px 8px 18px',
             borderBottom: '1px solid ' + DC.rowLine,
             opacity: done ? 0.55 : 1,
             position: 'relative',
             cursor: props.onSelect ? 'pointer' : 'default',
             background: props.selected ? DC.accentSoft : hover ? DC.hover : 'transparent',
             transition: 'background 120ms ease',
+            minWidth: 0,
+            boxSizing: 'border-box',
           },
         },
-        h('span', { className: 'aiw-stripe', style: { position: 'absolute', left: 8, top: 12, bottom: 12, width: 2, borderRadius: 4, background: catColor(item.cat || 'other') } }),
-        h('input', {
-          type: 'checkbox',
-          checked: !!done,
-          onChange: function () { props.onStatus(item, done ? 'todo' : 'done'); },
-          title: done ? '标记为未完成' : '标记为完成',
-          style: { cursor: 'pointer', accentColor: DC.accent },
-        }),
-        priority === 'P0' || priority === 'P1'
-          ? h('span', {
-              title: '优先级 ' + priority,
-              style: {
-                fontSize: 11,
-                fontWeight: 700,
-                color: urgColor(priority) || DC.dimmer,
-                border: '1px solid ' + colorMix(urgColor(priority) || DC.dimmer, 34),
-                borderRadius: 4,
-                padding: '0 4px',
-                flex: '0 0 auto',
-                fontVariantNumeric: 'tabular-nums',
-              },
-            }, priority)
-          : null,
+        h('span', { className: 'aiw-stripe', style: { position: 'absolute', left: 8, top: 10, bottom: 10, width: 2, borderRadius: 4, background: catColor(item.cat || 'other') } }),
+        // 标题行：复选框 + 优先级 + 标题（唯一可伸缩列）+ 截止/等待
         h(
           'div',
-          { style: { flex: 1, minWidth: 0 } },
+          { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
+          h('input', {
+            type: 'checkbox',
+            checked: !!done,
+            onChange: function () { props.onStatus(item, done ? 'todo' : 'done'); },
+            title: done ? '标记为未完成' : '标记为完成',
+            style: { cursor: 'pointer', accentColor: DC.accent, flex: '0 0 auto', margin: 0 },
+          }),
+          priority === 'P0' || priority === 'P1'
+            ? h('span', {
+                title: '优先级 ' + priority,
+                style: {
+                  fontSize: 11,
+                  fontWeight: 700,
+                  lineHeight: '16px',
+                  whiteSpace: 'nowrap',
+                  color: urgColor(priority) || DC.dimmer,
+                  border: '1px solid ' + colorMix(urgColor(priority) || DC.dimmer, 34),
+                  borderRadius: 4,
+                  padding: '0 4px',
+                  flex: '0 0 auto',
+                  fontVariantNumeric: 'tabular-nums',
+                },
+              }, priority)
+            : null,
           h(
-            'div',
+            'span',
             {
               title: item.text || '',
               style: {
+                flex: '1 1 auto',
+                minWidth: 0,
                 fontSize: 13,
-                textDecoration: done ? 'line-through' : 'none',
+                fontWeight: 600,
+                lineHeight: 1.5,
                 overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
+                display: '-webkit-box',
+                WebkitLineClamp: 2,
+                WebkitBoxOrient: 'vertical',
+                whiteSpace: 'normal',
+                overflowWrap: 'anywhere',
+                textDecoration: done ? 'line-through' : 'none',
               },
             },
             item.text || '（无标题）',
           ),
-          sumLine && sumLine !== item.text
-            ? h('div', { title: sumLine, style: { fontSize: 12, color: DC.dimmer, marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, sumLine)
-            : null,
-          h(
-            'div',
-            { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: DC.dimmer, marginTop: 1 } },
-            item.cat
-              ? h('span', { style: { color: catColor(item.cat || 'other') } }, categoryLabel(item.cat))
-              : null,
-            item.bizLabel ? h('span', null, item.bizLabel) : null,
-            item.status === 'doing'
-              ? h('span', { style: { color: DC.accent } }, '进行中')
-              : null,
-            item.bump > 0
-              ? h(
-                  'span',
-                  {
-                    title: '同一事项被重复提交 ' + (item.bump + 1) + ' 次，已合并并提升优先级',
-                    style: { color: DC.error, border: '1px solid ' + colorMix(DC.error, 40), borderRadius: 4, padding: '0 4px', fontWeight: 700 },
-                  },
-                  '加急 ×' + (item.bump + 1),
-                )
-              : null,
-            item.snoozeCount > 0
-              ? h(
-                  'span',
-                  {
-                    title: '截止日已被往后推 ' + item.snoozeCount + ' 次——反复推迟的待办要么尽快做完，要么取消/拆小',
-                    style: {
-                      color: item.snoozeCount >= 3 ? DC.error : DC.warn,
-                      border: '1px solid ' + colorMix(item.snoozeCount >= 3 ? DC.error : DC.warn, 40),
-                      borderRadius: 4,
-                      padding: '0 4px',
-                      fontWeight: item.snoozeCount >= 3 ? 700 : 400,
-                      fontVariantNumeric: 'tabular-nums',
-                    },
-                  },
-                  '推迟 ×' + item.snoozeCount,
-                )
-              : null,
-            item.source && item.source.chatName
-              ? h(
-                  'span',
-                  {
-                    title: '跳回飞书消息定位这条',
-                    onClick: function () {
-                      if (item.source.messageId && props.onOpenMessage) props.onOpenMessage(item.source.messageId);
-                      else if (item.source.link) openUrl(item.source.link);
-                    },
-                    style: { cursor: item.source.link ? 'pointer' : 'default', color: item.source.link ? DC.accent : DC.dimmer },
-                  },
-                  '来源：' + item.source.chatName,
-                )
-              : null,
-          ),
+          h('span', { style: { fontSize: 12, color: dueColor, flex: '0 0 auto', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } }, dueText),
+        ),
+        // 摘要行：独立一行省略，不再和元信息/按钮挤同一列
+        sumLine && sumLine !== item.text
+          ? h('div', { title: sumLine, style: { fontSize: 12, color: DC.dimmer, marginLeft: 22, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, sumLine)
+          : null,
+        // 元信息 + 操作行：可换行，窄列表/大字号下不再把标题挤成竖排
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 12, color: DC.dimmer, marginLeft: 22, minWidth: 0, lineHeight: 1.6 } },
+          metaChips.map(function (chip) {
+            // 每个元信息块不换行、不被压缩：否则 CJK 文本会被挤成一字一行
+            return h('span', { key: chip.key, style: { flex: '0 0 auto', whiteSpace: 'nowrap' } }, chip);
+          }),
           loopInfo && loopInfo.active
             ? h(
-                'div',
-                { style: { display: 'flex', alignItems: 'center', gap: 5, marginTop: 4, flexWrap: 'wrap' } },
-                // 待验收时把「去哪验收」也挂在胶囊上，鼠标悬停就能看
-                h(
-                  'span',
-                  { title: loopAction.state === 'review' ? '完成卡片已发到通知群，去飞书卡片上点「已处理 / 使用AI回答」验收' : '飞书处理闭环：' + loopInfo.label },
-                  h(Pill, { text: loopInfo.label, color: loopInfo.color, size: 10 }),
-                ),
-                // 验收动作只在飞书卡片上做：工作台只提示去哪，不提供自动发送入口
-                loopAction.state === 'review'
-                  ? h(
-                      'span',
-                      { style: { fontSize: 12, color: DC.dimmer } },
-                      '去飞书卡片验收',
-                    )
-                  : null,
+                'span',
+                { style: { display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', flex: '0 0 auto' } },
+                h('span', { title: loopAction.state === 'review' ? '完成卡片已发到通知群，去飞书卡片上点「已处理 / 使用AI回答」验收' : '飞书处理闭环：' + loopInfo.label }, h(Pill, { text: loopInfo.label, color: loopInfo.color, size: 10 })),
+                loopAction.state === 'review' ? h('span', { style: { fontSize: 12, color: DC.dimmer, whiteSpace: 'nowrap' } }, '去飞书卡片验收') : null,
                 loopAction.state === 'notified' || loopAction.state === 'opening' || loopAction.state === 'running' || loopAction.state === 'review'
                   ? h(GhostButton, { onClick: function () { if (props.onLoopDismiss) props.onLoopDismiss(item, loopAction); }, disabled: loopBusy, title: '忽略这一轮，不再处理' }, '忽略')
                   : null,
               )
             : null,
-        ),
-        h('span', { style: { fontSize: 12, color: due.color, flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' } }, due.text),
-        // 悬空待办（无截止日）常驻快捷排期；已有截止日的（逾期/今天视图）只在悬停/聚焦时出现，别让列表每行都挂三颗按钮
-        !done && item.status !== 'cancelled' && (!item.due || props.snooze) && props.onDue
-          ? h(
-              'span',
-              {
-                style: {
-                  display: 'flex',
-                  gap: 3,
-                  flex: '0 0 auto',
-                  opacity: !item.due || showRowActions ? 1 : 0,
-                  pointerEvents: !item.due || showRowActions ? 'auto' : 'none',
-                  transition: 'opacity 120ms ease',
-                },
-              },
-              [['今天', 0], ['明天', 1], ['下周', 7]].map(function (choice) {
-                return h(GhostButton, {
-                  key: choice[0],
-                  onClick: function () { props.onDue(item, choice[1]); },
-                  title: '把截止日设为' + choice[0] + '（' + localYmd(choice[1]) + '）',
-                }, choice[0]);
-              }),
-            )
-          : null,
-        // 没发起过 / 已结束（已发送、已忽略）的待办给「发起处理」；活跃中的按钮在第二行，不重复
-        !done && item.status !== 'cancelled' && !(loopInfo && loopInfo.active) && props.onLoopStart
-          ? h(GhostButton, { onClick: function () { props.onLoopStart(item, loopAction); }, disabled: loopBusy, title: '跳过飞书确认，直接生成待开请求（工作台随后自动开新会话并预填提示词）' }, '发起处理')
-          : null,
-        h(
-          'span',
-          {
-            style: {
-              flex: '0 0 auto',
-              opacity: showRowActions || confirmDel ? 1 : 0,
-              pointerEvents: showRowActions || confirmDel ? 'auto' : 'none',
-              transition: 'opacity 120ms ease',
-            },
-          },
-          h(GhostButton, {
-            tone: 'danger',
-            active: confirmDel,
-            onClick: askDelete,
-            title: confirmDel ? '再点一次确认删除' : '删除',
-          }, confirmDel ? '确认删除' : '×'),
+          actionBtns.length ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', flex: '0 0 auto' } }, actionBtns) : null,
         ),
       );
     }
@@ -6252,6 +6259,13 @@ window.__ModuleLoader__.load({
       todoRefreshRef.current = function () {
         if (alive.current) loadTodos(true);
       };
+      // revision 变了（飞书卡片上点过「完成/推到明天」/晨报收尾写过盘）：静默重查当前页
+      var todoRevRef = useRef(props.rev);
+      useEffect(function () {
+        if (todoRevRef.current === props.rev) return;
+        todoRevRef.current = props.rev;
+        if (alive.current) loadTodos(true);
+      }, [props.rev]);
       // 页码越界（删除/筛选后 total 变小）：服务端已夹到最后一页，把本地页码同步回来
       useEffect(
         function () {
@@ -6447,6 +6461,22 @@ window.__ModuleLoader__.load({
             setLoopBusy('');
             writeError(error);
           });
+      };
+
+      // 催一下：等待他人的待办往原会话发提醒，记催办次数；成功后静默重查当前页
+      var urgeTodo = function (item) {
+        if (!item || !item.id) return;
+        api('/todos/urge', { id: item.id })
+          .then(function (result) {
+            if (!result || result.ok === false) {
+              if (props.notify) props.notify((result && result.error) || '催办失败');
+              return;
+            }
+            if (props.notify) props.notify('已催一下（' + (result.sentAs === '我' ? '用你的飞书身份发出' : '机器人身份发出') + '，累计 ' + result.urgeCount + ' 次）');
+            if (todoRefreshRef.current) todoRefreshRef.current();
+            if (props.reloadShared) props.reloadShared('loop');
+          })
+          .catch(writeError);
       };
 
       var setStatus = function (item, status) {
@@ -6695,7 +6725,7 @@ window.__ModuleLoader__.load({
                             h('span', null, group.rows.length + ' 条'),
                           ),
                           group.rows.map(function (item) {
-                            return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); }, onDue: setDueQuick, snooze: view === 'sleeping' || view === 'overdue' || view === 'today' });
+                            return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); }, onDue: setDueQuick, onUrge: urgeTodo, snooze: view === 'sleeping' || view === 'overdue' || view === 'today' });
                           }),
                         );
                       });
@@ -6759,7 +6789,7 @@ window.__ModuleLoader__.load({
                   ),
                   items.length
                     ? items.map(function (item) {
-                        return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); }, onDue: setDueQuick, snooze: view === 'sleeping' || view === 'overdue' || view === 'today' });
+                        return h(TodoLine, { key: item.id, item: item, onStatus: setStatus, onDelete: remove, onOpenMessage: props.onOpenMessage, onSelect: function () { setSelTodo(selTodo === item.id ? '' : item.id); }, selected: selTodo === item.id, loopAction: loopByTodo[item.id] || null, loopBusy: !!loopBusy, onLoopStart: function (row, action) { runLoop('start', row, action); }, onLoopDismiss: function (row, action) { runLoop('dismiss', row, action); }, onDue: setDueQuick, onUrge: urgeTodo, snooze: view === 'sleeping' || view === 'overdue' || view === 'today' });
                       })
                     : h('div', { style: { fontSize: 12, color: DC.dimmer, padding: 4 } }, '空'),
                 );
@@ -6852,11 +6882,12 @@ window.__ModuleLoader__.load({
         var statusButtons = h(
           'div',
           { style: { display: 'flex', gap: 4 } },
-          ['todo', 'doing', 'done', 'cancelled'].map(function (st) {
+          ['todo', 'doing', 'waiting', 'done', 'cancelled'].map(function (st) {
             var active = (item.status || (item.done ? 'done' : 'todo')) === st;
-            var label = st === 'todo' ? '待处理' : st === 'doing' ? '进行中' : st === 'done' ? '已完成' : '已取消';
+            var label = st === 'todo' ? '待处理' : st === 'doing' ? '进行中' : st === 'waiting' ? '等待他人' : st === 'done' ? '已完成' : '已取消';
             return h('button', {
               key: st,
+              title: st === 'waiting' ? '在等对方回复/处理：不计逾期、今日到期、沉睡，可一键催办' : '',
               onClick: function () { setStatus(item, st); },
               style: {
                 flex: 1, fontSize: 12, padding: '4px 0', borderRadius: 6,
@@ -7112,7 +7143,9 @@ window.__ModuleLoader__.load({
             h(Pill, { text: categoryLabel(item.cat || 'other'), color: catColor(item.cat || 'other') }),
             h(Pill, { text: item.bizLabel || '通用', color: DC.dimmer }),
             item.priority ? h(Pill, { text: item.priority, color: item.priority === 'P0' ? DC.error : DC.warn }) : null,
+            item.status === 'waiting' ? h(Pill, { text: '等待他人' + (Number(item.urgeCount) > 0 ? ' · 已催 ×' + item.urgeCount : ''), color: DC.running }) : null,
             item.snoozeCount > 0 ? h(Pill, { text: '推迟 ×' + item.snoozeCount, color: item.snoozeCount >= 3 ? DC.error : DC.warn }) : null,
+            item.autoExpired ? h(Pill, { text: '过期自动关闭', color: DC.dimmer }) : null,
             due2.text ? h(Pill, { text: due2.text, color: due2.color }) : null,
           ),
           metaBits.length ? h('div', { style: DETAIL_META_STYLE() }, metaBits.join(' · ')) : null,
@@ -7120,6 +7153,9 @@ window.__ModuleLoader__.load({
             'div',
             { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
             primaryBtn,
+            item.status === 'waiting' && !item.done
+              ? h(GhostButton, { onClick: function () { urgeTodo(item); }, title: '往原会话发一条提醒催对方（记催办次数）' }, Number(item.urgeCount) > 0 ? '再催一下' : '催一下')
+              : null,
             !item.done && item.status !== 'cancelled'
               ? h(GhostButton, { onClick: function () { setStatus(item, 'done'); } }, '标记完成')
               : null,
@@ -7190,9 +7226,12 @@ window.__ModuleLoader__.load({
                   alignItems: 'center',
                   gap: 5,
                   fontSize: 13,
+                  lineHeight: '18px',
                   padding: '5px 12px',
                   borderRadius: 999,
                   cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flex: '0 0 auto',
                   border: '1px solid ' + (active2 ? colorMix(DC.accent, 40) : DC.soft),
                   background: active2 ? DC.accentSoft : 'transparent',
                   color: active2 ? DC.accent : DC.dim,
@@ -7202,7 +7241,7 @@ window.__ModuleLoader__.load({
               h('span', { style: { fontSize: 12, color: active2 ? DC.accent : DC.dimmer } }, String(n2)),
             );
           }),
-          h('div', { style: { flex: 1 } }),
+          h('div', { style: { flex: 1, minWidth: 0 } }),
           h(GhostButton, { onClick: dedupeRun, title: 'AI 分析未完成待办，同事项合并成一条并加急' }, '合并重复待办'),
           h(GhostButton, { onClick: function () { setMode(mode === 'list' ? 'board' : 'list'); } }, mode === 'list' ? '看板视图' : '列表视图'),
           h(
@@ -11035,9 +11074,38 @@ window.__ModuleLoader__.load({
       var p2pRouting = reg ? reg.p2pRouting || 'ai' : 'ai';
       var briefEnabled = reg ? reg.briefEnabled !== false : true;
       var briefTime = reg ? reg.briefTime || '09:00' : '09:00';
+      var eodEnabled = reg ? reg.eodEnabled !== false : true;
+      var eodTime = reg ? reg.eodTime || '21:30' : '21:30';
       var [briefTimeDraft, setBriefTimeDraft] = useState('');
+      var [eodTimeDraft, setEodTimeDraft] = useState('');
       var [briefStatus, setBriefStatus] = useState(null);
+      var [eodStatus, setEodStatus] = useState(null);
       useEffect(function () { setBriefTimeDraft(briefTime); }, [briefTime]);
+      useEffect(function () { setEodTimeDraft(eodTime); }, [eodTime]);
+      var commitEodTime = function () {
+        var next = String(eodTimeDraft || '').trim();
+        if (!/^\d{1,2}:\d{2}$/.test(next) || next === eodTime) { setEodTimeDraft(eodTime); return; }
+        setEodStatus({ kind: 'saving', text: '正在保存收尾时间…' });
+        api('/modules/config', { eodTime: next })
+          .then(function (result) {
+            if (!alive.current) return;
+            if (!result || result.ok === false) { setEodStatus({ kind: 'err', text: (result && result.error) || '保存失败' }); return; }
+            setEodStatus({ kind: 'ok', text: '晚间收尾时间已设为 ' + (result.eodTime || next) });
+            load();
+            if (props.reload) props.reload();
+          })
+          .catch(function (error) { if (alive.current) setEodStatus({ kind: 'err', text: String(error && error.message ? error.message : error) }); });
+      };
+      var sendEodNow = function () {
+        setEodStatus({ kind: 'saving', text: '正在发送收尾卡…' });
+        api('/eod/send', {})
+          .then(function (result) {
+            if (!alive.current) return;
+            if (!result || result.ok === false) { setEodStatus({ kind: 'err', text: (result && result.error) || '发送失败' }); return; }
+            setEodStatus({ kind: 'ok', text: '收尾卡已发到通知群' });
+          })
+          .catch(function (error) { if (alive.current) setEodStatus({ kind: 'err', text: String(error && error.message ? error.message : error) }); });
+      };
       var commitBriefTime = function () {
         var next = String(briefTimeDraft || '').trim();
         if (!/^\d{1,2}:\d{2}$/.test(next) || next === briefTime) { setBriefTimeDraft(briefTime); return; }
@@ -11474,8 +11542,41 @@ window.__ModuleLoader__.load({
           briefStatus ? h(InlineFeedback, { status: briefStatus }) : null,
           h(
             'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 12, color: DC.dimmer } }, '晚间收尾'),
+            h(FeishuToggle, {
+              on: eodEnabled,
+              label: eodEnabled ? '开启' : '关闭',
+              title: '每晚到点把今天完成/还没做完的待办汇总成卡片推到通知群，可一键完成或全部推到明天',
+              onChange: function (next) {
+                setEodStatus({ kind: 'saving', text: '正在保存…' });
+                api('/modules/config', { eodEnabled: !!next })
+                  .then(function (result) {
+                    if (!alive.current) return;
+                    if (!result || result.ok === false) { setEodStatus({ kind: 'err', text: (result && result.error) || '保存失败' }); return; }
+                    setEodStatus({ kind: 'ok', text: next ? '晚间收尾已开启' : '晚间收尾已关闭' });
+                    load();
+                    if (props.reload) props.reload();
+                  })
+                  .catch(function (error) { if (alive.current) setEodStatus({ kind: 'err', text: String(error && error.message ? error.message : error) }); });
+              },
+            }),
+            h('span', { style: { fontSize: 12, color: DC.dimmer, marginLeft: 6 } }, '发送时间'),
+            h(TextInput, {
+              value: eodTimeDraft,
+              placeholder: '21:30',
+              onChange: setEodTimeDraft,
+              onKeyDown: function (event) { if (event.key === 'Enter') commitEodTime(); },
+              style: { width: 74 },
+            }),
+            h(GhostButton, { onClick: commitEodTime, title: '保存晚间收尾发送时间（HH:MM，24 小时制）' }, '保存时间'),
+            h(GhostButton, { onClick: sendEodNow, title: '不等时间，立刻把今天的收尾卡发到通知群' }, '立即发送'),
+          ),
+          eodStatus ? h(InlineFeedback, { status: eodStatus }) : null,
+          h(
+            'div',
             { style: { fontSize: 12, color: DC.dimmer, lineHeight: 1.7 } },
-            '通知群只拉自己和机器人，回复不要 @ 机器人。新建群后把机器人拉进去点「刷新群列表」，或直接贴 chat_id；设成通知群后它的消息会全量采集，处理结果发回这里等你确认。每日晨报会用规则汇总今日到期 / 逾期 / 沉睡待办推一次到通知群、每天只发一份，不消耗模型额度。',
+            '通知群只拉自己和机器人，回复不要 @ 机器人。新建群后把机器人拉进去点「刷新群列表」，或直接贴 chat_id；设成通知群后它的消息会全量采集，处理结果发回这里等你确认。每日晨报/晚间收尾用规则汇总待办推一次到通知群、每天只发一份，不消耗模型额度；「等待他人」的待办单独计数，不算逾期。',
           ),
         ),
         // 通知机器人：由 dsh-feishu 插件统一持有长连接，凭证也在它那边（~/.dsh/dsh-feishu/config.json）
@@ -12039,26 +12140,75 @@ window.__ModuleLoader__.load({
         }));
     }
 
+    /** 等待他人区块：首页右侧 / 候选区上方，一条「等待 N 天 · 已催 ×N」+ 催一下 / 对方已回复。 */
+    function WaitingList(props) {
+      var rows = props.rows || [];
+      if (!rows.length) return null;
+      var notify = props.notify || function () {};
+      var [busy, setBusy] = useState('');
+      var urge = function (c) {
+        if (busy) return;
+        setBusy(c.todoId);
+        api('/todos/urge', { id: c.todoId })
+          .then(function (result) {
+            setBusy('');
+            if (!result || result.ok === false) { notify((result && result.error) || '催办失败'); return; }
+            notify('已催一下（' + (result.sentAs === '我' ? '用你的飞书身份发出' : '机器人身份发出') + '，累计 ' + result.urgeCount + ' 次）');
+            props.onReload && props.onReload();
+          })
+          .catch(function (error) { setBusy(''); notify(String((error && error.message) || error)); });
+      };
+      return h('div', { className: 'aiw-card', style: { flex: '0 0 auto', border: DC.edgeW + 'px solid ' + DC.cardEdge, background: DC.card, borderRadius: DC.radius, boxShadow: DC.shadow, display: 'flex', flexDirection: 'column', minWidth: 0 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderBottom: '1px solid ' + DC.rowLine } },
+          h('span', { style: { fontSize: 13, fontWeight: 600, flex: 1 } }, '等待他人'),
+          h('span', { style: { fontSize: 12, color: DC.dimmer } }, rows.length + ' 件 · 不催你，等对方')),
+        h('div', { style: { display: 'flex', flexDirection: 'column' } },
+          rows.map(function (c) {
+            var since = Date.parse(c.waitingSince || '');
+            var days = Number.isFinite(since) ? Math.max(0, Math.floor((Date.now() - since) / 86400000)) : 0;
+            return h('div', { key: c.todoId, style: { display: 'flex', alignItems: 'center', gap: 8, padding: '7px 14px', borderTop: '1px solid ' + DC.rowLine, minWidth: 0 } },
+              h('button', { type: 'button', onClick: function () { props.openTodo && props.openTodo(c.todoId); }, title: c.text || '',
+                style: { flex: 1, minWidth: 0, textAlign: 'left', background: 'transparent', border: 0, padding: 0, cursor: 'pointer', color: DC.text, fontFamily: 'inherit', fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                c.text || '（无标题）'),
+              h('span', { style: { fontSize: 12, color: DC.running, flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' } }, (days > 0 ? '等 ' + days + ' 天' : '等 1 天内') + (c.urgeCount > 0 ? ' · 已催 ×' + c.urgeCount : '')),
+              h(GhostButton, { disabled: busy === c.todoId, onClick: function () { urge(c); }, title: '往原会话发一条提醒催对方（记催办次数）' }, busy === c.todoId ? '催…' : (c.urgeCount > 0 ? '再催一下' : '催一下')));
+          })));
+    }
+
     /** 决策首页：顶部晨报 + 「今天待你决定」队列（左）+ 候选区（右），全部来自 /workbench/decisions。 */
     function BusinessHome(props) {
-      var [snapshot, setSnapshot] = useState({ decisions: [], stale: [], candidates: [], checklist: [], loading: true });
+      var [snapshot, setSnapshot] = useState({ decisions: [], stale: [], candidates: [], waiting: [], checklist: [], loading: true });
       var [revision, retry] = useState(0);
       var [homeRef, homeWidth] = useMeasuredWidth();
       var homeNarrow = homeWidth > 0 && homeWidth < 860;
-      useEffect(function () {
-        var alive = true;
-        setSnapshot(function (prev) { return Object.assign({}, prev, { loading: true, error: '' }); });
-        api('/workbench/decisions?module=' + encodeURIComponent(props.moduleId))
+      var aliveRef = useRef(true);
+      var loadQuiet = useCallback(function () {
+        return api('/workbench/decisions?module=' + encodeURIComponent(props.moduleId))
           .then(function (payload) {
-            if (!alive) return;
-            if (!payload || payload.ok === false) { setSnapshot({ decisions: [], stale: [], candidates: [], checklist: [], loading: false, error: (payload && payload.error) || '读取失败' }); return; }
-            setSnapshot({ decisions: payload.decisions || [], stale: payload.stale || [], candidates: payload.candidates || [], checklist: payload.checklist || [], greeting: payload.greeting || null, loading: false });
+            if (!aliveRef.current) return;
+            if (!payload || payload.ok === false) {
+              setSnapshot(function (prev) { return prev.decisions || prev.candidates ? Object.assign({}, prev, { loading: false, error: (payload && payload.error) || '读取失败' }) : { decisions: [], stale: [], candidates: [], waiting: [], checklist: [], loading: false, error: (payload && payload.error) || '读取失败' }; });
+              return;
+            }
+            setSnapshot({ decisions: payload.decisions || [], stale: payload.stale || [], candidates: payload.candidates || [], waiting: payload.waiting || [], checklist: payload.checklist || [], greeting: payload.greeting || null, loading: false, error: '' });
           })
-          .catch(function (error) { if (alive) setSnapshot({ decisions: [], stale: [], candidates: [], checklist: [], loading: false, error: String(error.message || error) }); });
-        return function () { alive = false; };
-      }, [props.moduleId, revision]);
+          .catch(function (error) { if (aliveRef.current) setSnapshot(function (prev) { return Object.assign({}, prev, { loading: false, error: String(error.message || error) }); }); });
+      }, [props.moduleId]);
+      useEffect(function () {
+        aliveRef.current = true;
+        setSnapshot(function (prev) { return Object.assign({}, prev, { loading: true, error: '' }); });
+        loadQuiet();
+        return function () { aliveRef.current = false; };
+      }, [loadQuiet, revision]);
+      // revision 变了（飞书卡片上点过按钮 / 定时晨报收尾写过盘）：静默重拉，不等切换页
+      var revRef = useRef(props.rev);
+      useEffect(function () {
+        if (revRef.current === props.rev) return;
+        revRef.current = props.rev;
+        loadQuiet();
+      }, [props.rev, loadQuiet]);
       if (snapshot.loading) return h(LoadingBlock, { label: '正在读取当前业务线…', rows: 4 });
-      if (snapshot.error) return h(LoadErrorState, { title: props.moduleName + '读取失败', message: snapshot.error, onRetry: function () { retry(revision + 1); }, retryLabel: '重试' });
+      if (snapshot.error && !snapshot.greeting) return h(LoadErrorState, { title: props.moduleName + '读取失败', message: snapshot.error, onRetry: function () { retry(revision + 1); }, retryLabel: '重试' });
       var reload = function () { retry(revision + 1); if (props.reloadShared) props.reloadShared('loop'); };
       return h(
         'div',
@@ -12070,6 +12220,9 @@ window.__ModuleLoader__.load({
           : null,
         snapshot.checklist && snapshot.checklist.length
           ? h(OnboardingCard, { items: snapshot.checklist, go: props.go })
+          : null,
+        snapshot.waiting && snapshot.waiting.length
+          ? h(WaitingList, { rows: snapshot.waiting, openTodo: props.openTodo, notify: props.notify, onReload: reload })
           : null,
         h('div', { style: { display: 'flex', gap: 14, flex: 1, minHeight: 0, flexDirection: homeNarrow ? 'column' : 'row', alignItems: 'stretch' } },
           h('div', { style: { flex: '3 1 0', minWidth: 0, display: 'flex' } },
@@ -12242,6 +12395,25 @@ window.__ModuleLoader__.load({
       // 操作后（合并重复待办 / 闭环发起 / 发送 / 忽略 / 写待办等）统一刷共享快照，各视图同帧对齐。
       // scope 只刷真正被这次操作影响的那几路：'items' | 'loop' | 'auto'，可传数组；不传 = 全刷。
       // 状态切换只影响 /state 角标，调用方就别再拉 items/loop/auto 三份了。
+      // 另外任何写盘（含飞书卡片上点按钮、定时晨报/收尾）都会让 /revision 的计数变化，
+      // 顶层的 revisionTick 自增把新计数作为 prop 往下传，各视图据此静默重拉——卡片操作几秒内同屏。
+      var [revisionTick, setRevisionTick] = useState(0);
+      var lastRevRef = useRef(null);
+      var loadRevision = useCallback(function () {
+        return api('/revision')
+          .then(function (payload) {
+            if (!sharedAlive.current || !payload || !payload.ok) return;
+            var next = payload.rev || {};
+            var prev = lastRevRef.current;
+            lastRevRef.current = next;
+            if (!prev) return;
+            if (prev.todos !== next.todos || prev.loop !== next.loop || prev.modules !== next.modules) {
+              setRevisionTick(function (n) { return n + 1; });
+              if (prev.loop !== next.loop) loadShellLoop();
+            }
+          })
+          .catch(function () {});
+      }, [loadShellLoop]);
       var reloadShared = useCallback(
         function (scope) {
           var only = scope === undefined || scope === null ? null : Array.isArray(scope) ? scope : [scope];
@@ -12257,17 +12429,19 @@ window.__ModuleLoader__.load({
         loadShellAuto();
         loadShellItems();
         loadShellLoop();
+        loadRevision();
         sharedTimers.current = [
           setInterval(loadShellAuto, 12000),
           setInterval(loadShellLoop, 12000),
           setInterval(loadShellItems, 60000),
+          setInterval(loadRevision, 3000),
         ];
         return function () {
           sharedAlive.current = false;
           sharedTimers.current.forEach(function (timer) { clearInterval(timer); });
           sharedTimers.current = [];
         };
-      }, [loadShellAuto, loadShellItems, loadShellLoop]);
+      }, [loadShellAuto, loadShellItems, loadShellLoop, loadRevision]);
       // 闭环待开请求：面板打开时每 2 秒取一次 /loop/pending，按顺序把 opening 态落成「新会话 + 预设 + 预填」。
       // 单独一条定时器（不和 12s 的共享轮询混），因为卡片点了「去完成」后要尽快开会话。
       // WorkbenchHome 在切到其他主面板/打开设置时仍然挂载，所以定时器只在「工作台是当前主面板」时才开：
@@ -12705,7 +12879,7 @@ window.__ModuleLoader__.load({
         if (sub === 'experience') {
           content = h(ExperienceView, { key: 'experience:' + mod.id, moduleId: mod.id, notify: notify, openId: experienceInit });
         } else if (sub === 'home' || lineId !== mod.id) {
-          content = h(BusinessHome, { key: 'home:' + mod.id, moduleId: mod.id, moduleName: mod.name || mod.id, openTodo: goTodo, openMessage: function (id) { goFeishu({ messageId: id }); }, openExperience: goExperience, openItem: function (id) { setItemInit(id); navigate({ kind: 'util', id: 'points' }, null, { keepInit: true }); },
+          content = h(BusinessHome, { key: 'home:' + mod.id, moduleId: mod.id, moduleName: mod.name || mod.id, rev: revisionTick, openTodo: goTodo, openMessage: function (id) { goFeishu({ messageId: id }); }, openExperience: goExperience, openItem: function (id) { setItemInit(id); navigate({ kind: 'util', id: 'points' }, null, { keepInit: true }); },
             onTile: function (key) {
               if (key === 'today') { setTodoInit(null); navigate({ kind: 'line', id: mod.id }, 'todos'); }
               else navigate({ kind: 'line', id: mod.id }, 'todos');
@@ -12753,6 +12927,7 @@ window.__ModuleLoader__.load({
           content = h(TodosView, {
             key: 'todos:' + mod.id,
             data: data.state.data,
+            rev: revisionTick,
             addTodo: addTodo,
             toggleTodo: toggleTodo,
             deleteTodo: deleteTodo,
