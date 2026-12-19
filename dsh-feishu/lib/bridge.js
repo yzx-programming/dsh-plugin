@@ -50,6 +50,7 @@ const FILE_MAX_BYTES = 30 * 1024 * 1024;
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']);
 // 工具名（agent 作用域注册；只对飞书桥会话可见）。
 const SEND_FILE_NAME = 'feishu_send_file';
+const SEND_MESSAGE_NAME = 'feishu_send_message';
 
 // 历史经验召回：@bot 对话前按正文找相似经验，注入到提问前；resolver 由 dsh-feishu 服务注入。
 // - 最多召回 3 条；resolver 同步函数，统一 Promise.resolve 包一层；
@@ -78,6 +79,8 @@ const MARKDOWN_MAX = 12000;
 const TRUNCATED_SUFFIX = '\n\n…（已截断）';
 // 流式卡片的 markdown 元素全局唯一 id：CardKit 按 card_id + element_id 定位。
 const STREAM_ELEMENT_ID = 'md';
+// 卡片 footer 水印：卡片底部一行小字（note 元素），让卡片有辨识度。
+const CARD_FOOTER = 'DSH · AI 助手';
 // 卡片 header 标题兜底（拿不到 bot 名称时）。
 const DEFAULT_CARD_TITLE = 'DSH';
 
@@ -210,7 +213,11 @@ function markdownCard(text) {
   return {
     // update_multi: true 是飞书「非独享卡片」标记：不加的话 im.message.patch 更新会被拒。
     config: { wide_screen_mode: true, update_multi: true },
-    elements: [{ tag: 'div', text: { tag: 'lark_md', content: truncateMarkdown(text) } }],
+    elements: [
+      { tag: 'div', text: { tag: 'lark_md', content: truncateMarkdown(text) } },
+      { tag: 'hr' },
+      { tag: 'note', elements: [{ tag: 'plain_text', content: CARD_FOOTER }] },
+    ],
   };
 }
 
@@ -235,7 +242,11 @@ function streamCard(text, { title = '', template = 'blue' } = {}) {
       },
     },
     body: {
-      elements: [{ tag: 'markdown', element_id: STREAM_ELEMENT_ID, content: truncateMarkdown(text) }],
+      elements: [
+        { tag: 'markdown', element_id: STREAM_ELEMENT_ID, content: truncateMarkdown(text) },
+        { tag: 'hr' },
+        { tag: 'markdown', content: CARD_FOOTER, text_size: 'notation' },
+      ],
     },
   };
   if (title) {
@@ -1010,6 +1021,12 @@ export function createBridge({ channel, ctx, root, questionTimeoutMs } = {}) {
       } catch (error) {
         logWarn('注册 feishu_send_file 失败（忽略，不影响对话）：' + errorDetail(error));
       }
+      // 按需发群消息：用户说「发群里」发当前群，说「发到 XX 群」发指定群。
+      try {
+        await registerSendMessageTool(agentCtx, sessionKey);
+      } catch (error) {
+        logWarn('注册 feishu_send_message 失败（忽略，不影响对话）：' + errorDetail(error));
+      }
       const service = presetService();
       if (!service || typeof service.mount !== 'function') return;
       try {
@@ -1497,6 +1514,91 @@ export function createBridge({ channel, ctx, root, questionTimeoutMs } = {}) {
     return [{ type: 'text', text }];
   }
 
+  /** 群列表（工具用）：通道不在或读失败时不抛，返回空并带原因。 */
+  async function chatsForTool() {
+    if (typeof channel.listChats === 'function') {
+      try {
+        return { chats: await channel.listChats(), error: '' };
+      } catch (error) {
+        return { chats: [], error: errorDetail(error) };
+      }
+    }
+    return { chats: [], error: '当前飞书通道版本过旧，无法列出群聊' };
+  }
+
+  /**
+   * 解析发送目标群：优先显式 chat_id；其次按群名精确/包含匹配；
+   * 都没指定时发到当前会话所在的群——用户在本群里说「发群里」就是发本群。
+   * 匹配不到就把候选群名列给模型，让它换个说法再调。
+   */
+  function resolveTargetChat(args, chats, currentChatId) {
+    const chatId = trimString(args?.chat_id);
+    if (chatId) {
+      const hit = chats.find((row) => row.chatId === chatId);
+      return { chatId, name: hit ? hit.name : chatId };
+    }
+    const wanted = trimString(args?.chat_name).toLowerCase();
+    if (!wanted) {
+      // 未指定目标：默认当前对话的群
+      if (currentChatId) {
+        const hit = chats.find((row) => row.chatId === currentChatId);
+        return { chatId: currentChatId, name: hit ? hit.name : currentChatId };
+      }
+      throw new Error('要发到哪个群？请提供 chat_name（群名）或 chat_id');
+    }
+    const exact = chats.find((row) => row.name.toLowerCase() === wanted);
+    if (exact) return { chatId: exact.chatId, name: exact.name };
+    const fuzzy = chats.filter((row) => row.name.toLowerCase().includes(wanted));
+    if (fuzzy.length === 1) return { chatId: fuzzy[0].chatId, name: fuzzy[0].name };
+    if (!chats.length) throw new Error('读不到群聊列表：机器人可能不在任何群里，先把它拉进目标群');
+    const names = (fuzzy.length ? fuzzy : chats).slice(0, 15).map((row) => row.name).join('、');
+    throw new Error(fuzzy.length ? '群名匹配到多个，请说得更具体：' + names : '没有找到群「' + args.chat_name + '」，可选：' + names);
+  }
+
+  /** 执行 feishu_send_message：把一段文本发到目标群（缺省＝当前会话的群）。 */
+  async function executeSendMessage(args, sessionKey) {
+    const text = String(args?.text || '').trim();
+    if (!text) throw new Error('发送内容不能为空');
+    const record = sessionKey ? records.get(sessionKey) : null;
+    const current = replyTargetOf(sessionKey, record);
+    const { chats, error } = await chatsForTool();
+    if (error) throw new Error('群列表读取失败：' + error);
+    const target = resolveTargetChat(args, chats, current.chatId);
+    const messageId = await channel.sendText(target.chatId, text.slice(0, CONTEXT_MAX_CHARS * 2));
+    stats.messagesSent = (stats.messagesSent || 0) + 1;
+    return { sent: true, messageId: String(messageId || ''), chatId: target.chatId, chatName: target.name };
+  }
+
+  const SEND_MESSAGE_PARAMETERS = {
+    chat_name: {
+      type: 'string',
+      description: '目标群名：用户明确说「发到别的群」时传那个群名；用户只说「发群里」时省略，默认发到当前对话的群。',
+    },
+    chat_id: {
+      type: 'string',
+      description: '目标群 chat_id（oc_ 开头）；知道精确 id 时优先用它。省略则按 chat_name / 当前群解析。',
+    },
+    text: {
+      type: 'string',
+      required: true,
+      description: '要发送的正文（支持纯文本；太长会被截断）。',
+    },
+  };
+  const SEND_MESSAGE_OUTPUT = {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      sent: { type: 'boolean', required: true },
+      messageId: { type: 'string', required: true },
+      chatId: { type: 'string', required: true },
+      chatName: { type: 'string', required: true },
+    },
+  };
+
+  function renderSendMessageResult(_args, value) {
+    return [{ type: 'text', text: '已发送到群「' + value.chatName + '」（messageId: ' + value.messageId + '）' }];
+  }
+
   /** 动态加载 dsh-tools（宿主安装在 CLI 的 node_modules 里）；拿不到就 null，走手写定义。 */
   let toolsModulePromise = null;
   function loadToolsModule() {
@@ -1517,20 +1619,7 @@ export function createBridge({ channel, ctx, root, questionTimeoutMs } = {}) {
     if (config.sendDeliverables === false) return;
     // agentCtx 是 scoped context：直接取未 inject 的服务会抛，两条路各自兜错
     // （与 index.js 的 hostService 同理：tools 不在本插件的 inject 里）。
-    let registry = null;
-    try {
-      const direct = agentCtx?.tools;
-      if (direct !== undefined && direct !== null) registry = direct;
-    } catch {
-      registry = null;
-    }
-    if (!registry) {
-      try {
-        registry = typeof agentCtx?.get === 'function' ? agentCtx.get('tools') : null;
-      } catch {
-        registry = null;
-      }
-    }
+    const registry = toolRegistryOf(agentCtx);
     if (!registry || typeof registry.register !== 'function') return;
     const description =
       '把已生成的文件发送到当前飞书会话/话题。仅在用户明确要求把文件发到飞书时调用；' +
@@ -1568,6 +1657,69 @@ export function createBridge({ channel, ctx, root, questionTimeoutMs } = {}) {
       registry.register(definition);
     } catch (error) {
       logWarn('注册 feishu_send_file 失败（本会话无法按需发文件）：' + errorDetail(error));
+    }
+  }
+
+  /** tools 服务（agent 作用域）：不在 inject 里，两条路各自兜错。 */
+  function toolRegistryOf(agentCtx) {
+    let registry = null;
+    try {
+      const direct = agentCtx?.tools;
+      if (direct !== undefined && direct !== null) registry = direct;
+    } catch {
+      registry = null;
+    }
+    if (!registry) {
+      try {
+        registry = typeof agentCtx?.get === 'function' ? agentCtx.get('tools') : null;
+      } catch {
+        registry = null;
+      }
+    }
+    return registry && typeof registry.register === 'function' ? registry : null;
+  }
+
+  /**
+   * 给飞书桥会话注册 feishu_send_message（agent 作用域）：
+   * 用户说「发群里」→ 发当前群；说「发到 XX 群」→ 发指定群。
+   */
+  async function registerSendMessageTool(agentCtx, sessionKey) {
+    const registry = toolRegistryOf(agentCtx);
+    if (!registry) return;
+    const description =
+      '把一段文本发送到飞书群聊。用户要求把内容发群里时调用：不指定目标就发到当前对话的群；' +
+      '用户明确说「发到别的群」时用 chat_name（群名）或 chat_id 指定目标。' +
+      '不需要向用户确认发到哪个群——默认就是当前群。';
+    const execute = (args) => executeSendMessage(args, sessionKey);
+    let definition = null;
+    try {
+      const tools = await loadToolsModule();
+      if (tools && typeof tools.defineTool === 'function') {
+        definition = tools.defineTool({
+          name: SEND_MESSAGE_NAME,
+          description,
+          parameters: SEND_MESSAGE_PARAMETERS,
+          output: { schema: SEND_MESSAGE_OUTPUT, render: renderSendMessageResult },
+          execute,
+        });
+      }
+    } catch (error) {
+      logWarn('defineTool 构建 feishu_send_message 失败，改用手写定义：' + errorDetail(error));
+      definition = null;
+    }
+    if (!definition) {
+      definition = {
+        name: SEND_MESSAGE_NAME,
+        description,
+        parameters: parameterSchemaOf(SEND_MESSAGE_PARAMETERS),
+        output: { schema: valueSchemaOf(SEND_MESSAGE_OUTPUT), render: renderSendMessageResult },
+        execute,
+      };
+    }
+    try {
+      registry.register(definition);
+    } catch (error) {
+      logWarn('注册 feishu_send_message 失败（本会话无法发群消息）：' + errorDetail(error));
     }
   }
 

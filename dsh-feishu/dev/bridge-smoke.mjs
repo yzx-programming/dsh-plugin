@@ -180,6 +180,15 @@ function makeChannel() {
     getBotOpenId() {
       return 'ou_bot';
     },
+    // 群列表（feishu_send_message 工具用）：smoke.chatsForTool 可覆写返回。
+    async listChats() {
+      return this.chatsForTool || [
+        { chatId: 'oc_msg_team', name: '消息中台问题群' },
+        { chatId: 'oc_hr_team', name: 'HR 系统对接群' },
+        { chatId: 'oc_two_a', name: 'QHR 讨论 A 群' },
+        { chatId: 'oc_two_b', name: 'QHR 讨论 B 群' },
+      ];
+    },
     getClient() {
       return null;
     },
@@ -417,7 +426,7 @@ const sessionIdOfLatestCreate = () => creates[creates.length - 1]?.sessionId;
 const isMarkdownCard = (card) =>
   card?.config?.wide_screen_mode === true &&
   Array.isArray(card.elements) &&
-  card.elements.length === 1 &&
+  card.elements.length >= 1 &&
   card.elements[0]?.tag === 'div' &&
   card.elements[0]?.text?.tag === 'lark_md';
 const markdownCardOf = (row) => row?.card;
@@ -1873,16 +1882,56 @@ assert.ok(afterRoundFile.id.startsWith('om_file_'));
 assert.equal(afterRoundSent.messageId, afterRoundFile.id, '返回的 messageId 就是文件消息 id');
 assert.deepEqual(afterRoundFile.opts, { replyToMessageId: 'om_files_root', thread: true }, '轮次结束后按会话话题根回复');
 
-// 21g. sendDeliverables:false → 不注册工具
+// 21g. sendDeliverables:false → 不注册 feishu_send_file（feishu_send_message 不受该开关影响）
 writeBridgeConfig({ toggles: { sendDeliverables: false } }, deliverRoot);
 const offSendChannel = makeChannel();
 const offSendBridge = createBridge({ channel: offSendChannel, ctx: deliverCtx, root: deliverRoot });
 const regsBeforeOff = toolRegistrations.length;
 offSendChannel.emitMessage(msg({ messageId: 'om_files_off', chatId: 'oc_files2', text: '@_user_1 不发' }));
 await wait(300);
-assert.equal(toolRegistrations.length, regsBeforeOff, 'sendDeliverables:false 不注册 feishu_send_file');
+const offRegs = toolRegistrations.slice(regsBeforeOff);
+assert.equal(offRegs.filter((row) => row.name === 'feishu_send_file').length, 0, 'sendDeliverables:false 不注册 feishu_send_file');
+assert.equal(offRegs.filter((row) => row.name === 'feishu_send_message').length, 1, 'feishu_send_message 始终注册');
 offSendBridge.dispose();
 writeBridgeConfig({ toggles: { sendDeliverables: null } }, deliverRoot);
+
+// 21h. 按群名发消息：feishu_send_message（缺省发当前群）
+const msgToolReg = toolRegistrations.find((row) => row.sessionId === filesSession && row.name === 'feishu_send_message');
+assert.ok(msgToolReg, 'feishu_send_message 已注册');
+const msgTool = msgToolReg.definition;
+assert.equal(msgTool.parameters?.required?.[0], 'text', 'text 是必填参数');
+const textsBefore = deliverChannel.texts.length;
+// 缺省目标：发到当前对话的群（oc_files），不再反问用户
+const defaultSent = await msgTool.execute({ text: '发群里' });
+assert.equal(defaultSent.chatId, 'oc_files', '缺省发到当前对话的群');
+const msgSent = await msgTool.execute({ chat_name: '消息中台问题群', text: '帮我把状态枚举报错发群里' });
+const msgText = deliverChannel.texts[deliverChannel.texts.length - 1];
+assert.equal(msgSent.sent, true);
+assert.equal(msgSent.chatId, 'oc_msg_team', '按群名解析到 chatId');
+assert.equal(msgSent.chatName, '消息中台问题群');
+assert.equal(deliverChannel.texts.length, textsBefore + 2, '缺省发当前群 + 指定群各发一条');
+assert.equal(msgText.text, '帮我把状态枚举报错发群里', '正文原样发送');
+// 唯一包含匹配 / 多个匹配报错列出候选 / 显式 chat_id / 空文本
+const fuzzy = await msgTool.execute({ chat_name: 'HR 系统', text: '模糊匹配' });
+assert.equal(fuzzy.chatId, 'oc_hr_team', '唯一包含匹配可用');
+const expectMsgRejects = async (args, pattern, label) => {
+  let message = '';
+  try {
+    await msgTool.execute(args);
+  } catch (error) {
+    message = String((error && error.message) || error);
+  }
+  assert.match(message, pattern, label + '：' + message);
+};
+await expectMsgRejects({ chat_name: 'QHR 讨论', text: 'x' }, /多个/, '多群匹配要求更具体');
+await expectMsgRejects({ chat_name: '不存在的群', text: 'x' }, /没有找到群/, '群不存在');
+await expectMsgRejects({ chat_id: 'oc_msg_team', text: '' }, /不能为空/, '空正文');
+const byId = await msgTool.execute({ chat_id: 'oc_hr_team', text: '按 id 发' });
+assert.equal(byId.chatId, 'oc_hr_team');
+// 读不到群列表时给明确提示
+deliverChannel.chatsForTool = [];
+await expectMsgRejects({ chat_name: '消息中台问题群', text: 'x' }, /拉进目标群/, '无群列表提示');
+deliverChannel.chatsForTool = null;
 
 deliverBridge.dispose();
 fs.rmSync(deliverRoot, { recursive: true, force: true });
