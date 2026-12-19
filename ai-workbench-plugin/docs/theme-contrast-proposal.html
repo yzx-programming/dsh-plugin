@@ -1,0 +1,154 @@
+<title>工作台配色对比度方案</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{
+  --page:#070a10; --panel:#0c1018; --card:#11161f; --card2:#161c27;
+  --line:rgba(159,198,255,.16); --line-soft:rgba(159,198,255,.09);
+  --accent:#9fc6ff; --accent-soft:rgba(159,198,255,.13);
+  --ok:#7fd8a8; --warn:#e8c98a; --error:#ff9f8a;
+  --radius:12px;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{
+  margin:0; background:var(--page); color:#e6ebf5;
+  font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  padding:28px max(16px,env(safe-area-inset-right,0px)) 56px max(16px,env(safe-area-inset-left,0px));
+  line-height:1.6;
+}
+.wrap{max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:22px}
+.eyebrow{font-size:11px;letter-spacing:.22em;color:var(--accent);font-weight:600;text-transform:uppercase}
+h1{font-size:25px;margin:2px 0 6px;line-height:1.3}
+.lede{font-size:13.5px;color:#aab4c8;margin:0;max-width:78ch}
+h2{font-size:16px;margin:0 0 10px;color:#e6ebf5}
+.note{font-size:12.5px;color:#828da3;margin:8px 0 0}
+code{font-family:ui-monospace,Consolas,monospace;font-size:12px;background:var(--card2);border:1px solid var(--line-soft);border-radius:4px;padding:1px 6px;color:#cdd6e6}
+
+/* 调色板表 */
+table{width:100%;border-collapse:collapse;font-size:12.5px;background:var(--panel);border:1px solid var(--line-soft);border-radius:var(--radius);overflow:hidden}
+th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line-soft)}
+th{color:#828da3;font-weight:600;font-size:11.5px;letter-spacing:.04em}
+tr:last-child td{border-bottom:0}
+.sw{display:inline-block;width:13px;height:13px;border-radius:3px;vertical-align:-2px;margin-right:7px;border:1px solid rgba(255,255,255,.15)}
+.bad{color:var(--error)} .good{color:var(--ok)}
+.mono{font-family:ui-monospace,Consolas,monospace}
+
+/* 对照两栏 */
+.compare{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:820px){.compare{grid-template-columns:1fr}}
+.pane{border:1px solid var(--line-soft);border-radius:16px;background:var(--panel);overflow:hidden}
+.pane-head{display:flex;align-items:center;gap:8px;padding:10px 15px;border-bottom:1px solid var(--line-soft);font-size:12.5px;font-weight:650}
+.pane-head .tag{font-size:10.5px;font-weight:600;padding:1px 8px;border-radius:999px}
+.tag.before{color:var(--error);background:rgba(255,159,138,.12)}
+.tag.after{color:var(--ok);background:rgba(127,216,168,.12)}
+.form{padding:16px 18px;display:flex;flex-direction:column;gap:15px;font-size:12.5px}
+.sec{font-size:13px;font-weight:700;display:flex;align-items:baseline;gap:8px}
+.sec small{font-size:10.5px;font-weight:400}
+.row{display:grid;grid-template-columns:88px 1fr;gap:12px;align-items:center}
+.row .lbl{font-size:12.5px}
+.field{height:32px;border-radius:8px;border:1px solid var(--line);background:var(--card2);display:flex;align-items:center;padding:0 11px;font-size:12.5px}
+.field.sel::after{content:"▾";margin-left:auto;opacity:.6}
+.hint{font-size:11px;grid-column:2}
+.toggles{display:flex;gap:14px;flex-wrap:wrap;grid-column:2}
+.tg{display:inline-flex;align-items:center;gap:6px;font-size:11.5px}
+.track{width:28px;height:16px;border-radius:99px;background:var(--accent);position:relative;flex:0 0 auto}
+.track::after{content:"";position:absolute;top:2px;left:14px;width:12px;height:12px;border-radius:99px;background:#0a0e16}
+.btn{align-self:flex-start;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:5px 13px;font-size:12px}
+
+/* 现状色（暗）vs 方案色（亮） */
+.before-pane{--t:#c2cad9;--d:#6b7488;--dd:#565f73}
+.after-pane{--t:#e6ebf5;--d:#aab4c8;--dd:#828da3}
+.pane .form{color:var(--t)}
+.pane .sec{color:var(--t)}
+.pane .sec small{color:var(--dd)}
+.pane .lbl{color:var(--d)}
+.pane .field{color:var(--t)}
+.pane .hint{color:var(--dd)}
+.pane .tg{color:var(--d)}
+.pane .btn{color:var(--d)}
+.after-pane .btn{color:var(--accent);border-color:var(--accent)}
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="eyebrow">Workbench · Contrast</div>
+    <h1>配色对比度修改方案</h1>
+    <p class="lede">设置页的表单标签与提示文字用了宿主最暗的两档色阶（label-tertiary / caption），在近黑主题里对比度只有约 3–4.5:1，低于 WCAG AA 的 4.5:1，所以发灰看不清。方案：把功能文字整体提亮一档，仍跟随宿主主题。</p>
+  </header>
+
+  <section>
+    <h2>色阶调整</h2>
+    <table>
+      <tr><th>角色</th><th>现状</th><th>方案</th><th>对比度（近黑底）</th></tr>
+      <tr>
+        <td>表单标签 <code>dim</code></td>
+        <td><span class="sw" style="background:#6b7488"></span><span class="mono">label-tertiary</span></td>
+        <td><span class="sw" style="background:#aab4c8"></span><span class="mono">label-secondary · #aab4c8</span></td>
+        <td><span class="bad">~4.5:1</span> → <span class="good">~9:1</span></td>
+      </tr>
+      <tr>
+        <td>提示文字 <code>dimmer</code></td>
+        <td><span class="sw" style="background:#565f73"></span><span class="mono">label-caption</span></td>
+        <td><span class="sw" style="background:#828da3"></span><span class="mono">label-tertiary · #828da3</span></td>
+        <td><span class="bad">~3:1</span> → <span class="good">~5.8:1</span></td>
+      </tr>
+      <tr>
+        <td>正文 <code>text</code></td>
+        <td><span class="sw" style="background:#c2cad9"></span><span class="mono">label-primary</span></td>
+        <td><span class="sw" style="background:#e6ebf5"></span><span class="mono">不变</span></td>
+        <td><span class="good">已达标</span></td>
+      </tr>
+    </table>
+    <p class="note">代码改动仅 <code>client.js</code> 的 <code>COLORS.dim</code> / <code>COLORS.dimmer</code> 两行：换更高一档的宿主别名 + 抬高回退值。全站二级文字（导航、标签、提示）一起变清楚，不破坏主题联动。</p>
+  </section>
+
+  <section>
+    <h2>设置页对照</h2>
+    <div class="compare">
+      <div class="pane before-pane">
+        <div class="pane-head"><span class="tag before">现状</span> 标签 / 提示发灰</div>
+        <div class="form">
+          <div class="sec">AI 预设</div>
+          <div class="row"><span class="lbl">处理预设</span><span class="field sel">消息待办中台支持</span></div>
+          <div class="row"><span class="lbl">分析预设</span><span class="field sel">跟随全局</span></div>
+          <div class="sec">会话工作区</div>
+          <div class="row"><span class="lbl">工作区</span><span class="field sel">默认（不指定）</span></div>
+          <div class="hint">选了工作区，开会话就以它为准；cwd 只在没选工作区时回落</div>
+          <div class="sec">飞书采集设置</div>
+          <div class="row"><span class="lbl">采集间隔</span><span class="field sel">5 分钟</span></div>
+          <div class="row"><span class="lbl">采集开关</span>
+            <span class="toggles">
+              <span class="tg"><span class="track"></span>新消息自动分析</span>
+              <span class="tg"><span class="track"></span>自动生成待办</span>
+            </span>
+          </div>
+          <div class="hint">采集用你的飞书身份（scope=user），无需把机器人拉进业务群</div>
+          <span class="btn">保存间隔与回填</span>
+        </div>
+      </div>
+
+      <div class="pane after-pane">
+        <div class="pane-head"><span class="tag after">方案</span> 标签 / 提示清晰</div>
+        <div class="form">
+          <div class="sec">AI 预设</div>
+          <div class="row"><span class="lbl">处理预设</span><span class="field sel">消息待办中台支持</span></div>
+          <div class="row"><span class="lbl">分析预设</span><span class="field sel">跟随全局</span></div>
+          <div class="sec">会话工作区</div>
+          <div class="row"><span class="lbl">工作区</span><span class="field sel">默认（不指定）</span></div>
+          <div class="hint">选了工作区，开会话就以它为准；cwd 只在没选工作区时回落</div>
+          <div class="sec">飞书采集设置</div>
+          <div class="row"><span class="lbl">采集间隔</span><span class="field sel">5 分钟</span></div>
+          <div class="row"><span class="lbl">采集开关</span>
+            <span class="toggles">
+              <span class="tg"><span class="track"></span>新消息自动分析</span>
+              <span class="tg"><span class="track"></span>自动生成待办</span>
+            </span>
+          </div>
+          <div class="hint">采集用你的飞书身份（scope=user），无需把机器人拉进业务群</div>
+          <span class="btn">保存间隔与回填</span>
+        </div>
+      </div>
+    </div>
+    <p class="note">左＝现状（标签 #6b7488 / 提示 #565f73），右＝方案（标签 #aab4c8 / 提示 #828da3）。同样的布局，仅文字色阶提亮一档。</p>
+  </section>
+</div>
