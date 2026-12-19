@@ -1,0 +1,24 @@
+{
+  "credentials": {
+    "appId": "cli_填入你的飞书app",
+    "appSecret": "填入appSecret"
+  },
+  "dataDir": "./var/lark-acp",
+  "runtime": {
+    "cwd": "E:/Desktop/herdr-workspace",
+    "idleTimeoutMinutes": 1440,
+    "maxChats": 10,
+    "hideThoughts": false,
+    "hideTools": false,
+    "hideCancelButton": false,
+    "permissionMode": "alwaysAsk"
+  },
+  "agents": {
+    "dsh": {
+      "label": "DSH ACP Agent",
+      "command": "dsh",
+      "args": ["--profile", "acp"],
+      "description": "本地 DeepSeek Harness（ACP）"
+    }
+  }
+}
