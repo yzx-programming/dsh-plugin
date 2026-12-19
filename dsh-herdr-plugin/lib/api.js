@@ -1,0 +1,139 @@
+// HTTP routes for the browser panel (loopback only). Mounted as a prefix route
+// on the host webServer, mirroring the ai-workbench plugin's verified pattern.
+//
+//   GET  /herdr-orchestrator/api/state           -> { server, agents, tasks }
+//   GET  /herdr-orchestrator/api/snapshot        -> herdr live snapshot
+//   GET  /herdr-orchestrator/api/output?target=  -> raw agent terminal text
+//   GET  /herdr-orchestrator/api/tasks           -> ledger tasks
+//   POST /herdr-orchestrator/api/dispatch        -> { prompt, target?, kind?, title?, cwd? }
+//   POST /herdr-orchestrator/api/respond         -> { target, keys? | text? }
+//   POST /herdr-orchestrator/api/server/start    -> start detached server
+//   POST /herdr-orchestrator/api/server/stop     -> stop plugin-owned server
+//   POST /herdr-orchestrator/api/server/probe    -> probe server state
+//
+// Panel actions are user-initiated (button clicks), so the UI is the
+// confirmation; these endpoints do not re-ask. Chat dispatch uses the
+// ask-confirmed tool path instead.
+
+const BASE = '/herdr-orchestrator/api';
+const ACTIVE = new Set(['dispatching', 'working', 'blocked']);
+
+function isTrusted(req) {
+  const addr = req.socket?.remoteAddress || '';
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1' || addr === 'localhost';
+}
+
+function send(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(body);
+}
+
+function sendText(res, status, text) {
+  res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(text);
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (c) => { data += c; if (data.length > 1e6) { reject(new Error('body too large')); req.destroy(); } });
+    req.on('end', () => { try { resolve(data ? JSON.parse(data) : {}); } catch (e) { reject(e); } });
+    req.on('error', reject);
+  });
+}
+
+export function registerHerdrApi(webServer, { cli, server, ledger, watcher, dispatcher, logger }) {
+  const log = (level, msg) => { if (logger?.[level]) { try { logger[level](msg); } catch { /* ignore */ } } };
+
+  return webServer.register({
+    kind: 'prefix',
+    path: BASE,
+    async handler(req, res) {
+      if (!isTrusted(req)) { send(res, 403, { error: 'loopback only' }); return; }
+      const url = new URL(req.url, 'http://localhost');
+      const route = (url.pathname.slice(BASE.length).replace(/\/+$/, '')) || '/';
+      const method = (req.method || 'GET').toUpperCase();
+      try {
+        if (method === 'GET' && route === '/state') {
+          const state = await server.probe();
+          let agents = [];
+          if (state === 'running') { try { agents = await cli.listAgents(); } catch (e) { log('warn', '[herdr] state list: ' + e.message); } }
+          send(res, 200, { server: server.snapshotState(), agents, tasks: ledger.list({}) });
+          return;
+        }
+        if (method === 'GET' && route === '/snapshot') {
+          const snap = await cli.snapshot();
+          send(res, 200, snap);
+          return;
+        }
+        if (method === 'GET' && route === '/output') {
+          const target = url.searchParams.get('target');
+          if (!target) { send(res, 400, { error: 'target required' }); return; }
+          const source = url.searchParams.get('source') || undefined;
+          const lines = url.searchParams.get('lines') ? Number(url.searchParams.get('lines')) : undefined;
+          const text = await cli.readAgent(target, { source, lines });
+          sendText(res, 200, String(text || ''));
+          return;
+        }
+        if (method === 'GET' && route === '/tasks') {
+          send(res, 200, { tasks: ledger.list({}) });
+          return;
+        }
+        // 轻量：仅读账本（不调 herdr CLI），供会话行"herdr 在工作"标识轮询。
+        // 含最新一条任务（含终态），以便结束后仍显示"herdr已完成/失败"。
+        if (method === 'GET' && route === '/sessions') {
+          const bySession = {};
+          for (const t of ledger.list({})) {
+            const sid = t.sessionId || '_none';
+            const s = bySession[sid] || (bySession[sid] = { active: 0, working: 0, blocked: 0, titles: [], latest: null });
+            if (!s.latest) s.latest = { status: t.status, updatedAt: t.updatedAt, title: t.title || t.id };
+            if (ACTIVE.has(t.status)) {
+              s.active++;
+              if (t.status === 'blocked') s.blocked++; else s.working++;
+              if (s.titles.length < 5) s.titles.push(t.title || t.id);
+            }
+          }
+          send(res, 200, { bySession });
+          return;
+        }
+        if (method === 'POST' && route === '/dispatch') {
+          const body = await readBody(req);
+          const result = await dispatcher(body, { sid: null });
+          send(res, 200, result);
+          return;
+        }
+        if (method === 'POST' && route === '/respond') {
+          const body = await readBody(req);
+          const target = String(body.target || '');
+          if (!target) { send(res, 400, { error: 'target required' }); return; }
+          if (Array.isArray(body.keys)) await cli.sendKeys(target, body.keys.map(String));
+          else if (body.text != null) await cli.prompt(target, String(body.text));
+          else { send(res, 400, { error: 'keys or text required' }); return; }
+          const t = ledger.findByTarget(target);
+          if (t) { ledger.transition(t.id, 'working', { approvals: (t.approvals || 0) + 1 }); ledger.appendEvent(t.id, { type: 'responded', keys: body.keys, text: body.text }); }
+          watcher.start();
+          send(res, 200, { sent: true });
+          return;
+        }
+        if (method === 'POST' && route === '/server/start') {
+          send(res, 200, await server.start());
+          return;
+        }
+        if (method === 'POST' && route === '/server/stop') {
+          send(res, 200, await server.stop());
+          return;
+        }
+        if (method === 'POST' && route === '/server/probe') {
+          const state = await server.probe();
+          send(res, 200, { state, ...server.snapshotState() });
+          return;
+        }
+        send(res, 404, { error: 'no such route', route, method });
+      } catch (e) {
+        log('warn', '[herdr] api error: ' + (e && e.message));
+        send(res, 500, { error: e && e.message, code: e && e.code });
+      }
+    },
+  });
+}

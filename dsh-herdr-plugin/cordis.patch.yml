@@ -1,0 +1,3 @@
+- insert:
+    - id: herdr-orchestrator
+      name: 'dsh-herdr-orchestrator'
