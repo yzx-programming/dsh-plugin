@@ -1,0 +1,104 @@
+<!doctype html><meta charset="utf-8"><title>Workspace day regression</title>
+<style>.fixture_title{font-size:14px}.fixture_time{font-size:10px}</style>
+<div role="tree">
+  <div class="dcu-ws-section" data-dcu-ws-section>QHR</div>
+  <div class="new_groupSection" id="qhr"><span><div data-row-key="workspace:qhr" aria-expanded="true">QHR问题处理</div></span>
+    <span><div data-row-key="session:yesterday">刚刚</div></span>
+    <span><div data-row-key="session:today1"><svg data-state="ongoing" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><g><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="9.5"/></g></svg><span class="fixture_title">会话标题</span><span class="fixture_time">1 天前</span></div></span>
+    <span><div data-row-key="session:today2"><span data-state="done">5 分钟前</span></div></span>
+    <span><div data-row-key="session:old">2 分钟前</div></span>
+    <button data-row-key="overflow:qhr" aria-expanded="false">展开其余 12 个会话</button>
+  </div>
+  <div class="new_groupSection" id="other"><span><div data-row-key="workspace:other" aria-expanded="true">项目熟悉</div></span>
+    <span><div data-row-key="session:other">1 天前</div></span>
+  </div>
+</div>
+<script>
+// 这些夹具只测日期分组/分页，先关掉手风琴，免得首屏把工作区收起。
+localStorage.setItem('dsh-plugin-dock:v1', JSON.stringify({accordion:false,recentOnly:false}))
+const today = new Date()
+const date = minus => new Date(today.getFullYear(), today.getMonth(), today.getDate() - minus, 12)
+const key = value => [value.getFullYear(), String(value.getMonth() + 1).padStart(2, '0'), String(value.getDate()).padStart(2, '0')].join('')
+const byId = Object.fromEntries(Object.entries({yesterday:1,today1:0,today2:0,old:8,other:0}).map(([id, minus]) => [id, {id, updatedAt:+date(minus)}]))
+let pages = 0
+const pageButton = document.querySelector('[data-row-key="overflow:qhr"]')
+pageButton.addEventListener('click', () => {
+  if (pageButton.getAttribute('aria-expanded') === 'true') throw new Error('Clicked native collapse')
+  const count = Math.min(5, 12 - pages * 5)
+  for (let i = 0; i < count; i++) {
+    const id = `history-${pages}-${i}`
+    byId[id] = {id, updatedAt:+date(20 + pages)}
+    const wrapper = document.createElement('span')
+    const row = document.createElement('div')
+    row.dataset.rowKey = `session:${id}`
+    row.textContent = id
+    wrapper.append(row)
+    pageButton.before(wrapper)
+  }
+  if (++pages === 3) pageButton.setAttribute('aria-expanded', 'true')
+})
+let otherClicks = 0
+const otherOverflow = document.createElement('button')
+otherOverflow.dataset.rowKey = 'overflow:other'
+otherOverflow.setAttribute('aria-expanded', 'true')
+otherOverflow.addEventListener('click', () => otherClicks++)
+document.getElementById('other').append(otherOverflow)
+const listeners = new Set()
+let dispose
+const ctx = {
+  slots:{entriesOfSlot:()=>[{options:{id:'test',label:'Test'}}]}, layout:{},
+  sessions:{list:{getSnapshot:()=>({byId}),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn)}}}
+}
+window.__ModuleLoader__ = {load:({factory})=>{dispose=factory().apply(ctx)}}
+</script>
+<script src="../client.js"></script>
+<script>
+(async () => {
+  const qhr = document.getElementById('qhr'), other = document.getElementById('other')
+  const row = id => document.querySelector(`[data-row-key="session:${id}"]`)
+  const head = (block, day) => block.querySelector(`[data-dpd-date="${key(date(day))}"]`)
+  const visible = element => element.getClientRects().length > 0
+  const check = (condition, message) => {if(!condition) throw new Error(message)}
+  const wait = () => new Promise(resolve => setTimeout(resolve, 200))
+  await new Promise(resolve => setTimeout(resolve, 750))
+  check(pages === 3 && qhr.querySelectorAll('[data-row-key^="session:"]').length === 16, 'native pagination did not reveal all sessions')
+  check(otherClicks === 0, 'already expanded workspace was collapsed')
+  check(head(qhr, 8) && visible(row('old')) && head(qhr, 22) && visible(row('history-2-1')), 'historical sessions were not grouped and shown')
+  check(head(qhr, 0) && head(qhr, 1) && head(other, 0), 'missing date folders with changed CSS hashes')
+  const top = element => element.getBoundingClientRect().top
+  check(top(head(qhr,0)) < top(row('today1')) && top(row('today2')) < top(head(qhr,1)), 'dates are not consecutive and descending')
+  const arc = row('today1').querySelector('circle:last-child')
+  const done = row('today2').querySelector('[data-state="done"]')
+  check(getComputedStyle(arc).strokeWidth === '3px', 'running indicator was not emphasized')
+  check(getComputedStyle(done).strokeWidth === '1px', 'completed indicator was changed')
+  arc.closest('svg').dataset.state = 'done'
+  check(getComputedStyle(arc).strokeWidth === '1px', 'emphasis did not clear when running ended')
+  arc.closest('svg').dataset.state = 'ongoing'
+  const overflow = qhr.querySelector('button[data-row-key]')
+  const failures = []
+  if (visible(overflow)) failures.push('native collapse button is visible')
+  overflow.textContent = '展开其余 19 个会话'
+  if (visible(overflow)) failures.push('native expand button is visible')
+  const size = element => parseFloat(getComputedStyle(element).fontSize)
+  if (size(row('today1').querySelector('.fixture_title')) >= size(head(qhr, 0))) failures.push('session title is not smaller than date folder')
+  check(size(row('today1').querySelector('.fixture_time')) === 10, 'timestamp size changed')
+  check(failures.length === 0, failures.join('; '))
+  head(qhr,0).click()
+  check(!visible(row('today1')) && !visible(row('today2')) && visible(row('yesterday')) && visible(row('other')), 'fold not isolated')
+  const nativeParent = row('today1').parentElement
+  let clicks = 0
+  row('today1').addEventListener('click', () => clicks++)
+  head(qhr,0).click()
+  row('today1').click()
+  check(clicks === 1 && row('today1').parentElement === nativeParent, 'native row action or parent changed')
+  qhr.parentElement.prepend(other)
+  byId.today1.updatedAt = +date(2)
+  listeners.forEach(fn=>fn())
+  await wait()
+  check(head(qhr,2) && head(other,0), 'date view did not follow reorder/update')
+  dispose()
+  await new Promise(resolve => setTimeout(resolve, 1300))
+  check(!document.querySelector('.dpd-date-head') && visible(row('old')) && visible(overflow) && size(row('today1').querySelector('.fixture_title')) === 14, 'cleanup did not restore native rows and styles')
+  document.body.dataset.test = 'PASS'
+})().catch(error => {document.body.dataset.test = 'FAIL';document.body.dataset.error = error.message})
+</script>

@@ -1,0 +1,23 @@
+{
+  "name": "dsh-session-hygiene",
+  "version": "0.1.0",
+  "description": "会话整洁：全局注入「任务建文件夹、不在工作区根目录散落文件」规矩，并按 日期-简述-创建时间 自动改会话名。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "license": "MIT",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

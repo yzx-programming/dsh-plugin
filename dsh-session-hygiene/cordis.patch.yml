@@ -1,0 +1,6 @@
+# dsh-session-hygiene：往宿主插一条 Loader 条目。
+# 宿主层做两件事：① ctx.systemPrompt.section 全局注入「任务建文件夹 + 会话命名」规矩；
+# ② 监听 session/event，解析「建议会话名称：简述」标记，按 日期-简述-创建时间 自动改名。
+- insert:
+    - id: dsh-session-hygiene
+      name: dsh-session-hygiene

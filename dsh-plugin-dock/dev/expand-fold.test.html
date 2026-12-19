@@ -1,0 +1,113 @@
+<!doctype html><meta charset="utf-8"><title>Workspace expand + date fold regression</title>
+<style>button.dpd-date-head{display:block}</style>
+<div role="tree" id="tree"></div>
+<script>
+// 手风琴开（默认），复现「点开一个分区它自己又收起来 / 另一个没被收起」这类展开 bug。
+localStorage.setItem('dsh-plugin-dock:v1', JSON.stringify({accordion:true, recentOnly:false}))
+const today = new Date()
+const day = minus => new Date(today.getFullYear(), today.getMonth(), today.getDate() - minus, 12)
+const byId = {}
+const tree = document.getElementById('tree')
+// 宿主行为：展开状态存在 React state 里，每次切换都会重渲染这一行（新节点），
+// 展开时才把会话行渲染出来（`expanded ? sectionMembers(children) : null`）。
+const sections = [
+  {key:'workspace:A', label:'A 分区', open:true},
+  {key:'workspace:B', label:'B 分区', open:true},
+]
+for (const section of sections) {
+  section.rows = []
+  const group = document.createElement('div')
+  group.className = 'x_groupSection'
+  group.dataset.section = section.key
+  tree.append(group)
+  section.group = group
+}
+const buildRow = (section, id, minus) => {
+  const wrapper = document.createElement('span')
+  const row = document.createElement('div')
+  row.dataset.rowKey = `session:${id}`
+  row.textContent = id
+  wrapper.append(row)
+  byId[id] = {id, updatedAt: +day(minus)}
+  return wrapper
+}
+const renderSection = section => {
+  section.group.textContent = ''
+  const head = document.createElement('span')
+  const row = document.createElement('div')
+  row.dataset.rowKey = section.key
+  row.textContent = section.label
+  row.setAttribute('aria-expanded', String(section.open))
+  row.addEventListener('click', () => {
+    section.open = !section.open
+    renderSection(section)          // 整行换新节点，正是宿主重渲染的样子
+  })
+  head.append(row)
+  section.group.append(head)
+  if (!section.open) return
+  for (const wrapper of section.rows) section.group.append(wrapper)
+}
+sections[0].rows = [buildRow(sections[0],'a0',0), buildRow(sections[0],'a1',0), buildRow(sections[0],'a2',1), buildRow(sections[0],'a3',2)]
+sections[1].rows = [buildRow(sections[1],'b0',0), buildRow(sections[1],'b1',1), buildRow(sections[1],'b2',2), buildRow(sections[1],'b3',2)]
+for (const section of sections) renderSection(section)
+
+const listeners = new Set()
+const ctx = {
+  slots:{entriesOfSlot:()=>[{options:{id:'test',label:'Test'}}]}, layout:{},
+  sessions:{list:{getSnapshot:()=>({byId}),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn)}}}
+}
+window.__ModuleLoader__ = {load:({factory})=>{window.__dispose = factory().apply(ctx)}}
+</script>
+<script src="../client.js"></script>
+<script>
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const check = (condition, message) => {if(!condition) throw new Error(message)}
+  const wsRow = key => document.querySelector(`[data-row-key="${key}"]`)
+  const openKeys = () => [...document.querySelectorAll('[data-row-key^="workspace:"]')]
+    .filter(row => row.getAttribute('aria-expanded') !== 'false')
+    .map(row => row.getAttribute('data-row-key'))
+  const sectionOf = key => document.querySelector(`[data-section="${key}"]`)
+  const heads = key => [...sectionOf(key).querySelectorAll('.dpd-date-head')]
+  const shownRows = key => [...sectionOf(key).querySelectorAll('[data-row-key^="session:"]')]
+    .filter(row => row.checkVisibility())
+
+  await wait(2600)
+  // 1. 首屏手风琴：没有选中会话时分区全收。
+  check(openKeys().length <= 1, `settle should leave at most one section open, got ${JSON.stringify(openKeys())}`)
+
+  // 2. 先开 A，再点 B：点开一个必须把别人收掉（以前节点被重渲染换掉，这条会悄悄失效）。
+  wsRow('workspace:A').click()
+  await wait(400)
+  check(openKeys().join() === 'workspace:A', `A should be the only open section, got ${JSON.stringify(openKeys())}`)
+  wsRow('workspace:B').click()
+  await wait(500)
+  check(openKeys().join() === 'workspace:B', `opening B must close A, got ${JSON.stringify(openKeys())}`)
+
+  // 3. 新开的分区里日期文件夹要算出来，并且能单独收起。
+  const newer = heads('workspace:B')
+  check(newer.length >= 2, `date heads should be rebuilt after expanding, got ${newer.length}`)
+  check(shownRows('workspace:B').length === 4, `fresh section should show all four sessions, got ${shownRows('workspace:B').length}`)
+  // 最后一天有两条会话，收起它才会少两行。
+  const foldHead = newer[newer.length - 1]
+  const foldDay = foldHead.dataset.dpdDate
+  foldHead.click()
+  await wait(300)
+  check(foldHead.getAttribute('aria-expanded') === 'false', `date head should report collapsed, got "${foldHead.getAttribute('aria-expanded')}"`)
+  check(shownRows('workspace:B').length === 2, `folded day must hide its two rows, got ${shownRows('workspace:B').length}`)
+
+  // 4. 收起分区再展开：日期文件夹回来，折叠状态按天保留。
+  wsRow('workspace:B').click()
+  await wait(400)
+  check(openKeys().length === 0, `collapsing the last open section leaves none, got ${JSON.stringify(openKeys())}`)
+  wsRow('workspace:B').click()
+  await wait(500)
+  const again = heads('workspace:B')
+  check(again.length >= 2, `date heads should come back after re-expanding, got ${again.length}`)
+  const same = again.find(head => head.dataset.dpdDate === foldDay)
+  check(same !== undefined && same.getAttribute('aria-expanded') === 'false', `folded day ${foldDay} should stay folded, got "${same?.getAttribute('aria-expanded')}"`)
+  check(shownRows('workspace:B').length === 2, `folded day should still hide two rows, got ${shownRows('workspace:B').length}`)
+  check(openKeys().join() === 'workspace:B', `re-expanding B should keep A closed, got ${JSON.stringify(openKeys())}`)
+  document.body.dataset.test = 'PASS'
+})().catch(error => { document.body.dataset.test = 'FAIL'; document.body.dataset.error = String(error.message) })
+</script>

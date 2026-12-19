@@ -1,0 +1,5 @@
+# dsh-plugin-dock 只扩展 Web profile：直接复用现有 DSH 服务进程，
+# 不再起第二个应用。
+- insert:
+    - id: plugin-dock
+      name: dsh-plugin-dock

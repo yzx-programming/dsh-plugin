@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-CN" data-dpd-hide-nav-off>
+  <head>
+    <meta charset="utf-8" />
+    <title>dsh-plugin-dock harness</title>
+    <style>
+      :root {
+        --dsw-alias-bg-base: #ffffff;
+        --dsw-alias-bg-layer-1: #fbfbfc;
+        --dsw-alias-bg-layer-2: #f3f4f6;
+        --dsw-alias-bg-overlay: #ffffff;
+        --dsw-alias-border-l1: #e5e7eb;
+        --dsw-alias-border-l2: #d8dbe0;
+        --dsw-alias-label-primary: #111827;
+        --dsw-alias-label-secondary: #6b7280;
+        --dsw-alias-label-tertiary: #9ca3af;
+        --dsw-alias-brand-primary: #2563eb;
+        --dsw-alias-interactive-bg-hover: rgba(15, 23, 42, 0.06);
+        --dsw-alias-interactive-bg-active: rgba(15, 23, 42, 0.1);
+        --dsh-frame-chrome-top: 0px;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #f6f7f9;
+        color: var(--dsw-alias-label-primary);
+        font: 13px/1.5 Inter, system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+      }
+      /* 假的宿主侧栏：验证 data-dpd-hide-nav 是否真的把它藏起来 */
+      .dcu-sb-root {
+        position: fixed;
+        inset: 0 auto 0 0;
+        width: 264px;
+        padding: 12px;
+        box-sizing: border-box;
+        background: #fff;
+        border-right: 1px solid var(--dsw-alias-border-l1);
+      }
+      .dcu-sb-row {
+        display: flex;
+        align-items: center;
+        height: 30px;
+        padding: 0 8px;
+        border-radius: 8px;
+        color: var(--dsw-alias-label-secondary);
+      }
+      .stage {
+        margin-left: 264px;
+        padding: 96px 32px 32px;
+      }
+      .stage h1 {
+        font-size: 15px;
+        margin: 0 0 8px;
+      }
+      .stage p {
+        margin: 0 0 24px;
+        color: var(--dsw-alias-label-secondary);
+        max-width: 640px;
+      }
+      .card {
+        height: 220px;
+        border: 1px dashed var(--dsw-alias-border-l2);
+        border-radius: 14px;
+        display: grid;
+        place-items: center;
+        color: var(--dsw-alias-label-tertiary);
+      }
+      .log {
+        margin-top: 20px;
+        font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+        color: var(--dsw-alias-label-secondary);
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- 侧栏：按 2.x 的真实结构摆（wtg9ga_newSessionRow + GAkraW_* 树） -->
+    <div class="wtg9ga_newSessionRow"><button class="dcu-sb-row dcu-sb-new-session-row">新会话</button></div>
+    <div class="GAkraW_root">
+      <div class="GAkraW_sectionHeader"><span class="GAkraW_sectionLabel GAkraW_wide">工作区</span></div>
+      <div class="GAkraW_listArea"><div class="GAkraW_treeBody"><div class="GAkraW_list" role="tree">
+        <div class="dcu-ws-section"><span class="dcu-ws-section-label">QHR</span></div>
+        <div class="GAkraW_groupSection">
+          <div class="wnFoaW_projectRow" data-row-key="workspace:qhr" role="treeitem" aria-expanded="true"><span class="wnFoaW_title">QHR问题处理</span></div>
+          <div class="wnFoaW_sessionRow" data-row-key="session:s1" role="treeitem"><span class="wnFoaW_title">审批流卡住排查</span><span class="wnFoaW_time">刚刚</span></div>
+          <div class="wnFoaW_sessionRow" data-row-key="session:s2" role="treeitem"><span class="wnFoaW_title">工单接口 500</span><span class="wnFoaW_time">3 小时前</span></div>
+          <div class="wnFoaW_sessionRow" data-row-key="session:s3" role="treeitem"><span class="wnFoaW_title">昨天的复盘</span><span class="wnFoaW_time">昨天</span></div>
+          <div class="wnFoaW_sessionRow" data-row-key="session:s4" role="treeitem"><span class="wnFoaW_title">上周的迁移</span><span class="wnFoaW_time">5 天前</span></div>
+          <div class="wnFoaW_sessionRow" data-row-key="session:s5" role="treeitem"><span class="wnFoaW_title">很久以前</span><span class="wnFoaW_time">3 个月前</span></div>
+        </div>
+        <div class="dcu-ws-section"><span class="dcu-ws-section-label">飞书</span></div>
+        <div class="GAkraW_groupSection">
+          <div class="wnFoaW_projectRow" data-row-key="workspace:feishu" role="treeitem" aria-expanded="true"><span class="wnFoaW_title">feishu</span></div>
+          <div class="wnFoaW_sessionRow" data-row-key="session:s6" role="treeitem"><span class="wnFoaW_title">机器人回调</span><span class="wnFoaW_time">1 小时前</span></div>
+          <div class="wnFoaW_sessionRow" data-row-key="session:s7" role="treeitem"><span class="wnFoaW_title">卡片消息</span><span class="wnFoaW_time">12 天前</span></div>
+        </div>
+      </div></div></div>
+    </div>
+
+    <main class="stage">
+      <h1>dsh-plugin-dock 本地验证台</h1>
+      <p>
+        这里用假的 <code>ctx</code> 加载真实的 <code>client.js</code>：侧栏的「插件 / 更多 (7)」应当被隐藏，顶部出现可拖动、可收起、可横竖切换的插件坞。
+      </p>
+      <div class="card">工作区内容区</div>
+      <p><button id="dragtest" type="button">模拟拖动排序（把第一个 chip 拖到第三个之前）</button></p>
+      <div class="log" id="log"></div>
+    </main>
+
+    <script>
+      const log = message => {
+        document.getElementById('log').textContent += message + '\n'
+      }
+
+      // ---- 假的宿主数据 -------------------------------------------------
+      const panels = [
+        { id: 'workbench', label: '工作台', order: 10 },
+        { id: 'automation', label: '自动化任务', order: 20 },
+        { id: 'context', label: '上下文洞察', order: 30 },
+        { id: 'taskboard', label: '任务看板', order: 40 },
+        { id: 'skills', label: '技能中心', order: 50 },
+        { id: 'agents', label: '智能体', order: 60 },
+        { id: 'memory', label: '记忆系统', order: 70 },
+      ]
+
+      const workspaces = [
+        { workspaceId: 'ws-qhr', title: 'QHR 问题排查', sessionIds: ['s1', 's2'] },
+        { workspaceId: 'ws-feishu', title: '飞书集成', sessionIds: ['s3'] },
+        { workspaceId: 'ws-obsidian', title: 'Obsidian 笔记', sessionIds: [] },
+        { workspaceId: 'ws-platform', title: '中台对接', sessionIds: ['s4', 's5', 's6'] },
+      ]
+
+      const snapshotStore = () => {
+        const listeners = new Set()
+        let value
+        return {
+          get: () => value,
+          getSnapshot: () => value,
+          set: next => {
+            value = next
+            for (const fn of listeners) fn(next)
+          },
+          subscribe: fn => {
+            listeners.add(fn)
+            return () => listeners.delete(fn)
+          },
+        }
+      }
+
+      const sessionList = snapshotStore()
+      sessionList.set({ ids: ['s1', 's3'], byId: { s1: { id: 's1', retainedBy: { mainView: 1 } }, s3: { id: 's3', retainedBy: {} } } })
+      const workspaceList = snapshotStore()
+      workspaceList.set({ items: workspaces.map(w => ({ ...w })) })
+      const panelInfo = snapshotStore()
+      panelInfo.set({ activePanelId: 'taskboard' })
+
+      const selected = []
+
+      const ctx = {
+        slots: {
+          entriesOfSlot: slot => (slot === 'sidebar.panellist' ? panels.map(panel => ({ options: panel })) : []),
+          subscribe: (slot, fn) => () => {},
+        },
+        sessions: { list: sessionList },
+        workspaces: { list: workspaceList },
+        layout: {
+          panelInfo,
+          selectPanel: id => {
+            selected.push(id)
+            panelInfo.set({ activePanelId: id })
+            log('selectPanel → ' + id)
+          },
+        },
+        uiWorkspace: {
+          openWorkspace: async id => log('openWorkspace → ' + id),
+        },
+        locale: { subscribe: () => () => {} },
+        get(name) {
+          return this[name]
+        },
+      }
+
+      // ---- 假的模块加载器（和 DSH 网页端一致） --------------------------
+      window.__ModuleLoader__ = {
+        load({ id, factory }) {
+          log('module loaded: ' + id)
+          const mod = factory()
+          window.__dock = mod
+          try {
+            mod.apply(ctx)
+            log('apply ok · inject=' + JSON.stringify(mod.inject))
+          } catch (error) {
+            log('apply failed: ' + error)
+          }
+        },
+      }
+      // ---- 拖动排序冒烟测试（HTML5 drag 事件无法手点，用合成事件） -------
+      document.getElementById('dragtest').addEventListener('click', () => {
+        const chips = () => [...document.querySelectorAll('.dpd-chip[data-chip]')]
+        const before = chips().map(chip => chip.textContent).join(' | ')
+        const list = chips()
+        if (list.length < 3) {
+          log('drag test skipped: chips=' + list.length)
+          return
+        }
+        const dir = document.querySelector('.dpd')?.dataset.dir ?? 'h'
+        const from = list[0]
+        const to = list[2]
+        const a = from.getBoundingClientRect()
+        const b = to.getBoundingClientRect()
+        const fire = (target, type, x, y) =>
+          target.dispatchEvent(
+            new PointerEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              pointerId: 1,
+              isPrimary: true,
+              button: 0,
+              buttons: type === 'pointerup' ? 0 : 1,
+              clientX: x,
+              clientY: y,
+            }),
+          )
+        const startX = a.left + a.width / 2
+        const startY = a.top + a.height / 2
+        // 落在目标的「后半」，验证 after 分支（横向比 X、竖向比 Y）
+        const endX = dir === 'v' ? b.left + 10 : b.right - 2
+        const endY = dir === 'v' ? b.bottom - 2 : b.top + b.height / 2
+        fire(from, 'pointerdown', startX, startY)
+        fire(from, 'pointermove', startX + 8, startY) // 越过 4px 拖动阈值
+        fire(to, 'pointermove', endX, endY)
+        fire(to, 'pointerup', endX, endY)
+        log('drag before: ' + before)
+        log('drag after : ' + chips().map(chip => chip.textContent).join(' | '))
+        log('storage    : ' + localStorage.getItem('dsh-plugin-dock:v1'))
+      })
+    </script>
+    <script type="module" src="../client.js"></script>
+  </body>
+</html>

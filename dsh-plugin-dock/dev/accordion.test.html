@@ -1,0 +1,59 @@
+<!doctype html><meta charset="utf-8"><title>Accordion regression</title>
+<div role="tree">
+  <div class="new_groupSection" id="a"><span><div data-row-key="workspace:a" aria-expanded="true">A 分区</div></span>
+    <span><div data-row-key="session:a1" aria-selected="false">a1</div></span>
+  </div>
+  <div class="new_groupSection" id="b"><span><div data-row-key="workspace:b" aria-expanded="true">B 分区</div></span>
+    <span><div data-row-key="session:b1" aria-selected="true">b1</div></span>
+  </div>
+  <div class="new_groupSection" id="c"><span><div data-row-key="workspace:c" aria-expanded="true">C 分区</div></span>
+    <span><div data-row-key="session:c1" aria-selected="false">c1</div></span>
+  </div>
+</div>
+<script>
+// 宿主原生行为：点标题行翻转 aria-expanded，收起时子行不渲染。
+for (const row of document.querySelectorAll('[data-row-key^="workspace:"]')) {
+  const block = row.closest('.new_groupSection')
+  row.addEventListener('click', () => {
+    const open = row.getAttribute('aria-expanded') === 'true'
+    row.setAttribute('aria-expanded', open ? 'false' : 'true')
+    for (const child of block.children) {
+      if (child === row.parentElement) continue
+      child.hidden = open
+    }
+  })
+}
+const listeners = new Set()
+const byId = {a1:{id:'a1',updatedAt:Date.now()}, b1:{id:'b1',updatedAt:Date.now()}, c1:{id:'c1',updatedAt:Date.now()}}
+const ctx = {
+  slots:{entriesOfSlot:()=>[{options:{id:'test',label:'Test'}}]}, layout:{},
+  sessions:{list:{getSnapshot:()=>({byId}),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn)}}}
+}
+window.__ModuleLoader__ = {load:({factory})=>{window.__dispose = factory().apply(ctx)}}
+</script>
+<script src="../client.js"></script>
+<script>
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const check = (condition, message) => {if(!condition) throw new Error(message)}
+  const open = () => [...document.querySelectorAll('[data-row-key^="workspace:"]')]
+    .filter(row => row.getAttribute('aria-expanded') === 'true')
+    .map(row => row.getAttribute('data-row-key').slice('workspace:'.length))
+  await wait(1600)
+  check(open().join() === 'b', `首屏应只留当前会话所在分区，实际 ${open().join() || '全收起'}`)
+  const aRow = document.querySelector('[data-row-key="workspace:a"]')
+  aRow.click()
+  await wait(700)
+  check(open().join() === 'a', `点开 A 后应只留 A，实际 ${open().join() || '全收起'}`)
+  const cRow = document.querySelector('[data-row-key="workspace:c"]')
+  cRow.click()
+  await wait(700)
+  check(open().join() === 'c', `点开 C 后应只留 C，实际 ${open().join() || '全收起'}`)
+  // 再点自己 = 收起自己，不应把别人顺手打开。
+  cRow.click()
+  await wait(700)
+  check(open().join() === '', `收自己后应全收起，实际 ${open().join() || '全收起'}`)
+  document.body.dataset.test = 'PASS'
+  window.__dispose?.()
+})().catch(error => {document.body.dataset.test = 'FAIL';document.body.dataset.error = error.message})
+</script>

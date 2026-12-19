@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dock layout regression</title>
+<body data-test="RUNNING">
+<script>
+const panels = Array.from({length:18}, (_, i) => ({id:`p${i}`, label:`插件 ${i + 1}`, order:i}))
+let selected
+const ctx = {slots:{entriesOfSlot:()=>panels.map(options=>({options}))},layout:{selectPanel:id=>{selected=id}}}
+localStorage.setItem('dsh-plugin-dock:v1', JSON.stringify({collapsed:false,dir:'v',limit:4,pos:{left:innerWidth - 90,top:12},hideNav:false}))
+window.__ModuleLoader__ = {load:({factory})=>factory().apply(ctx)}
+</script>
+<script src="../client.js"></script>
+<script>
+setTimeout(() => {
+  const failures = []
+  const q = selector => document.querySelector(selector)
+  const check = (ok, message) => {if(!ok) failures.push(message)}
+  const action = (name, value) => q(`[data-act="${name}"]${value === undefined ? '' : `[data-value="${value}"]`}`)?.click()
+  const count = () => document.querySelectorAll('.dpd-chips .dpd-chip').length
+  const bounds = selector => q(selector)?.getBoundingClientRect()
+  try {
+    check(count() === 4 && q('.dpd-chip').dataset.act === 'new', 'numeric mode must include New Session')
+    check(q('[data-act="more"]')?.textContent.trim() === '15', 'overflow count must match actual hidden plugins')
+    action('more')
+    check(q('[data-act="more-pick"]')?.dataset.id === 'p3', 'overflow starts immediately after visible plugins')
+    action('more-pick')
+    check(selected === 'p3', 'hidden plugin remains clickable')
+    action('opts')
+    const right = bounds('.dpd-menu'), dock = bounds('.dpd')
+    check(right && right.right <= dock.left && right.left >= 0, 'right-edge settings must flip left')
+    action('limit', 99)
+    check(count() === 19 && !q('[data-act="more"]'), 'vertical All must display every entry')
+    const chips = q('.dpd-chips')
+    check(chips.scrollHeight > chips.clientHeight && getComputedStyle(chips).overflowY === 'auto' && bounds('.dpd').bottom <= innerHeight, 'tall vertical dock must scroll within viewport')
+    action('opts')
+    action('reset')
+    action('opts')
+    check(bounds('.dpd-menu')?.left >= bounds('.dpd').right, 'settings should still open right when space allows')
+    action('dir','h')
+    check(count() === 19 && !q('[data-act="more"]'), 'horizontal All must display every entry')
+  } catch (error) { failures.push(error.message) }
+  document.body.dataset.test = failures.length ? 'FAIL' : 'PASS'
+  if (failures.length) document.body.dataset.error = failures.join('; ')
+}, 450)
+</script>

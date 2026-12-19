@@ -1,0 +1,71 @@
+<!doctype html><meta charset="utf-8"><title>Date perf regression</title>
+<div role="tree">
+  <div class="new_groupSection" id="bulk">
+    <span><div data-row-key="workspace:bulk" aria-expanded="true">大会话量工作区</div></span>
+  </div>
+</div>
+<script>
+// 这些夹具只测日期分组/分页，先关掉手风琴，免得首屏把工作区收起。
+localStorage.setItem('dsh-plugin-dock:v1', JSON.stringify({accordion:false,recentOnly:false}))
+const today = new Date()
+const date = minus => new Date(today.getFullYear(), today.getMonth(), today.getDate() - minus, 12)
+const ROWS = 300
+const byId = {}
+const block = document.getElementById('bulk')
+for (let i = 0; i < ROWS; i++) {
+  byId[`p${i}`] = {id: `p${i}`, updatedAt: +date(i % 40)}
+  const wrapper = document.createElement('span')
+  const row = document.createElement('div')
+  row.dataset.rowKey = `session:p${i}`
+  const title = document.createElement('span')
+  title.className = 'fixture_title'
+  title.textContent = `会话 ${i}`
+  row.append(title)
+  wrapper.append(row)
+  block.append(wrapper)
+}
+const listeners = new Set()
+const ctx = {
+  slots:{entriesOfSlot:()=>[{options:{id:'test',label:'Test'}}]}, layout:{},
+  sessions:{list:{getSnapshot:()=>({byId}),subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn)}}}
+}
+window.__ModuleLoader__ = {load:({factory})=>{window.__dispose = factory().apply(ctx)}}
+</script>
+<script src="../client.js"></script>
+<script>
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const check = (condition, message) => {if(!condition) throw new Error(message)}
+  const heads = () => [...block.querySelectorAll('.dpd-date-head')]
+  const loader = () => block.querySelector('.dpd-date-loader')
+  await wait(1200)
+  const before = heads()
+  check(before.length === 40, `expected 40 date folders, got ${before.length}`)
+  check(before.every(head => head.parentElement === block), 'date folders were not inserted into the workspace block')
+  check(loader() === null, 'fully rendered workspace should not offer a loader')
+  check(block.querySelectorAll('[data-row-key^="session:"]').length === ROWS, 'rows were dropped')
+  // 标题重命名 = 行内文本被替换：不能重建分组，也不能丢节点。
+  const started = performance.now()
+  const titles = [...block.querySelectorAll('.fixture_title')]
+  for (let round = 0; round < 40; round++) {
+    for (const title of titles) {
+      const next = document.createElement('span')
+      next.className = 'fixture_title'
+      next.textContent = title.textContent
+      title.replaceWith(next)
+      title.textContent = next.textContent
+    }
+    listeners.forEach(fn => fn())
+  }
+  const burst = performance.now() - started
+  await wait(1200)
+  const after = heads()
+  check(after.length === 40, 'date folders changed after rename churn')
+  check(after.every((head, i) => head === before[i]), 'title churn rebuilt the date folders')
+  check(block.querySelectorAll('[data-row-key^="session:"]').length === ROWS, 'rows were dropped after churn')
+  check(burst < 1500, `rename churn took too long: ${burst.toFixed(0)}ms`)
+  document.body.dataset.test = 'PASS'
+  document.body.dataset.burst = String(Math.round(burst))
+  window.__dispose?.()
+})().catch(error => {document.body.dataset.test = 'FAIL';document.body.dataset.error = error.message})
+</script>
