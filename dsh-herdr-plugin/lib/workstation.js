@@ -23,7 +23,7 @@ const str = (v, max = 20000) => (v == null ? '' : String(v).trim().slice(0, max)
 
 export function createWorkstationService(deps = {}) {
   const {
-    cli, server, ledger, watcher, logger, resolveCwd,
+    cli, server, ledger, watcher, logger, resolveCwd, boards = null,
     autoTrust = true,
     preamble = '',
     getTemplate = (id) => getTeamTemplate(id),
@@ -137,6 +137,21 @@ export function createWorkstationService(deps = {}) {
     const templateId = template?.id || str(args.template, 48) || null;
     const focus = args.focus === true;
 
+    const autoBoardTasks = (list) => list.filter((l) => String(l.prompt || '').trim()).map((l) => {
+      const first = String(l.prompt).trim().split(/\r?\n/)[0].slice(0, 80);
+      return { key: `slot-${l.slot}`, title: `${l.role || slotLabel(l.slot)} · ${first}`.slice(0, 120), description: String(l.prompt).trim(), ownerSlot: l.slot, owns: [], acceptance: [], dependsOn: [] };
+    });
+    const isPlainObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
+    const boardOptions = boards ? {
+      contract: isPlainObject(args.contract) ? args.contract : {},
+      tasks: Array.isArray(args.tasks) ? args.tasks : autoBoardTasks(leaves),
+    } : null;
+    if (boards) {
+      // Invalid board drafts are programmer/caller mistakes: reject before any
+      // Herdr workspace exists, preserving the coded error for tool/API callers.
+      boards.validateDraft({ title, cwd: baseCwd, objective, members: leaves, contract: boardOptions.contract, tasks: boardOptions.tasks });
+    }
+
     const ensured = await ensureServer(true);
     if (!ensured.ok) return fail(ensured.reason);
 
@@ -245,25 +260,27 @@ export function createWorkstationService(deps = {}) {
       }
     }
 
-    // Shared brief: custom markdown wins; otherwise generate the standard one.
+    // Shared brief: with a board the brief is rendered by BoardService; without
+    // one keep the existing standalone draft/write path for backward compatibility.
     let briefPath = null;
-    let briefContent = null;
     const customBrief = typeof args.brief === 'string' && args.brief.trim() ? args.brief : null;
-    try {
-      briefContent = customBrief || draftBrief({
-        title,
-        objective,
-        cwd: baseCwd,
-        template: templateId || '',
-        panes: recordPanes.map((p) => ({
-          slot: p.slot, role: p.role, kind: p.kind, cwd: p.cwd, prompt: p.prompt,
-        })),
-        createdAt: Date.now(),
-      });
-      briefPath = await writeBrief(briefContent, { dir: briefDir, prefix: 'team' });
-    } catch (e) {
-      briefPath = null;
-      warnings.push('写入共同 brief 失败：' + ((e && e.message) || String(e)));
+    if (!boards) {
+      try {
+        const briefContent = customBrief || draftBrief({
+          title,
+          objective,
+          cwd: baseCwd,
+          template: templateId || '',
+          panes: recordPanes.map((p) => ({
+            slot: p.slot, role: p.role, kind: p.kind, cwd: p.cwd, prompt: p.prompt,
+          })),
+          createdAt: Date.now(),
+        });
+        briefPath = await writeBrief(briefContent, { dir: briefDir, prefix: 'team' });
+      } catch (e) {
+        briefPath = null;
+        warnings.push('写入共同 brief 失败：' + ((e && e.message) || String(e)));
+      }
     }
 
     const station = ledger.createWorkstation({
@@ -282,6 +299,24 @@ export function createWorkstationService(deps = {}) {
       briefPath,
       objective,
     });
+    if (boards) {
+      try {
+        const createdBoard = await boards.createTeam({
+          id: station.id, title, cwd: baseCwd, objective, template: templateId, workspaceId, tabId,
+          members: recordPanes.map((p) => ({
+            slot: p.slot, role: p.role, kind: p.kind, cwd: p.cwd, paneId: p.paneId, agentName: p.agentName,
+          })),
+          brief: customBrief || undefined,
+          ...boardOptions,
+        });
+        briefPath = createdBoard.board.briefPath;
+        ledger.updateWorkstation(station.id, { briefPath });
+      } catch (e) {
+        warnings.push('创建团队板失败');
+        try { ledger.closeWorkstation(station.id); } catch { /* best effort */ }
+        return rollback('创建团队板失败：' + ((e && e.message) || String(e)));
+      }
+    }
     // Keep prompt text working-local only (persisted tasks already hold it);
     // pane records in the workstation stay compact.
     const panes = station.panes;
@@ -289,6 +324,13 @@ export function createWorkstationService(deps = {}) {
     const briefNote = () => (briefPath
       ? `团队协作 brief：${briefPath}\n开工前请先阅读该文件，遵守其中的角色分工、边界与共同约定。\n\n`
       : '');
+    const boardForPrompt = boards ? (await boards.show(station.id)).board : null;
+    const boardPromptNote = (pane) => {
+      if (!boardForPrompt) return '';
+      const mine = (boardForPrompt.tasks || []).filter((t) => t.owner === pane.slot);
+      const taskLines = mine.length ? mine.map((t) => `- ${t.id} ${t.title}（${t.status}）`).join('\n') + '\n' : '';
+      return `团队板：${station.id}\n你是 ${slotLabel(pane.slot)}（${pane.role}，负责人栏位名 --as ${pane.slot}）。\n${taskLines}先读团队 brief 和契约，用 herdr-team task claim ${station.id} <taskId> --as ${pane.slot} 认领你的任务；提交前用 herdr-team evidence add 记录证据。\n\n`;
+    };
 
     let anyPrompted = false;
     for (let i = 0; i < recordPanes.length; i++) {
@@ -311,7 +353,7 @@ export function createWorkstationService(deps = {}) {
       pane.taskId = task.id;
       ledger.updateWorkstation(station.id, { panes });
       try {
-        await cli.prompt(pane.paneId, composePrompt(prefix, briefNote() + source.prompt));
+        await cli.prompt(pane.paneId, composePrompt(prefix, (boards ? boardPromptNote(pane) : '') + briefNote() + source.prompt));
         ledger.transition(task.id, 'working', { lastAgentStatus: null });
         pane.prompted = true;
         pane.promptError = null;
@@ -572,7 +614,16 @@ export function createWorkstationService(deps = {}) {
       panes,
       tasks,
     };
-    return { ...material, text: formatSummaryText({ ws, panes, tasks }) };
+    let text = formatSummaryText({ ws, panes, tasks });
+    if (boards) {
+      try {
+        const teamSummary = await boards.summarize(ws.id);
+        if (teamSummary?.text) text += '\n\n---\n\n' + teamSummary.text;
+      } catch (e) {
+        if (!e || e.code !== 'BOARD_NOT_FOUND') log('warn', '[herdr] board summarize failed: ' + ((e && e.message) || e));
+      }
+    }
+    return { ...material, text };
   }
 
   async function close(args = {}, { sid } = {}) {
@@ -601,7 +652,12 @@ export function createWorkstationService(deps = {}) {
       }
     }
     ledger.closeWorkstation(ws.id);
-    return { closed: true, workstationId: ws.id, workspaceId: ws.workspaceId };
+    const warnings = [];
+    if (boards) {
+      try { await boards.closeTeam(ws.id, { actor: { kind: 'lead' } }); }
+      catch (e) { if (e.code !== 'BOARD_NOT_FOUND') warnings.push('关闭团队板警告：' + ((e && e.message) || String(e))); }
+    }
+    return { closed: true, workstationId: ws.id, workspaceId: ws.workspaceId, ...(warnings.length ? { warnings } : {}) };
   }
 
   return { create, list, close, message, broadcast, summarize };
