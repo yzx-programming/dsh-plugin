@@ -751,65 +751,602 @@ window.__ModuleLoader__.load({
     }
 
     // ------------------------------------------------------------ toolview 任务卡
-    // tool.call.toolview 按工具名 keyed。防御性提取调用数据，渲染任务卡片。
+    // DSH 的 tool.call.toolview 槽位按 toolName keyed，传入的是 ToolCallOwnerProps：
+    // phase=preparing|start|result，block 为调用块 / ToolResultNode，结果文本在
+    // block.content 里，不是旧版的 node.call.result。适配层只做纯数据归一化，
+    // HerdrToolView 只负责把模型画成紧凑卡片（默认折叠）。
     function openPanel() {
       try { if (RUNTIME && RUNTIME.layout && typeof RUNTIME.layout.selectPanel === 'function') RUNTIME.layout.selectPanel(PANEL_ID); } catch (e) {}
     }
-    function HerdrToolView(props) {
-      try {
-        var p = props || {};
-        var call = p.node && p.node.call ? p.node.call : (p.call || p.toolCall || p.node || p);
-        var name = call.name || p.name || 'herdr';
-        var args = call.args || call.input || call.arguments || p.args || {};
-        var result = call.result || call.output || p.result || p.output;
-        if (typeof result === 'string') { try { result = JSON.parse(result); } catch (e) { result = { text: result }; } }
-        result = result || {};
-        var status = call.status || p.status || (result.dispatched === false ? 'failed' : (result.taskId ? 'working' : 'unknown'));
-        var target = result.target || args.target || '';
-        var rows = [];
-        if (name === 'herdr_dispatch') {
-          rows.push(['任务', args.title || (args.prompt || '').slice(0, 60) || '']);
-          rows.push(['目标', target || '新建隔离 workspace']);
-          rows.push(['类型', args.kind || 'claude']);
-          if (result.taskId) rows.push(['任务 id', result.taskId]);
-          if (result.reason) rows.push(['说明', result.reason]);
-        } else if (name === 'herdr_tasks') {
-          var tasks = result.tasks || [];
-          rows.push(['任务数', String(tasks.length)]);
-        } else if (name === 'herdr_agents') {
-          rows.push(['agent 数', String((result.agents || []).length)]);
-        } else if (name === 'herdr_workstation') {
-          rows.push(['动作', args.action || '']);
-          if (result.workstationId) rows.push(['工位', result.workstationId]);
-          if (result.created) rows.push(['结果', '已创建工位']);
-          if (result.closed) rows.push(['结果', '已关闭工位']);
-          var wsText = result.text || result.reason || result.error || '';
-          if (!wsText && result.content && result.content[0]) wsText = result.content[0].text || '';
-          if (wsText) rows.push(['说明', String(wsText).slice(0, 600)]);
-        } else if (name === 'herdr_board') {
-          if (result && result.text) rows.push(['团队板', String(result.text).slice(0, 240)]);
-        } else {
-          rows.push(['结果', typeof result === 'object' ? JSON.stringify(result).slice(0, 200) : String(result)]);
-        }
-        return h('div', { style: { border: '1px solid ' + C.border, borderRadius: 8, padding: 12, background: C.panel, margin: '4px 0' } },
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 } },
-            h('span', { style: { fontSize: 13, fontWeight: 600, color: C.text } }, 'Herdr · ' + name),
-            h(Badge, { status: status }),
-            h('div', { style: { flex: 1 } }),
-            h(Btn, { onClick: openPanel }, '打开面板'),
-          ),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-            rows.map(function (r, i) {
-              return h('div', { key: i, style: { display: 'flex', gap: 8, fontSize: 12 } },
-                h('span', { style: { color: C.dim, minWidth: 64 } }, r[0]),
-                h('span', { style: { color: C.text, wordBreak: 'break-word' } }, r[1]),
-              );
-            }),
-          ),
-        );
-      } catch (e) {
-        return h('div', { style: { fontSize: 12, color: C.dim, padding: 8 } }, 'Herdr 工具调用');
+    var HC = {
+      border: 'var(--dsw-alias-border-l2, rgba(128,128,128,.30))',
+      borderSoft: 'var(--dsw-alias-border-l1, rgba(128,128,128,.18))',
+      card: 'var(--dsw-alias-card-fill, var(--dsw-alias-bg-layer-1, rgba(128,128,128,.07)))',
+      inset: 'var(--dsw-alias-bg-layer-2, rgba(128,128,128,.08))',
+      text: 'var(--dsw-alias-label-primary, #e6e8ee)',
+      dim: 'var(--dsw-alias-label-secondary, #9aa3b2)',
+      faint: 'var(--dsw-alias-label-tertiary, #8b949e)',
+      accent: 'var(--dsw-alias-brand-primary, #5b9dff)',
+      ok: 'var(--dsw-alias-state-success-primary, #3fb950)',
+      error: 'var(--dsw-alias-state-error-primary, #f85149)',
+      warn: 'var(--dsw-alias-state-warn-primary, #d29922)',
+      mono: 'var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace)',
+    };
+    var HC_TONES = {
+      preparing: { fg: HC.faint, bg: 'rgba(139,148,158,.12)', border: 'rgba(139,148,158,.28)' },
+      running: { fg: HC.accent, bg: 'rgba(91,157,255,.12)', border: 'rgba(91,157,255,.32)' },
+      ok: { fg: HC.ok, bg: 'rgba(63,185,80,.11)', border: 'rgba(63,185,80,.30)' },
+      error: { fg: HC.error, bg: 'rgba(248,81,73,.11)', border: 'rgba(248,81,73,.32)' },
+      confirm: { fg: HC.warn, bg: 'rgba(210,153,34,.12)', border: 'rgba(210,153,34,.34)' },
+      warn: { fg: HC.warn, bg: 'rgba(210,153,34,.12)', border: 'rgba(210,153,34,.34)' },
+      cancelled: { fg: HC.faint, bg: 'rgba(139,148,158,.10)', border: 'rgba(139,148,158,.26)' },
+    };
+    var HC_TOOL_META = {
+      herdr_dispatch: { label: '分派任务', glyph: '派' },
+      herdr_agents: { label: 'Agent 名册', glyph: '员' },
+      herdr_tasks: { label: '任务账本', glyph: '任' },
+      herdr_read: { label: '读取输出', glyph: '读' },
+      herdr_respond: { label: '发送响应', glyph: '答' },
+      herdr_server: { label: 'Herdr 服务', glyph: '服' },
+      herdr_workstation: { label: '团队工位', glyph: '位' },
+      herdr_board: { label: '团队板', glyph: '板' },
+    };
+    var HC_WORKSTATION_ACTIONS = {
+      create: '创建工位', list: '工位列表', templates: '工位模板', close: '关闭工位',
+      message: '发送消息', broadcast: '广播工位', summarize: '汇总工位',
+    };
+    var HC_BOARD_ACTIONS = {
+      show: '查看团队板', closeout: '收口材料', contract_set: '更新契约', task_add: '添加任务',
+      task_update: '更新任务', task_accept: '验收任务', task_reject: '退回任务',
+      decision_add: '记录决策', evidence_add: '记录证据',
+    };
+    var HC_STATUS_TEXT = {
+      preparing: '准备调用', running: '进行中', ok: '已完成', error: '失败',
+      confirm: '待确认', warn: '注意', cancelled: '已取消',
+    };
+
+    function hcObj(v) { return v && typeof v === 'object' && !Array.isArray(v); }
+    function hcStr(v, max) {
+      if (v == null) return '';
+      var s;
+      if (typeof v === 'string') s = v;
+      else if (typeof v === 'number' || typeof v === 'boolean') s = String(v);
+      else { try { s = JSON.stringify(v); } catch (e) { s = String(v); } }
+      return max && s.length > max ? s.slice(0, max) + '…' : s;
+    }
+    function hcClip(s, max) {
+      s = String(s == null ? '' : s);
+      return max && s.length > max ? s.slice(0, max) + '…' : s;
+    }
+    function hcOneLine(v, max) {
+      return hcClip(hcStr(v).replace(/\s+/g, ' ').trim(), max || 180);
+    }
+    function hcFirstLine(v, max) {
+      var lines = hcStr(v).split(/\r?\n/);
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].replace(/^\s*(?:#{1,6}\s*|[-*+]\s+|\d+[.)]\s+)/, '').trim();
+        if (line) return hcClip(line, max || 160);
       }
+      return '';
+    }
+    function hcAddFact(facts, key, value, max) {
+      if (value == null) return;
+      var s = hcStr(value, max || 320).trim();
+      if (!s) return;
+      facts.push([key, s]);
+    }
+    function hcLooksConfirm(text) {
+      return /需要用户确认|请先用\s*ask_user_question|未经用户同意不得/.test(hcStr(text));
+    }
+    function hcLooksCancelled(text) {
+      return /用户已?取消|取消操作|\bcancelled\b/i.test(hcStr(text));
+    }
+    function hcFirstLineLooksFailure(first) {
+      if (!first) return false;
+      if (/^\[[A-Z][A-Z0-9_]*\]/.test(first)) return true;
+      if (/^(?:需要|未知 action|团队板服务不可用|部分发送成功)/.test(first)) return true;
+      if (/(?:失败|不可用|未找到|不存在|不允许|拒绝)[：:！!。]?$/.test(first)) return true;
+      return false;
+    }
+    function hcExtractArgs(block, props) {
+      block = hcObj(block) ? block : {};
+      var rawArgs = block.args;
+      var parsed = null;
+      var argsRaw = '';
+      if (typeof rawArgs === 'string') {
+        argsRaw = rawArgs;
+        try { var fromArgs = JSON.parse(rawArgs); if (hcObj(fromArgs)) parsed = fromArgs; } catch (e) { /* 部分 JSON */ }
+        rawArgs = null;
+      }
+      if (block.call && typeof block.call.argsRaw === 'string') argsRaw = block.call.argsRaw;
+      if (block.argsRaw && typeof block.argsRaw === 'string') argsRaw = block.argsRaw;
+      if (argsRaw && !parsed) {
+        try { var fromRaw = JSON.parse(argsRaw); if (hcObj(fromRaw)) parsed = fromRaw; } catch (e) { /* 流式片段可能来不及闭合 */ }
+      }
+      var args = Object.assign({}, parsed || {}, hcObj(rawArgs) ? rawArgs : {});
+      if (!Object.keys(args).length && props && hcObj(props.args)) args = props.args;
+      return { args: args, argsRaw: argsRaw };
+    }
+    function hcExtractResult(block, props) {
+      block = hcObj(block) ? block : {};
+      props = hcObj(props) ? props : {};
+      var rawText = '';
+      var content = block.content;
+      if (Array.isArray(content)) {
+        var parts = [];
+        for (var i = 0; i < content.length; i++) {
+          var item = content[i];
+          if (typeof item === 'string') parts.push(item);
+          else if (item && item.type === 'text' && typeof item.text === 'string') parts.push(item.text);
+        }
+        rawText = parts.join('\n');
+      } else if (typeof content === 'string') {
+        rawText = content;
+      }
+      if (!rawText && typeof block.text === 'string') rawText = block.text;
+      if (!rawText && typeof block.output === 'string') rawText = block.output;
+      if (!rawText && typeof props.output === 'string') rawText = props.output;
+      var structured = null;
+      if (hcObj(block.result)) structured = block.result;
+      else if (typeof block.result === 'string' && !rawText) rawText = block.result;
+      if (!structured && rawText) {
+        var trimmed = rawText.trim();
+        if (trimmed.charAt(0) === '{' || trimmed.charAt(0) === '[') {
+          try {
+            var parsed = JSON.parse(trimmed);
+            if (hcObj(parsed)) structured = parsed;
+          } catch (e) { /* 正常的人类可读输出 */ }
+        }
+      }
+      var errorText = '';
+      if (block.error != null) {
+        if (typeof block.error === 'string') errorText = block.error;
+        else if (hcObj(block.error)) errorText = hcStr(block.error.reason || block.error.message || block.error.code || '', 400);
+      }
+      if (!errorText && hcObj(structured) && structured.error) errorText = hcStr(structured.error, 400);
+      if (!errorText && block.isError) errorText = rawText;
+      return {
+        rawText: rawText,
+        isError: block.isError === true || !!errorText,
+        errorText: errorText,
+        structured: structured,
+      };
+    }
+    function hcLabel(name, args, phase, text) {
+      var meta = HC_TOOL_META[name];
+      if (name === 'herdr_workstation') {
+        var wa = hcStr(args.action).trim();
+        if (wa && HC_WORKSTATION_ACTIONS[wa]) return HC_WORKSTATION_ACTIONS[wa];
+        if (phase === 'result') {
+          if (/已创建工位|创建工位失败/.test(text)) return '创建工位';
+          if (/已关闭工位|关闭工位失败/.test(text)) return '关闭工位';
+          if (/已发送给工位|消息发送失败/.test(text)) return '发送消息';
+          if (/已广播给工位|广播失败|部分发送成功/.test(text)) return '广播工位';
+          if (/收尾|汇总|汇总结果|暂无进行中的工位/.test(text)) return '汇总工位';
+          if (/^[-*\s]*[^\n]*·\s*[^\n]*（(?:claude|codex|gemini|qwen|pi)）/.test(text)) return '工位列表';
+        }
+        return '团队工位';
+      }
+      if (name === 'herdr_board') {
+        var ba = hcStr(args.action).trim();
+        if (ba && HC_BOARD_ACTIONS[ba]) return HC_BOARD_ACTIONS[ba];
+        if (phase === 'result') return '查看团队板';
+        return '团队板';
+      }
+      return meta ? meta.label : (name && name !== 'herdr' ? name : 'Herdr 工具');
+    }
+    function hcArgFacts(name, args, facts) {
+      if (name === 'herdr_dispatch') {
+        hcAddFact(facts, '标题', hcOneLine(args.title || '', 160) || hcOneLine(args.prompt || '', 120));
+        hcAddFact(facts, '目标', args.target || '新建隔离 workspace');
+        hcAddFact(facts, '引擎', args.kind);
+        hcAddFact(facts, '目录', hcClip(args.cwd, 300));
+        hcAddFact(facts, '首条任务', hcClip(args.prompt, 600));
+      } else if (name === 'herdr_agents') {
+        hcAddFact(facts, '范围', '当前 Herdr 管理的 agent');
+      } else if (name === 'herdr_tasks') {
+        hcAddFact(facts, '筛选', args.activeOnly === true ? '仅活跃任务' : '全部任务');
+      } else if (name === 'herdr_read') {
+        hcAddFact(facts, '目标', args.target);
+        hcAddFact(facts, '来源', args.source || '默认');
+        hcAddFact(facts, '行数', args.lines != null ? String(args.lines) : '');
+      } else if (name === 'herdr_respond') {
+        hcAddFact(facts, '目标', args.target);
+        if (Array.isArray(args.keys)) hcAddFact(facts, '按键', args.keys.join(' '));
+        hcAddFact(facts, '文本', hcClip(args.text, 500));
+      } else if (name === 'herdr_server') {
+        hcAddFact(facts, '动作', args.action || 'status');
+      } else if (name === 'herdr_workstation') {
+        hcAddFact(facts, '工位', args.workstationId);
+        hcAddFact(facts, '标题', hcClip(args.title, 160));
+        hcAddFact(facts, '目录', hcClip(args.cwd, 300));
+        hcAddFact(facts, '模板', args.template);
+        hcAddFact(facts, '布局', args.layoutPreset);
+        hcAddFact(facts, '栏位', args.slot);
+        hcAddFact(facts, '目标', hcClip(args.objective, 500));
+        hcAddFact(facts, '消息', hcClip(args.text, 500));
+        if (Array.isArray(args.tasks)) hcAddFact(facts, '初始任务', args.tasks.length + ' 项');
+        if (hcObj(args.contract)) hcAddFact(facts, '契约字段', Object.keys(args.contract).join('、'));
+      } else if (name === 'herdr_board') {
+        hcAddFact(facts, '团队', args.workstationId);
+        hcAddFact(facts, '任务', args.taskId);
+        hcAddFact(facts, '标题', hcClip(args.title, 160));
+        hcAddFact(facts, '负责人', args.ownerSlot);
+        if (Array.isArray(args.owns)) hcAddFact(facts, '占用范围', args.owns.join('、'));
+        if (Array.isArray(args.dependsOn)) hcAddFact(facts, '依赖', args.dependsOn.join('、'));
+        hcAddFact(facts, '结论', hcClip(args.conclusion, 500));
+        hcAddFact(facts, '说明', hcClip(args.reason || args.note || args.description, 500));
+        if (Array.isArray(args.files)) hcAddFact(facts, '证据文件', args.files.join('、'));
+        if (Array.isArray(args.commits)) hcAddFact(facts, '提交', args.commits.join('、'));
+        if (Array.isArray(args.checks)) hcAddFact(facts, '检查项', args.checks.length + ' 项');
+      } else {
+        var keys = Object.keys(args).filter(function (k) { return k !== 'confirmed'; });
+        if (keys.length) {
+          var preview = {};
+          keys.slice(0, 8).forEach(function (k) { preview[k] = args[k]; });
+          hcAddFact(facts, '参数', hcClip(JSON.stringify(preview), 500));
+        }
+      }
+    }
+
+    function buildHerdrCard(phaseOrProps, blockArg, toolNameArg) {
+      var p = hcObj(phaseOrProps) ? phaseOrProps : (arguments.length >= 4 && hcObj(arguments[3]) ? arguments[3] : {});
+      var phase = typeof phaseOrProps === 'string' ? phaseOrProps : (p.phase || 'preparing');
+      var block = hcObj(blockArg) ? blockArg : (hcObj(p.block) ? p.block : {});
+      var name = hcStr(toolNameArg || p.toolName || block.name || (block.call && block.call.name) || 'herdr').trim() || 'herdr';
+      var extracted = hcExtractArgs(block, p);
+      var args = extracted.args || {};
+      var isResult = phase === 'result';
+      var res = isResult ? hcExtractResult(block, p) : { rawText: '', isError: false, errorText: '', structured: null };
+      var text = res.rawText || '';
+      var label = hcLabel(name, args, phase, text);
+      var meta = HC_TOOL_META[name] || { label: label, glyph: name.indexOf('herdr_') === 0 ? 'H' : 'H' };
+      var facts = [];
+      var model = {
+        toolName: name, label: label, title: 'Herdr · ' + label, glyph: meta.glyph || 'H',
+        phase: phase, status: phase === 'start' ? 'running' : 'preparing',
+        statusText: phase === 'start' ? HC_STATUS_TEXT.running : HC_STATUS_TEXT.preparing,
+        summary: phase === 'start' ? '正在执行…' : '准备调用…',
+        facts: facts, rawText: text, rawArgs: extracted.argsRaw || (Object.keys(args).length ? JSON.stringify(args, null, 2) : ''),
+        args: args, canOpen: true,
+      };
+      hcArgFacts(name, args, facts);
+
+      if (!isResult) {
+        if (name === 'herdr_dispatch') {
+          var preTitle = hcOneLine(args.title || args.prompt || '', 100);
+          model.summary = (preTitle || '分派任务') + ' → ' + (hcOneLine(args.target || '', 64) || '新建隔离 workspace');
+        } else if (name === 'herdr_read') {
+          model.summary = '读取 ' + (hcOneLine(args.target || '', 80) || '目标 pane') + (args.source ? ' · ' + args.source : '');
+        } else if (name === 'herdr_respond') {
+          model.summary = '向 ' + (hcOneLine(args.target || '', 80) || '目标 pane') + ' 发送响应';
+        } else if (name === 'herdr_agents') {
+          model.summary = '正在读取 Herdr agent 名册…';
+        } else if (name === 'herdr_tasks') {
+          model.summary = '正在读取任务账本…';
+        } else if (name === 'herdr_server') {
+          model.summary = 'Herdr 服务 · ' + (hcOneLine(args.action || 'status', 40));
+        } else if (name === 'herdr_workstation') {
+          model.summary = label + (args.workstationId ? ' · ' + hcOneLine(args.workstationId, 40) : '') + (args.title ? ' · ' + hcOneLine(args.title, 80) : '');
+        } else if (name === 'herdr_board') {
+          model.summary = label + (args.workstationId ? ' · 团队 ' + hcOneLine(args.workstationId, 48) : '') + (args.taskId ? ' · ' + hcOneLine(args.taskId, 32) : '');
+        } else {
+          model.summary = phase === 'start' ? '正在执行…' : '准备调用…';
+        }
+        hcAddFact(facts, '工具', name);
+        model.summary = hcOneLine(model.summary, 180);
+        return model;
+      }
+
+      // ---------------- result 阶段
+      var structured = hcObj(res.structured) ? res.structured : null;
+      function finish(status, statusText, summary) {
+        model.status = status;
+        model.statusText = statusText || HC_STATUS_TEXT[status] || status;
+        model.summary = hcOneLine(summary || '', 180) || '执行完成（无文本输出）';
+        if (res.errorText) hcAddFact(facts, '错误', hcClip(res.errorText, 500));
+        hcAddFact(facts, '工具', name);
+        return model;
+      }
+      function failureSummary() {
+        return hcOneLine(res.errorText, 170) || hcFirstLine(text, 170) || '执行失败';
+      }
+      if (res.isError) {
+        return finish('error', '失败', failureSummary());
+      }
+      if (hcLooksConfirm(text)) {
+        return finish('confirm', '待确认', '需要用户确认后才会执行');
+      }
+
+      if (name === 'herdr_dispatch') {
+        var dispatched = null, taskId = '', target = '', reason = '';
+        if (structured && (structured.dispatched != null || structured.taskId != null || structured.reason != null)) {
+          if (structured.dispatched != null) dispatched = structured.dispatched === true;
+          taskId = hcStr(structured.taskId).trim();
+          target = hcStr(structured.target).trim();
+          reason = hcStr(structured.reason).trim();
+        }
+        var m = text.match(/^dispatched\s+(\S+)\s+->\s+(\S+)/im);
+        if (m) { dispatched = true; taskId = m[1]; target = m[2]; }
+        var nm = text.match(/^not dispatched:\s*([\s\S]*)$/im);
+        if (nm) { dispatched = false; reason = nm[1].trim(); }
+        if (dispatched === true) {
+          if (taskId) hcAddFact(facts, '任务 id', taskId);
+          if (target) hcAddFact(facts, '目标', target);
+          return finish('ok', '已分派', (taskId || '任务') + (target ? ' → ' + target : ' 已分派'));
+        }
+        if (dispatched === false) {
+          var dReason = reason || hcFirstLine(text, 170) || '未分派';
+          return finish(hcLooksCancelled(dReason) ? 'cancelled' : 'error', hcLooksCancelled(dReason) ? '已取消' : '分派失败', '未分派：' + dReason);
+        }
+        return finish(hcLooksCancelled(text) ? 'cancelled' : (hcFirstLineLooksFailure(hcFirstLine(text)) ? 'error' : 'ok'),
+          hcLooksCancelled(text) ? '已取消' : undefined, text ? hcFirstLine(text, 170) : '分派调用完成（无文本输出）');
+      }
+
+      if (name === 'herdr_agents') {
+        var agentCount = null;
+        if (structured && Array.isArray(structured.agents)) agentCount = structured.agents.length;
+        var am = text.match(/(\d+)\s+agent\(s\)/i);
+        if (agentCount == null && am) agentCount = Number(am[1]);
+        if (agentCount != null) {
+          hcAddFact(facts, '数量', String(agentCount));
+          return finish('ok', '已读取', '已读取名册 · ' + agentCount + ' 个 agent');
+        }
+        return finish('ok', '已读取', hcFirstLine(text, 170) || '名册已读取');
+      }
+
+      if (name === 'herdr_tasks') {
+        var taskCount = null;
+        if (structured && Array.isArray(structured.tasks)) taskCount = structured.tasks.length;
+        var tm = text.match(/(\d+)\s+task\(s\)/i);
+        if (taskCount == null && tm) taskCount = Number(tm[1]);
+        if (taskCount != null) {
+          hcAddFact(facts, '数量', String(taskCount));
+          return finish('ok', '已读取', '已读取任务账本 · ' + taskCount + ' 条');
+        }
+        return finish('ok', '已读取', hcFirstLine(text, 170) || '任务账本已读取');
+      }
+
+      if (name === 'herdr_read') {
+        var readText = structured && typeof structured.text === 'string' ? structured.text : text;
+        var readLine = hcFirstLine(readText, 170);
+        hcAddFact(facts, '输出长度', String(hcStr(readText).length) + ' 字符');
+        return finish('ok', '已读取', readLine || '空输出（无文本返回）');
+      }
+
+      if (name === 'herdr_respond') {
+        var sent = null, rReason = '';
+        if (structured && structured.sent != null) {
+          sent = structured.sent === true;
+          rReason = hcStr(structured.reason).trim();
+        }
+        if (/^responded\b/i.test(text.trim())) sent = true;
+        var rm = text.match(/^not sent:\s*([\s\S]*)$/im);
+        if (rm) { sent = false; rReason = rm[1].trim(); }
+        if (sent === true) return finish('ok', '已发送', '响应已发送');
+        if (sent === false || rReason) {
+          var rLine = rReason || hcFirstLine(text, 170) || '未发送';
+          return finish(hcLooksCancelled(rLine) ? 'cancelled' : 'error', hcLooksCancelled(rLine) ? '已取消' : '发送失败', '未发送：' + rLine);
+        }
+        return finish(hcFirstLineLooksFailure(hcFirstLine(text)) ? 'error' : 'ok', undefined, text ? hcFirstLine(text, 170) : '发送调用完成（无文本输出）');
+      }
+
+      if (name === 'herdr_server') {
+        var sState = '', sError = '';
+        if (structured) {
+          sState = hcStr(structured.state).trim();
+          sError = hcStr(structured.error).trim();
+          if (structured.ok === false && !sError) sError = '服务状态异常';
+        }
+        var sm = text.match(/^server\s+([^\s:]+)(?::\s*([\s\S]*))?$/im);
+        if (sm) { sState = sm[1]; sError = (sm[2] || '').trim(); }
+        var sAction = hcStr(args.action || 'status').trim();
+        var sLabels = { running: '运行中', stopped: '已停止', missing: '可执行文件缺失', denied: '访问被拒绝', unknown: '状态不明' };
+        if (sError && hcLooksCancelled(sError)) {
+          return finish('cancelled', '已取消', '未执行服务操作：' + hcClip(hcOneLine(sError, 150), 150));
+        }
+        if (sState) hcAddFact(facts, '服务状态', sLabels[sState] || sState);
+        if (sError) hcAddFact(facts, '错误', hcClip(sError, 500));
+        if (sState === 'running' && !sError) {
+          if (sAction === 'start') return finish('ok', '已启动', '服务已启动，当前运行中');
+          return finish('ok', sAction === 'stop' ? '已停止' : '运行中', '服务运行中');
+        }
+        if (sState === 'stopped' && !sError) {
+          if (sAction === 'stop') return finish('ok', '已停止', '服务已停止');
+          return finish('warn', '未运行', '服务未运行（stopped）');
+        }
+        if (sError || sState === 'missing' || sState === 'denied') {
+          return finish('error', '服务异常', (sLabels[sState] ? sLabels[sState] + '：' : '服务异常：') + (hcOneLine(sError, 140) || '未知原因'));
+        }
+        return finish(text ? 'ok' : 'warn', text ? '正常' : '无响应', text ? '服务 ' + hcOneLine(text, 140) : '服务状态探测无返回文本');
+      }
+
+      if (name === 'herdr_workstation') {
+        var wOk = structured && typeof structured.ok === 'boolean' ? structured.ok : null;
+        var wFirst = hcFirstLine(text, 170);
+        var wCancel = hcLooksCancelled(wFirst) || hcLooksCancelled(text.slice(0, 120));
+        if (wCancel) return finish('cancelled', '已取消', wFirst || '操作已取消');
+        if (wOk === false || hcFirstLineLooksFailure(wFirst)) return finish('error', '操作失败', wFirst || '工位操作失败');
+        var wsId = hcStr(args.workstationId).trim();
+        var wm = text.match(/已(?:创建|关闭|发送给|广播给)?工位\s*([^\s「」:：]+)/);
+        if (wm && !wsId) wsId = wm[1];
+        if (wsId) hcAddFact(facts, '工位 id', wsId);
+        var wOkText = {
+          create: '已创建', close: '已关闭', message: '已发送', broadcast: '已广播',
+          summarize: '已汇总', list: '已读取', templates: '已读取',
+        }[hcStr(args.action).trim()] || '已完成';
+        if (!text) return finish('ok', wOkText, label + '完成（无文本输出）');
+        return finish('ok', wOkText, wFirst || label + '完成');
+      }
+
+      if (name === 'herdr_board') {
+        var bOk = structured && typeof structured.ok === 'boolean' ? structured.ok : null;
+        var bFirst = hcFirstLine(text, 170);
+        if (/^用户已?取消/.test(bFirst) || hcLooksCancelled(bFirst) || hcLooksCancelled(text.slice(0, 80))) {
+          return finish('cancelled', '已取消', bFirst || '操作已取消');
+        }
+        if (bOk === false || hcFirstLineLooksFailure(bFirst)) {
+          var codeMatch = (text.match(/^\[([A-Z][A-Z0-9_]*)\]/) || [])[1];
+          if (codeMatch) hcAddFact(facts, '错误码', codeMatch);
+          return finish('error', '操作失败', bFirst || '团队板操作失败');
+        }
+        var knownActions = HC_BOARD_ACTIONS[hcStr(args.action).trim()] || '';
+        if (label !== '查看团队板' && label !== '收口材料' && knownActions) {
+          var teamMatch = text.match(/(?:#\s*)?团队板\s*([^\s·:：]+)/);
+          if (teamMatch) hcAddFact(facts, '团队 id', teamMatch[1]);
+          var revMatch = text.match(/(?:修订|revision)\s*[:：]?\s*(\d+)/i);
+          if (revMatch) hcAddFact(facts, '修订', revMatch[1]);
+          return finish('ok', '已写入', '已写入团队板并刷新 brief' + (bFirst ? ' · ' + bFirst : ''));
+        }
+        if (label === '收口材料') {
+          return finish('ok', '已读取', bFirst ? '收口材料 · ' + bFirst : '已生成收口材料');
+        }
+        var bt = text.match(/(?:#\s*)?团队板\s*([^\s·:：]+)/);
+        if (bt) hcAddFact(facts, '团队 id', bt[1]);
+        var br = text.match(/(?:修订|revision)\s*[:：]?\s*(\d+)/i);
+        if (br) hcAddFact(facts, '修订', br[1]);
+        return finish('ok', '已读取', bFirst ? '团队板 · ' + bFirst : (text ? '团队板已读取' : '执行完成（无文本输出）'));
+      }
+
+      // 未知/未来工具：显示实际名称和结果摘要，不伪装成“未知”。
+      if (hcLooksCancelled(text)) return finish('cancelled', '已取消', hcFirstLine(text, 170) || '操作已取消');
+      if (hcFirstLineLooksFailure(hcFirstLine(text))) return finish('error', '失败', hcFirstLine(text, 170) || '执行失败');
+      return finish('ok', '已完成', text ? hcFirstLine(text, 170) : '执行完成（无文本输出）');
+    }
+
+    function HerdrToolView(props) {
+      var expandState = useState(false);
+      var expanded = !!expandState[0];
+      var setExpanded = expandState[1];
+      var model;
+      try {
+        model = buildHerdrCard(props || {});
+      } catch (e) {
+        return h('div', {
+          role: 'status',
+          style: {
+            border: '1px solid ' + HC.border, borderRadius: 10, padding: '8px 11px',
+            background: HC.card, color: HC.dim, margin: '4px 0', fontSize: 12, lineHeight: '18px',
+            fontFamily: 'inherit',
+          },
+        }, 'Herdr 工具调用（详情暂不可用）');
+      }
+      var tone = HC_TONES[model.status] || HC_TONES.preparing;
+      function toggle() {
+        setExpanded(function (v) { return !v; });
+      }
+      function open(e) {
+        if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+        openPanel();
+      }
+      var facts = model.facts || [];
+      var toggleButton = h('button', {
+        type: 'button',
+        'aria-expanded': expanded,
+        title: expanded ? '收起详情' : '展开详情',
+        onClick: toggle,
+        style: {
+          display: 'flex', alignItems: 'flex-start', gap: 10, flex: 1, minWidth: 0,
+          margin: 0, padding: 0, border: 0, background: 'transparent', color: 'inherit',
+          font: 'inherit', textAlign: 'left', cursor: 'pointer', outlineOffset: 2,
+        },
+      },
+        h('span', {
+          'aria-hidden': 'true',
+          style: {
+            flex: '0 0 auto', width: 24, height: 24, borderRadius: 7, display: 'inline-flex',
+            alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 600,
+            lineHeight: 1, color: tone.fg, background: tone.bg, border: '1px solid ' + tone.border,
+            marginTop: 1,
+          },
+        }, model.glyph),
+        h('span', { style: { flex: 1, minWidth: 0, display: 'block' } },
+          h('span', { style: { display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', minWidth: 0 } },
+            h('span', { style: { fontSize: 12, fontWeight: 600, lineHeight: '18px', color: HC.text, letterSpacing: 0.1 } }, model.title),
+            h('span', {
+              style: {
+                display: 'inline-flex', alignItems: 'center', padding: '0 7px', height: 18,
+                borderRadius: 9, border: '1px solid ' + tone.border, background: tone.bg,
+                color: tone.fg, fontSize: 10.5, lineHeight: '16px', fontWeight: 500, whiteSpace: 'nowrap',
+              },
+            }, model.statusText),
+          ),
+          h('span', {
+            title: model.summary,
+            style: {
+              display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2,
+              overflow: 'hidden', marginTop: 2, fontSize: 12, lineHeight: '18px',
+              color: model.status === 'error' ? HC.error : HC.dim, wordBreak: 'break-word', overflowWrap: 'anywhere',
+            },
+          }, model.summary),
+        ),
+        h('span', { 'aria-hidden': 'true', style: { flex: '0 0 auto', marginLeft: 2, color: HC.faint, fontSize: 10, lineHeight: '18px' } }, expanded ? '▴' : '▾'),
+      );
+      var details = null;
+      if (expanded) {
+        var factNodes = [];
+        for (var i = 0; i < facts.length; i++) {
+          factNodes.push(h('div', { key: 'k' + i, style: { color: HC.faint, fontSize: 11.5, lineHeight: '18px', whiteSpace: 'nowrap' } }, facts[i][0]));
+          factNodes.push(h('div', { key: 'v' + i, style: { color: HC.text, fontSize: 12, lineHeight: '18px', wordBreak: 'break-word', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' } }, facts[i][1]));
+        }
+        var rawBlocks = [];
+        if (model.rawText) {
+          rawBlocks.push(h('div', { key: 'rtext', style: { marginTop: 10 } },
+            h('div', { style: { fontSize: 11, color: HC.faint, marginBottom: 4, letterSpacing: 0.2 } }, '结果原文'),
+            h('pre', {
+              style: {
+                margin: 0, padding: '7px 9px', borderRadius: 7, background: HC.inset,
+                border: '1px solid ' + HC.borderSoft, color: HC.text, fontFamily: HC.mono,
+                fontSize: 11, lineHeight: 1.55, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                overflowWrap: 'anywhere', maxHeight: 240, overflow: 'auto',
+              },
+            }, hcClip(model.rawText, 4000)),
+          ));
+        }
+        if (model.rawArgs) {
+          rawBlocks.push(h('div', { key: 'rargs', style: { marginTop: 10 } },
+            h('div', { style: { fontSize: 11, color: HC.faint, marginBottom: 4, letterSpacing: 0.2 } }, '调用参数'),
+            h('pre', {
+              style: {
+                margin: 0, padding: '7px 9px', borderRadius: 7, background: HC.inset,
+                border: '1px solid ' + HC.borderSoft, color: HC.dim, fontFamily: HC.mono,
+                fontSize: 11, lineHeight: 1.55, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                overflowWrap: 'anywhere', maxHeight: 200, overflow: 'auto',
+              },
+            }, hcClip(model.rawArgs, 2400)),
+          ));
+        }
+        details = h('div', { style: { borderTop: '1px solid ' + HC.borderSoft, margin: '0 10px', padding: '8px 0 10px' } },
+          factNodes.length
+            ? h('div', { style: { display: 'grid', gridTemplateColumns: 'max-content minmax(0, 1fr)', columnGap: 10, rowGap: 4, alignItems: 'start' } }, factNodes)
+            : null,
+          rawBlocks,
+        );
+      }
+      return h('div', {
+        'data-herdr-tool': model.toolName,
+        'data-herdr-status': model.status,
+        style: {
+          margin: '4px 0', border: '1px solid ' + HC.border, borderRadius: 10,
+          background: HC.card, color: HC.text, fontFamily: 'inherit', overflow: 'hidden',
+        },
+      },
+        h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 6, padding: '7px 8px 7px 10px' } },
+          toggleButton,
+          h('button', {
+            type: 'button',
+            onClick: open,
+            title: '打开 Herdr 协作面板',
+            style: {
+              flex: '0 0 auto', margin: 0, padding: '1px 6px', height: 20, borderRadius: 6,
+              border: '1px solid ' + HC.borderSoft, background: 'transparent', color: HC.dim,
+              font: 'inherit', fontSize: 10.5, lineHeight: '16px', whiteSpace: 'nowrap',
+              cursor: 'pointer', outlineOffset: 2,
+            },
+          }, '打开面板'),
+        ),
+        details,
+      );
     }
 
     // ------------------------------------------- 会话行"herdr 在工作"标识
@@ -916,7 +1453,7 @@ window.__ModuleLoader__.load({
 
     exports.apply = apply;
     exports.inject = ['slots', 'layout'];
-    exports.__internal = { HerdrPanel: HerdrPanel, api: api };
+    exports.__internal = { HerdrPanel: HerdrPanel, api: api, buildHerdrCard: buildHerdrCard, HerdrToolView: HerdrToolView };
     return module.exports;
   },
 });
