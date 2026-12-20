@@ -219,7 +219,7 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------ 主面板
     function HerdrPanel() {
       var visible = usePanelVisible();
-      var _d = useState({ server: null, agents: [], tasks: [], workstations: [], templates: [], recentProjects: [], error: null, loading: true });
+      var _d = useState({ server: null, agents: [], tasks: [], workstations: [], boards: [], templates: [], recentProjects: [], error: null, loading: true });
       var data = _d[0]; var setData = _d[1];
       var _sel = useState(null); var selected = _sel[0]; var setSelected = _sel[1];
       var _out = useState(''); var output = _out[0]; var setOutput = _out[1];
@@ -238,7 +238,7 @@ window.__ModuleLoader__.load({
         return api('/state').then(function (s) {
           setData({
             server: s.server, agents: s.agents || [], tasks: s.tasks || [],
-            workstations: s.workstations || [], templates: s.templates || [],
+            workstations: s.workstations || [], boards: s.boards || [], templates: s.templates || [],
             recentProjects: s.recentProjects || [], error: null, loading: false,
           });
         }).catch(function (e) {
@@ -295,6 +295,7 @@ window.__ModuleLoader__.load({
       var templates = data.templates || [];
       var recentProjects = data.recentProjects || [];
       var workstations = data.workstations || [];
+      var boards = data.boards || [];
       var layoutId = LAYOUT_UI[draft.layoutPreset] ? draft.layoutPreset : 'row';
       var layoutSpec = LAYOUT_UI[layoutId];
       var isTemplateDraft = !!draft.template && draft.template !== 'custom';
@@ -640,6 +641,26 @@ window.__ModuleLoader__.load({
         ),
 
         // 快捷分派
+        h(Section, { title: '团队板（只读） · ' + boards.length },
+          h('div', { style: { background: C.panel, border: '1px solid ' + C.border, borderRadius: 8, padding: 12, marginBottom: 12 } },
+            boards.length === 0
+              ? h('div', { style: { fontSize: 12, color: C.dim } }, '暂无团队板。用 herdr_workstation 创建带契约/任务的工位，或让 Tech Lead 用 herdr_board 添加任务。')
+              : boards.map(function (b) {
+                  return h('div', { key: b.id, style: { padding: '8px 0', borderBottom: '1px solid ' + C.border } },
+                    h('div', { style: { fontWeight: 600 } }, b.title + ' · ' + b.id + (b.status === 'closed' ? '（已关闭）' : '')),
+                    h('div', { style: { fontSize: 11, color: C.dim, marginTop: 2 } }, '契约 v' + b.contractVersion + ' · r' + b.revision + (b.objective ? ' · ' + b.objective : '')),
+                    (b.tasks || []).map(function (t) {
+                      return h('div', { key: t.id, style: { fontSize: 12, marginTop: 4 } },
+                        t.id + ' [' + t.status + '] ' + t.title + ' · ' + (t.owner || '—') + ' · 证据 ' + (t.evidenceCount || 0) + (t.blockReason ? ' · 阻塞：' + t.blockReason : ''));
+                    }),
+                    (b.conflicts || []).length > 0
+                      ? h('div', { style: { fontSize: 11, color: C.err, marginTop: 4 } }, '⚠ 写入重叠：' + b.conflicts.map(function (f) { return f.tasks.join(' ↔ ') + '（' + f.paths.join(' ↔ ') + '）'; }).join('；'))
+                      : null,
+                  );
+                }),
+          ),
+        ),
+
         h(Section, { title: '快捷分派' },
           h('div', { style: { background: C.panel, border: '1px solid ' + C.border, borderRadius: 8, padding: 14 } },
             h('textarea', {
@@ -765,6 +786,8 @@ window.__ModuleLoader__.load({
           var wsText = result.text || result.reason || result.error || '';
           if (!wsText && result.content && result.content[0]) wsText = result.content[0].text || '';
           if (wsText) rows.push(['说明', String(wsText).slice(0, 600)]);
+        } else if (name === 'herdr_board') {
+          if (result && result.text) rows.push(['团队板', String(result.text).slice(0, 240)]);
         } else {
           rows.push(['结果', typeof result === 'object' ? JSON.stringify(result).slice(0, 200) : String(result)]);
         }
@@ -882,7 +905,7 @@ window.__ModuleLoader__.load({
           return ctx.slots.register({ name: 'sidebar.session.row.leading', id: 'herdr-orchestrator.dot', order: 50, label: 'Herdr state' }, SessionHerdrDot);
         });
       } catch (e) { console.error('[herdr] 注册会话行首状态点失败：', e); }
-      ['herdr_dispatch', 'herdr_tasks', 'herdr_agents', 'herdr_read', 'herdr_respond', 'herdr_server', 'herdr_workstation'].forEach(function (toolName) {
+      ['herdr_dispatch', 'herdr_tasks', 'herdr_agents', 'herdr_read', 'herdr_respond', 'herdr_server', 'herdr_workstation', 'herdr_board'].forEach(function (toolName) {
         try {
           ctx.slots.inject('tool.call.toolview', function () {
             return ctx.slots.register({ name: 'tool.call.toolview', key: toolName }, HerdrToolView);

@@ -52,7 +52,7 @@ function readBody(req) {
 }
 
 export function registerHerdrApi(webServer, {
-  cli, server, ledger, watcher, dispatcher, workstations, teams, logger,
+  cli, server, ledger, watcher, dispatcher, workstations, teams, boards, logger,
 }) {
   const log = (level, msg) => { if (logger?.[level]) { try { logger[level](msg); } catch { /* ignore */ } } };
 
@@ -76,9 +76,18 @@ export function registerHerdrApi(webServer, {
             agents,
             tasks: ledger.list({}),
             workstations: workstations?.list ? workstations.list({}) : [],
+            boards: boards && typeof boards.listSummaries === 'function' ? await boards.listSummaries() : [],
             templates,
             recentProjects,
           });
+          return;
+        }
+        if (method === 'GET' && route === '/board') {
+          const id = url.searchParams.get('workstationId') || '';
+          if (!id) { send(res, 400, { error: 'workstationId required' }); return; }
+          if (!boards) { send(res, 503, { error: 'team board service unavailable' }); return; }
+          const shown = await boards.summarize(id);
+          send(res, 200, { ok: true, board: shown.board, conflicts: shown.conflicts, text: shown.text });
           return;
         }
         if (method === 'GET' && route === '/snapshot') {
@@ -199,6 +208,7 @@ export function registerHerdrApi(webServer, {
         send(res, 404, { error: 'no such route', route, method });
       } catch (e) {
         log('warn', '[herdr] api error: ' + (e && e.message));
+        if (e && e.code === 'BOARD_NOT_FOUND') { send(res, 404, { error: e.message, code: e.code }); return; }
         send(res, 500, { error: e && e.message, code: e && e.code });
       }
     },
