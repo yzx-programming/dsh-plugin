@@ -42,7 +42,7 @@ function textResult(text) {
 }
 
 export function createTools({
-  ctx, cli, server, ledger, watcher, originAgents, dispatcher, workstations, resolveCwd, logger,
+  ctx, cli, server, ledger, watcher, originAgents, dispatcher, workstations, boards, resolveCwd, logger,
 }) {
   const log = (level, msg) => { if (logger?.[level]) { try { logger[level](msg); } catch { /* ignore */ } } };
 
@@ -243,9 +243,19 @@ export function createTools({
     },
   };
 
+  // P1 团队板：随工位创建的结构化契约与任务；P1 的 outbox 只落盘，不自动推送。
+  const boardContractSchema = { type: 'object', additionalProperties: false, properties: {
+    interfaces: { type: 'array', items: { type: 'string' } }, boundaries: { type: 'array', items: { type: 'string' } },
+    acceptance: { type: 'array', items: { type: 'string' } }, testCommand: { type: 'string' },
+  } };
+  const boardTaskSchema = { type: 'array', items: { type: 'object', additionalProperties: false, required: ['title'], properties: {
+    key: { type: 'string' }, title: { type: 'string' }, description: { type: 'string' }, ownerSlot: { type: 'string' },
+    owns: { type: 'array', items: { type: 'string' } }, acceptance: { type: 'array', items: { type: 'string' } }, dependsOn: { type: 'array', items: { type: 'string' } },
+  } } };
+
   const workstationTool = {
     name: 'herdr_workstation',
-    description: 'Open and manage a Herdr team workstation: an isolated workspace with one agent per pane (default one pane split to the right: left 前端/claude, right 后端/claude). create supports title, cwd (defaults to current DSH session directory), template (frontend-backend | builder-reviewer | top-bottom | left-right-stack | custom), layoutPreset (row = 左右双栏, column = 上下双栏, left-right-stack = 左一右二三栏), objective (shared goal written into a team brief), optional custom brief, focus, and per-pane overrides leftRole/leftKind/leftCwd/leftPrompt, rightRole/rightKind/rightCwd/rightPrompt (for named layouts left/right target the first/second pane). Empty prompts just open the environment; filled prompts are sent as first tasks and tracked. create/close/message/broadcast are side effects and require explicit user confirmation: FIRST ask via ask_user_question, then call with confirmed:true. list/templates/summarize are read-only. summarize returns read-only material for you to synthesize the final closeout report; it does not close the team. Use message to add a follow-up for one pane (slot like left/right/top/bottom), broadcast to send the same text to every pane.',
+    description: 'Open and manage a Herdr team workstation: an isolated workspace with one agent per pane (default one pane split to the right: left 前端/claude, right 后端/claude). create supports title, cwd (defaults to current DSH session directory), template (frontend-backend | builder-reviewer | top-bottom | left-right-stack | custom), layoutPreset (row = 左右双栏, column = 上下双栏, left-right-stack = 左一右二三栏), objective (shared goal written into a team brief), optional custom brief, focus, and per-pane overrides leftRole/leftKind/leftCwd/leftPrompt, rightRole/rightKind/rightCwd/rightPrompt (for named layouts left/right target the first/second pane). Optional contract (团队契约) and tasks (初始任务，key 可被 dependsOn 引用；未给 tasks 时每个带 prompt 的栏位自动生成任务) attach to a persistent team board. Empty prompts just open the environment; filled prompts are sent as first tasks and tracked. create/close/message/broadcast are side effects and require explicit user confirmation: FIRST ask via ask_user_question, then call with confirmed:true. list/templates/summarize are read-only. summarize returns read-only material for you to synthesize the final closeout report; it does not close the team. Use message to add a follow-up for one pane (slot like left/right/top/bottom), broadcast to send the same text to every pane.',
     parameters: obj({
       action: { type: 'string', enum: ['create', 'list', 'templates', 'close', 'message', 'broadcast', 'summarize'] },
       title: str(120),
@@ -253,6 +263,8 @@ export function createTools({
       template: str(48),
       layoutPreset: { type: 'string', enum: ['row', 'column', 'left-right-stack'] },
       objective: str(4000),
+      contract: boardContractSchema,
+      tasks: boardTaskSchema,
       brief: str(12000),
       focus: { type: 'boolean' },
       leftRole: str(40), leftKind: str(32), leftCwd: { type: 'string', maxLength: 500 }, leftPrompt: str(8000),
@@ -324,6 +336,7 @@ export function createTools({
           !template && layoutPreset ? `布局：${layoutLabel}` : null,
           `目录：${cwd || '（未指定）'}`,
           `共同目标：${args.objective ? String(args.objective).slice(0, 500) : '（未填写）'}`,
+          `契约字段：${Object.keys(args.contract || {}).length ? '已填' : '空'}；初始任务：${Array.isArray(args.tasks) ? args.tasks.length + ' 项' : '自动按 prompt 生成'}`,
           args.leftPrompt || args.rightPrompt ? `首条任务：左「${String(args.leftPrompt || '').slice(0, 180)}」 右「${String(args.rightPrompt || '').slice(0, 180)}」` : '首条任务：不发送（只开环境）',
           '',
           '将新建隔离 workspace 并启动各栏 agent；只关闭由本插件创建的这个 workspace。',
@@ -338,6 +351,7 @@ export function createTools({
         const createArgs = {
           title: args.title, cwd: args.cwd || undefined, focus: args.focus === true,
           template: template || undefined, objective: args.objective || undefined, brief: args.brief || undefined,
+          contract: args.contract, tasks: args.tasks,
           layoutPreset: !template && layoutPreset ? layoutPreset : undefined,
         };
         const left = {};
@@ -416,5 +430,67 @@ export function createTools({
     },
   };
 
-  return [agentsTool, dispatchTool, readTool, respondTool, tasksTool, serverTool, workstationTool];
+  function boardTool() {
+    const ACTIONS = ['show', 'closeout', 'contract_set', 'task_add', 'task_update', 'task_accept', 'task_reject', 'decision_add', 'evidence_add'];
+    const WRITE = new Set(ACTIONS.filter((a) => a !== 'show' && a !== 'closeout'));
+    const boardChecksSchema = { type: 'array', items: { type: 'object', additionalProperties: false, required: ['command', 'result'], properties: { command: { type: 'string' }, result: { type: 'string' } } } };
+    return {
+      name: 'herdr_board',
+      description: 'Read and write the P1 team board for one workstation. Read-only: show, closeout. Tech Lead writes (require explicit user confirmation: first ask via ask_user_question, then call confirmed:true): contract_set (update interfaces/boundaries/acceptance/testCommand; version increments), task_add, task_update (title/description/ownerSlot/owns/dependsOn/acceptance, never status), task_accept, task_reject (reason required), decision_add, evidence_add. Tasks use T-001 ids; ownerSlot must be a member slot. evidence_add must include at least one of files/commits/checks/note. P1 outbox is record-only, no automatic notifications.',
+      parameters: obj({
+        action: { type: 'string', enum: ACTIONS },
+        workstationId: str(64), expectedRevision: { type: 'integer', minimum: 0 }, confirmed: { type: 'boolean' },
+        interfaces: { type: 'array', items: { type: 'string' } }, boundaries: { type: 'array', items: { type: 'string' } }, acceptance: { type: 'array', items: { type: 'string' } }, testCommand: str(2000),
+        title: str(160), description: str(4000), ownerSlot: str(32), owns: { type: 'array', items: { type: 'string' } }, dependsOn: { type: 'array', items: { type: 'string' } },
+        taskId: str(48), reason: str(2000), conclusion: str(4000), rationale: str(4000), impact: { type: 'array', items: { type: 'string' } },
+        files: { type: 'array', items: { type: 'string' } }, commits: { type: 'array', items: { type: 'string' } }, checks: boardChecksSchema, unverified: { type: 'array', items: { type: 'string' } }, note: str(4000),
+      }, ['action', 'workstationId']),
+      output: { schema: obj({ ok: { type: 'boolean' }, text: { type: 'string' } }, ['ok', 'text']), render: (a, v) => [{ type: 'text', text: String(v.text || '').slice(0, 300) }] },
+      async execute(args) {
+        const reply = (ok, text) => ({ ok: !!ok, text: String(text || '') });
+        if (!boards) return reply(false, '团队板服务不可用');
+        const id = String(args.workstationId || '').trim(); const action = String(args.action || '');
+        if (!id) return reply(false, '需要 workstationId');
+        try {
+          if (action === 'show') return reply(true, (await boards.show(id)).text);
+          if (action === 'closeout') return reply(true, (await boards.summarize(id)).text);
+          if (!WRITE.has(action)) return reply(false, '未知 action：' + action);
+          let label = action; let call;
+          const opts = { actor: { kind: 'lead' }, expectedRevision: args.expectedRevision };
+          if (action === 'contract_set') {
+            const input = {}; for (const k of ['interfaces', 'boundaries', 'acceptance', 'testCommand']) if (args[k] !== undefined) input[k] = args[k];
+            label = `更新团队 ${id} 的契约（新版本会通知成员重新阅读 brief）`; call = () => boards.setContract(id, input, opts);
+          } else if (action === 'task_add') {
+            label = `给团队 ${id} 添加任务「${args.title || ''}」（负责人 ${args.ownerSlot || '待认领'}）`;
+            call = () => boards.addTask(id, { title: args.title, description: args.description, ownerSlot: args.ownerSlot || null, owns: args.owns, acceptance: args.acceptance, dependsOn: args.dependsOn }, opts);
+          } else if (action === 'task_update') {
+            const patch = {};
+            for (const [k, field] of [['title', 'title'], ['description', 'description'], ['ownerSlot', 'ownerSlot'], ['owns', 'owns'], ['dependsOn', 'dependsOn'], ['acceptance', 'acceptance']]) {
+              if (args[k] !== undefined) patch[field] = k === 'ownerSlot' ? (args[k] === '' ? null : args[k]) : args[k];
+            }
+            label = `更新团队 ${id} 的任务 ${args.taskId}`; call = () => boards.updateTask(id, args.taskId, patch, opts);
+          } else if (action === 'task_accept' || action === 'task_reject') {
+            const act = action === 'task_accept' ? 'accept' : 'reject';
+            label = `${act === 'accept' ? '验收通过' : '退回'}团队 ${id} 的任务 ${args.taskId}${args.reason ? '：' + args.reason : ''}`;
+            call = () => boards.transitionTask(id, args.taskId, act, { ...opts, reason: args.reason });
+          } else if (action === 'decision_add') {
+            label = `记录团队 ${id} 的决策「${args.title || ''}」：${args.conclusion || ''}`;
+            call = () => boards.addDecision(id, { title: args.title, conclusion: args.conclusion, rationale: args.rationale, impact: args.impact }, opts);
+          } else if (action === 'evidence_add') {
+            label = `为团队 ${id} 的任务 ${args.taskId} 记录证据`;
+            call = () => boards.addEvidence(id, { taskId: args.taskId, files: args.files, commits: args.commits, checks: args.checks, unverified: args.unverified, note: args.note }, opts);
+          }
+          const c = await gate(args, `确认${label}？`, '确认团队板修改', [{ label: '确认', description: '写入团队板并刷新 brief' }, { label: '取消', description: '不写入' }]);
+          if (c.needsConfirmation) return reply(false, CONFIRM_HINT + label);
+          if (!c.ok) return reply(false, c.choice ? '用户已取消' : (c.reason || 'skipped'));
+          await call();
+          return reply(true, (await boards.show(id)).text);
+        } catch (e) {
+          return reply(false, e && e.code ? `[${e.code}] ${e.message}` : ((e && e.message) || String(e)));
+        }
+      },
+    };
+  }
+
+  return [agentsTool, dispatchTool, readTool, respondTool, tasksTool, serverTool, workstationTool, boardTool()];
 }
