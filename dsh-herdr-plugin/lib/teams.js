@@ -17,6 +17,7 @@ const str = (v, max) => (v == null ? '' : String(v).trim().slice(0, max));
 
 export const SLOT_LABELS = {
   left: '左栏', right: '右栏', top: '上栏', bottom: '下栏',
+  'left-top': '左上', 'left-bottom': '左下', 'right-top': '右上', 'right-bottom': '右下',
 };
 export function slotLabel(slot) {
   return SLOT_LABELS[slot] || String(slot || '');

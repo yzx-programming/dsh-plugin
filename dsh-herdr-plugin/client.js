@@ -34,7 +34,10 @@ window.__ModuleLoader__.load({
       working: '运行中', blocked: '等待输入', done: '已完成', failed: '失败',
       cancelled: '已取消', dispatching: '分派中', idle: '空闲', unknown: '未知',
     };
-    var SLOT_LABELS = { left: '左栏', right: '右栏', top: '上栏', bottom: '下栏' };
+    var SLOT_LABELS = {
+      left: '左栏', right: '右栏', top: '上栏', bottom: '下栏',
+      'left-top': '左上', 'left-bottom': '左下', 'right-top': '右上', 'right-bottom': '右下',
+    };
     function slotLabel(slot) { return SLOT_LABELS[slot] || slot || '栏位'; }
     var GATE_LABEL = { ready: '门禁就绪', blocked: '门禁阻断', incomplete: '门禁未就绪', missing_evidence: '缺证据', waived: '已豁免完成' };
     function gateText(task) {
@@ -74,6 +77,16 @@ window.__ModuleLoader__.load({
           { slot: 'bottom', label: '下栏', role: '测试', kind: 'claude' },
         ],
         note: '第三栏（下栏）默认 测试 · claude，无首条任务；下面可逐栏修改角色、引擎、目录和首条任务。',
+      },
+      'four-grid': {
+        label: '四宫格（最多 4 个工位）',
+        panes: [
+          { slot: 'left-top', label: '左上', role: '左上', kind: 'claude' },
+          { slot: 'left-bottom', label: '左下', role: '左下', kind: 'claude' },
+          { slot: 'right-top', label: '右上', role: '右上', kind: 'claude' },
+          { slot: 'right-bottom', label: '右下', role: '右下', kind: 'claude' },
+        ],
+        note: '一个页面最多四个工位：2×2 四栏，可分别选 claude / codex / qwen 等引擎、角色、目录和首条任务。',
       },
     };
     var DRAFT_KEY = 'herdr-orchestrator.workstation-draft.v1';

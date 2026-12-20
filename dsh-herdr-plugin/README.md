@@ -10,7 +10,7 @@
 
 ## 功能
 
-- **团队工位**：一句话或在面板里开出多角色布局——新建一个隔离 workspace，同一 tab 内用 `pane split` 拆出 2–3 个 pane 并各启动一个 agent。内置布局：左右双栏（`frontend-backend`）、实现×评审（`builder-reviewer`）、上下双栏（`top-bottom`）、左一右二三栏（`left-right-stack`）；也支持自定义多级模板（`~/.dsh/herdr/team-templates.json`）。首条任务留空只开环境，填了则逐栏派发。创建失败自动回滚 workspace，首条任务失败保留已启动的 agent 并逐栏告警。
+- **团队工位**：一句话或在面板里开出多角色布局——新建一个隔离 workspace，同一 tab 内用 `pane split` 拆出 **2–4 个 pane** 并各启动一个 agent。内置布局：左右双栏（`frontend-backend`）、实现×评审（`builder-reviewer`）、上下双栏（`top-bottom`）、左一右二三栏（`left-right-stack`）、**2×2 四宫格（`four-grid`，单页最多四个工位）**；也支持自定义多级模板（`~/.dsh/herdr/team-templates.json`）。面板「布局」下拉可直接选四宫格，四栏分别可设角色、引擎（如 claude / codex / qwen）、独立目录和首条任务；`herdr_workstation` 用 `layoutPreset:"four-grid"`，并用 `overrides` 的 `left-top` / `left-bottom` / `right-top` / `right-bottom` 逐栏设置。首条任务留空只开环境，填了则逐栏派发。创建失败自动回滚 workspace，首条任务失败保留已启动的 agent 并逐栏告警。
 - **共同 brief 与团队调度**：带 `objective` 创建时在成员都能读到的位置生成共同 brief；随工位创建的团队板每次成功写入都会自动刷新 brief。`herdr_workstation` 支持 `message`（给指定栏追加指令）、`broadcast`（同发所有栏）、`summarize`（只读收集各栏最新输出供收口）、`close`、`list/templates`，`create` 还接受 `contract` 与 `tasks` 直接建团队板并写首版 brief。默认 `left/right` 对上下布局映射到上/下栏，也支持按实际 slot 的 `overrides`。
 - **团队板 P1**：每个工位在同目录持久化一份结构化团队板（契约、任务、依赖、负责人/写入范围、决策与证据），支持 Tech Lead 验收/退回/收尾；文件所有权重叠会被检测并在面板/收尾材料中提示；`herdr-team` 的 `board/task/contract/decision/evidence` 子命令与 DSH 的 `herdr_board` 工具共用同一领域服务。成员身份是软约束。
 - **持久收件箱 P2**：每次团队板写入提交后，outbox 事件自动按受众路由到 `inbox.json` 的收件人（成员栏位与 `lead`）；后台 worker 默认每 2 秒轮询，按约 2 秒窗口合并同一收件人的多条事件并投递一次：成员通过 `herdr prompt` 注入原 pane，Tech Lead 通过 `agent.followup` 回注来源 DSH 会话（工位创建时记录 `leadSessionId`）。每行状态 `pending → delivering → delivered/acked/failed`，失败指数退避最多 3 次，租约 15 秒后可回收；`ack` 永久压过迟到的成功/失败回调，`replay` 只复活 `failed` 且仅 Tech Lead 可执行；按 `(eventId, slot)` 幂等，投递带稳定 `deliveryId` 与可复制的回执命令。团队板关闭后停止继续投递；崩溃窗口中的漏路由由 worker 从 outbox 自动补齐。`herdr_inbox`（`list/ack/replay`）与 `herdr-team inbox` 可直接查看/确认/重投。
@@ -87,7 +87,7 @@ plugin_manager install_bundle  target="link:E:/Desktop/Shared AI/dsh-plugin/dsh-
 
 ### 在 DSH 里使用
 
-`herdr_workstation` 的 `create` 可直接带 `contract` 与 `tasks`（`tasks` 的 `key` 用于 `dependsOn` 引用，返回的 `T-xxx` 是正式编号；`ownerSlot` 必须使用当前布局的真实栏位名，如 `row` 用 left/right、`column` 用 top/bottom、`left-right-stack` 用 left/right/top/bottom；不传 `tasks` 时每个带首条 prompt 的栏位自动生成一个任务，传 `tasks: []` 则不自动生成）：
+`herdr_workstation` 的 `create` 可直接带 `contract` 与 `tasks`（`tasks` 的 `key` 用于 `dependsOn` 引用，返回的 `T-xxx` 是正式编号；`ownerSlot` 必须使用当前布局的真实栏位名，如 `row` 用 left/right、`column` 用 top/bottom、`left-right-stack` 用 left/right/top/bottom、`four-grid` 用 left-top/left-bottom/right-top/right-bottom；不传 `tasks` 时每个带首条 prompt 的栏位自动生成一个任务，传 `tasks: []` 则不自动生成）：
 
 ```json
 {
@@ -182,6 +182,8 @@ DSH 内也可用 `herdr_inbox`（`list` 只读；`ack`/`replay` 需确认）。�
 - **shell 竞态**：`workspace create` 后 root pane 的 shell 需 1–3s 才就绪，`agent start` 过早会报 `not an available shell`。dispatch 对此退避重试最多 10×1s，失败则清理 workspace。
 - **agent kinds**：`claude/codex/gemini/qwen/pi/...`（herdr `agent start --kind`，无 shell）。
 - **Claude 信任对话框**：Claude Code 在 TTY（herdr pane）对未信任目录弹「是否信任此文件夹」且默认 **No, exit**；无人应答的分派会选 No 而退出→失败。修复：分派前 `ensureClaudeTrust(cwd)` 预置 `~/.claude.json` 的 `projects[<正斜杠cwd>].hasTrustDialogAccepted=true`（读改写保留其余字段、原子写、不抛错）。仅 kind=claude 且新建 workspace 时执行；`config.autoTrustWorkspace=false` 可关闭。
+- **Codex 适配（Windows / Herdr 0.8，实测 Codex CLI 0.179.0）**：新目录先写入 `~/.codex/config.toml` 的 `projects["<小写目录>"].trust_level = "trusted"`（`ensureCodexTrust`，保留其它段与键、幂等）；`autoTrustWorkspace` 默认开时启动参数带 `--dangerously-bypass-hook-trust`，跳过本机用户已装 hooks/技能的首启确认。Herdr 0.8 对 `agent start -- <args>` 在 Windows 上调用 PowerShell `Start-Process` 指向 npm `.cmd` 会失败，故插件经 `pane run` 在该栏 shell 启动 `codex --dangerously-bypass-hook-trust`，等 TUI 出现输入框后 `pane report-agent --agent codex --state idle`。Herdr 原生命令会把文本打进 Codex 却不提交，`HerdrCli.prompt` 对 Codex 在 `agent prompt` 后自动补一次 `Enter`。已真实验证新工位启动→首答与长任务 working→idle 完成信号。
+- **Qwen 适配（Windows，实测 Qwen CLI 0.30.8）**：`qwen` 首启可能因检查/更新较慢，`startAgentWithRetry(kind:"qwen")` 经 `pane run qwen`、轮询输入框并上报 idle，超时默认 60s。Qwen TUI 中 Herdr 原生命令会报 `agent_not_ready`（pane 前台进程不是它）；`prompt`/`send-keys`/`read` 自动走 pane 级 `send-text` / `send-keys` / `read`，发送后短暂等 spinner 出现，Watcher 用 spinner 判定 working 并以真实回答后空闲为 done。`herdr` 错误信封在 stderr 时 CLI 也会解析。
 
 ## 验证证据
 
@@ -203,6 +205,7 @@ DSH 内也可用 `herdr_inbox`（`list` 只读；`ack`/`replay` 需确认）。�
 - **团队工位与 CLI（2026-12-20）**：单测 `node --test test/*.test.mjs` 31/31 通过（布局预设、模板、账本 v2、API、`herdr_workstation`、`herdr-team`、多栏工位创建/回滚/追加/汇总）。新增 `top-bottom` 与 `left-right-stack` 内置模板；布局预设按栏位顺序覆盖 left/right，`overrides` 按真实 slot 覆盖；自定义模板保持原 slot 语义以兼容。真实安装重载、面板多栏交互冒烟与边界说明见任务记录 `E:\Desktop\Shared AI\dsh-workspace\dsh插件开发\20261220\002-herdr工位施工\`。
 - **团队板 P1（2026-12-20）**：`npm test` 全量 **55/55** 通过，覆盖团队板领域（契约校验、任务依赖/状态机、角色权限、决策与证据、冲突检测、brief/收尾渲染、存储锁与原子写）、`herdr-team` 原生团队板 CLI、DSH 侧 `herdr_workstation`/`herdr_board` 工具与装配、工位创建→团队板→关闭联动、HTTP API 与面板数据；并发用例用 4 个独立进程各对同一团队板写 5 次 `decision_add`，结果为 20 条决策、revision=20、编号连续无丢失。实现与验证记录见任务目录 `E:\Desktop\Shared AI\dsh-workspace\dsh插件开发\20261220\004-P1实施计划\`。
 - **团队板 P2/P3（2026-12-20）**：`npm test` 全量 **85/85** 通过（约 22s），覆盖收件箱状态机/租约/确认/重投/幂等/合并窗口/close 后停投、证据门禁各阻断项与显式豁免、`herdr_inbox` 工具与 CLI、API/面板数据与 toolview 卡片渲染。真实面板冒烟用临时只读夹具（不建 workspace、不启 agent）在 `127.0.0.1:55649` 实测「Herdr 团队工作台」显示收件箱统计（临时板无真实 pane/Lead 来源，17+ 次投递均按预期进入失败重试并保留原因）以及 `ready/waived/blocked/missing_evidence` 四种门禁状态；冒烟后临时板已 close 并删除，脚本和记录在 `E:\Desktop\Shared AI\dsh-workspace\dsh插件开发\20261220\006-团队板卡片与提醒方案\smoke-fixture.mjs`。本轮只做确定性/冒烟验证，未进行真实 blocked 长跑，也未触发 mock 之外的副作用。
+- **四宫格与 Codex/Qwen 适配（2026-12-20，晚）**：`npm test` 全量 **92/92** 通过（约 27s），新增 `four-grid` 布局、`overrides` 与 Codex 项目信任/启动参数、Pane 启动回退和 Codex 自动 Enter 的确定性测试。真实冒烟：Qwen 新工位 `startAgentWithRetry` 42.4s 就绪→`cli.prompt` pane 回退→spinner→`QWEN_START_OK`；Codex 新工位 `startAgentWithRetry` 13.8s 就绪→自动提交→`CODEX_ADAPTER_OK`；Codex 长任务观察 Herdr 状态 working 约 23s 后 idle 并出现 `CODEX_LONG_OK`。探测用工作区均已关闭，脚本与日志留在 `E:\Desktop\Shared AI\dsh-workspace\dsh插件开发\20261220\008-协作体验共创\`（`.qwen-*`、`.codex-*`）。**未做到**：没有用真实四个 agent 同时长跑四宫格；Codex/Qwen 的 TUI 首启提示文案随版本可能变化，若超时应看该 pane 实际屏幕。
 
 ## 设计决策
 

@@ -162,8 +162,8 @@ test('workstation create: custom multi-level template, slots, relative cwds and 
   assert.equal(ws.template, 'full');
   assert.equal(ws.panes.find((p) => p.slot === 'top').taskId, null);
   assert.equal(ws.panes.find((p) => p.slot === 'bottom').prompted, true);
-  // top is codex; only claude panes need the Claude trust pre-seed
-  assert.deepEqual(h.trusted, [resolve(cwd, 'web'), resolve(cwd, 'tests')]);
+  // claude and codex panes both get their folder-trust pre-seed
+  assert.deepEqual(h.trusted, [resolve(cwd, 'web'), resolve(cwd, 'api'), resolve(cwd, 'tests')]);
 });
 
 test('workstation create: no prompts opens environment only and auto-generates title/brief', async () => {
@@ -202,8 +202,8 @@ test('workstation create: column layoutPreset maps left/right overrides to top/b
     { pane: 'pane-root-1', direction: 'down', ratio: 0.5, cwd: resolve(cwd, 'api'), focus: false },
   ]);
   assert.equal(h.ledger.getWorkstation(r.workstationId).layout.direction, 'down');
-  // Only claude panes get the Claude trust pre-seed.
-  assert.deepEqual(h.trusted, [resolve(cwd, 'web')]);
+  // Claude and Codex panes get their own folder-trust pre-seed.
+  assert.deepEqual(h.trusted, [resolve(cwd, 'web'), resolve(cwd, 'api')]);
   assert.match(r.briefPath ? readFileSync(r.briefPath, 'utf8') : '', /前端页/);
 
   // Direct slot overrides (what a vertical-template panel sends) win only for their own slot.

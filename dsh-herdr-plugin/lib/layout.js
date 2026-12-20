@@ -35,7 +35,10 @@ function normalizeLeaf(node, ctx, depth) {
   }
   if (ctx.slots.has(slot)) throw new Error(`布局 slot 重复：${slot}`);
   ctx.slots.add(slot);
-  const defaults = { left: '前端', right: '后端', top: '上栏', bottom: '下栏' };
+  const defaults = {
+    left: '前端', right: '后端', top: '上栏', bottom: '下栏',
+    'left-top': '左上', 'left-bottom': '左下', 'right-top': '右上', 'right-bottom': '右下',
+  };
   const fallbackRole = defaults[slot] || `成员${ctx.count + 1}`;
   ctx.count++;
   return {
@@ -115,7 +118,7 @@ export function dualLayout(left = {}, right = {}, { direction = 'right', ratio =
 
 // Named layouts for one-click creation. All are plain pane trees that Herdr's
 // existing `pane split --direction right|down` can materialize; no socket API.
-export const LAYOUT_PRESET_IDS = ['row', 'column', 'left-right-stack'];
+export const LAYOUT_PRESET_IDS = ['row', 'column', 'left-right-stack', 'four-grid'];
 
 export function presetLayout(name) {
   const id = String(name || '').trim();
@@ -139,6 +142,24 @@ export function presetLayout(name) {
         ratio: 0.5,
         first: { slot: 'right', role: '后端', kind: 'claude' },
         second: { slot: 'bottom', role: '测试', kind: 'claude' },
+      },
+    };
+  } else if (id === 'four-grid') {
+    // 2×2 四宫格：一个页面四个工位；每栏可独立选引擎/角色/目录/任务。
+    raw = {
+      direction: 'right',
+      ratio: 0.5,
+      first: {
+        direction: 'down',
+        ratio: 0.5,
+        first: { slot: 'left-top', role: '左上', kind: 'claude' },
+        second: { slot: 'left-bottom', role: '左下', kind: 'claude' },
+      },
+      second: {
+        direction: 'down',
+        ratio: 0.5,
+        first: { slot: 'right-top', role: '右上', kind: 'claude' },
+        second: { slot: 'right-bottom', role: '右下', kind: 'claude' },
       },
     };
   } else {

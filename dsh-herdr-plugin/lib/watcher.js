@@ -13,6 +13,8 @@
 //   idle    -> task done + emit ONLY if the task was already working/blocked
 //   unknown -> transient; after 3 consecutive misses the pane is treated lost
 
+import { QWEN_BUSY_RE } from './agents.js';
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class Watcher {
@@ -94,6 +96,30 @@ export class Watcher {
     for (const a of agents) if (a && a.pane_id) byTarget.set(a.pane_id, a);
 
     for (const t of active) {
+      if (t.kind === 'qwen') {
+        // Qwen runs through the pane transport and Herdr only knows the idle
+        // state registered at startup. Read its TUI spinner directly: while it
+        // is visible the turn is running; once it disappears the turn is done.
+        let screen = '';
+        if (typeof this.cli.paneRead !== 'function') continue;
+        try {
+          screen = String(await this.cli.paneRead(t.target, { source: 'visible', lines: 80 }) || '');
+        } catch (e) {
+          this._log('warn', '[herdr] watcher cannot read qwen pane: ' + ((e && e.message) || e));
+          continue;
+        }
+        if (QWEN_BUSY_RE.test(screen)) {
+          if (t.lastAgentStatus !== 'working') {
+            this.ledger.transition(t.id, 'working', { lastAgentStatus: 'working' });
+          }
+        } else if (t.lastAgentStatus === 'working') {
+          const output = screen.slice(-6000);
+          this.ledger.transition(t.id, 'done', { lastAgentStatus: 'idle' });
+          this.ledger.transition(t.id, 'done', { output });
+          this.emit(t, { type: 'done', output });
+        }
+        continue;
+      }
       const a = byTarget.get(t.target);
       if (!a) {
         const n = (this._misses.get(t.id) || 0) + 1;

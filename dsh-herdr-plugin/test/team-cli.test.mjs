@@ -140,7 +140,7 @@ test('team-cli: custom multi-level template, relative pane cwd and kind filters'
   assert.deepEqual(h.cli.named('startAgent').map((a) => [a.kind, a.pane]), [
     ['claude', 'pane-root-1'], ['codex', 'pane-split-1'], ['claude', 'pane-split-2'],
   ]);
-  assert.deepEqual(h.trusted, [join(h.repo, 'web'), join(h.repo, 'tests')]);
+  assert.deepEqual(h.trusted, [join(h.repo, 'web'), join(h.repo, 'api'), join(h.repo, 'tests')]);
   const saved = JSON.parse(readFileSync(h.file, 'utf8')).teams[0];
   assert.equal(saved.template, 'stack');
   assert.deepEqual(saved.panes.map((p) => [p.slot, p.role, p.kind, p.cwd]), [

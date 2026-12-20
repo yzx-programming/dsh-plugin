@@ -255,13 +255,13 @@ export function createTools({
 
   const workstationTool = {
     name: 'herdr_workstation',
-    description: 'Open and manage a Herdr team workstation: an isolated workspace with one agent per pane (default one pane split to the right: left 前端/claude, right 后端/claude). create supports title, cwd (defaults to current DSH session directory), template (frontend-backend | builder-reviewer | top-bottom | left-right-stack | custom), layoutPreset (row = 左右双栏, column = 上下双栏, left-right-stack = 左一右二三栏), objective (shared goal written into a team brief), optional custom brief, focus, and per-pane overrides leftRole/leftKind/leftCwd/leftPrompt, rightRole/rightKind/rightCwd/rightPrompt (for named layouts left/right target the first/second pane). Optional contract (团队契约) and tasks (初始任务，key 可被 dependsOn 引用；未给 tasks 时每个带 prompt 的栏位自动生成任务) attach to a persistent team board. Empty prompts just open the environment; filled prompts are sent as first tasks and tracked. create/close/message/broadcast are side effects and require explicit user confirmation: FIRST ask via ask_user_question, then call with confirmed:true. list/templates/summarize are read-only. summarize returns read-only material for you to synthesize the final closeout report; it does not close the team. Use message to add a follow-up for one pane (slot like left/right/top/bottom), broadcast to send the same text to every pane.',
+    description: 'Open and manage a Herdr team workstation: an isolated workspace with one agent per pane (default one pane split to the right: left 前端/claude, right 后端/claude). create supports title, cwd (defaults to current DSH session directory), template (frontend-backend | builder-reviewer | top-bottom | left-right-stack | custom), layoutPreset (row = 左右双栏, column = 上下双栏, left-right-stack = 左一右二三栏, four-grid = 2×2 四宫格最多四工位), objective (shared goal written into a team brief), optional custom brief, focus, and per-pane overrides leftRole/leftKind/leftCwd/leftPrompt, rightRole/rightKind/rightCwd/rightPrompt (for named layouts left/right target the first/second pane). Optional contract (团队契约) and tasks (初始任务，key 可被 dependsOn 引用；未给 tasks 时每个带 prompt 的栏位自动生成任务) attach to a persistent team board. Empty prompts just open the environment; filled prompts are sent as first tasks and tracked. create/close/message/broadcast are side effects and require explicit user confirmation: FIRST ask via ask_user_question, then call with confirmed:true. list/templates/summarize are read-only. summarize returns read-only material for you to synthesize the final closeout report; it does not close the team. Use message to add a follow-up for one pane (slot like left/right/top/bottom), broadcast to send the same text to every pane.',
     parameters: obj({
       action: { type: 'string', enum: ['create', 'list', 'templates', 'close', 'message', 'broadcast', 'summarize'] },
       title: str(120),
       cwd: { type: 'string', maxLength: 500 },
       template: str(48),
-      layoutPreset: { type: 'string', enum: ['row', 'column', 'left-right-stack'] },
+      layoutPreset: { type: 'string', enum: ['row', 'column', 'left-right-stack', 'four-grid'] },
       objective: str(4000),
       contract: boardContractSchema,
       tasks: boardTaskSchema,
@@ -269,6 +269,14 @@ export function createTools({
       focus: { type: 'boolean' },
       leftRole: str(40), leftKind: str(32), leftCwd: { type: 'string', maxLength: 500 }, leftPrompt: str(8000),
       rightRole: str(40), rightKind: str(32), rightCwd: { type: 'string', maxLength: 500 }, rightPrompt: str(8000),
+      overrides: {
+        type: 'object',
+        description: '按栏位名覆盖角色/引擎/目录/首条任务；four-grid 的栏位为 left-top / left-bottom / right-top / right-bottom。',
+        additionalProperties: {
+          type: 'object',
+          properties: { role: str(40), kind: str(32), cwd: str(500), prompt: str(8000) },
+        },
+      },
       workstationId: str(64),
       slot: str(32),
       text: str(8000),
@@ -322,7 +330,7 @@ export function createTools({
         const { sid } = captureOrigin(exec?.agent);
         const template = String(args.template || '').trim();
         const layoutPreset = String(args.layoutPreset || '').trim();
-        const layoutLabel = { row: '左右双栏', column: '上下双栏', 'left-right-stack': '左一右二三栏' }[layoutPreset] || layoutPreset;
+        const layoutLabel = { row: '左右双栏', column: '上下双栏', 'left-right-stack': '左一右二三栏', 'four-grid': '四宫格（最多四工位）' }[layoutPreset] || layoutPreset;
         const leftDefault = template ? '（按模板）' : '前端';
         const rightDefault = template ? '（按模板）' : '后端';
         const leftRole = args.leftRole || leftDefault;
@@ -353,6 +361,7 @@ export function createTools({
           template: template || undefined, objective: args.objective || undefined, brief: args.brief || undefined,
           contract: args.contract, tasks: args.tasks,
           layoutPreset: !template && layoutPreset ? layoutPreset : undefined,
+          overrides: args.overrides,
         };
         const left = {};
         for (const [k, v] of [['role', args.leftRole], ['kind', args.leftKind], ['cwd', args.leftCwd], ['prompt', args.leftPrompt]]) {

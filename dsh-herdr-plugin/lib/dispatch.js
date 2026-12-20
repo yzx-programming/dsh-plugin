@@ -2,9 +2,9 @@
 // panel HTTP endpoint (UI-confirmed). Performs: ensure server -> resolve target
 // (existing pane, or create an isolated workspace + start an agent) -> ledger
 // create -> prompt -> mark working -> start watcher.
-import { ensureClaudeTrust } from './trust.js';
+import { ensureAgentTrust } from './trust.js';
 import { composePrompt, normalizePreamble } from './prompt.js';
-import { startAgentWithRetry } from './agents.js';
+import { agentStartArgs, startAgentWithRetry } from './agents.js';
 
 export function createDispatcher({ cli, server, ledger, watcher, logger, resolveCwd, preamble, autoTrust = true }) {
   const log = (level, msg) => { if (logger?.[level]) { try { logger[level](msg); } catch { /* ignore */ } } };
@@ -36,8 +36,8 @@ export function createDispatcher({ cli, server, ledger, watcher, logger, resolve
     // directories in a TTY pane; an unattended dispatch would exit. Pre-trust the
     // cwd in ~/.claude.json before starting the agent so no dialog appears.
     // 覆盖新建 workspace 与分派到现有 pane 两种情况。
-    if (kind === 'claude' && autoTrust && cwd) {
-      const t = ensureClaudeTrust(cwd, { logger });
+    if (autoTrust && cwd && (kind === 'claude' || kind === 'codex')) {
+      const t = ensureAgentTrust(cwd, { kind, logger });
       log('info', '[herdr] trust: ' + JSON.stringify(t));
     }
 
@@ -57,7 +57,9 @@ export function createDispatcher({ cli, server, ledger, watcher, logger, resolve
       // 就绪类错误退避重试（公共逻辑在 agents.js，工位与独立 CLI 共用同一保底）。
       let started = null; let startErr = null;
       try {
-        started = await startAgentWithRetry(cli, name, { kind, pane: paneId, timeoutMs: 60000, logger });
+        started = await startAgentWithRetry(cli, name, {
+          kind, pane: paneId, timeoutMs: 60000, logger, args: agentStartArgs(kind, { autoTrust }),
+        });
       } catch (e) {
         startErr = e;
       }
@@ -80,7 +82,7 @@ export function createDispatcher({ cli, server, ledger, watcher, logger, resolve
       if (workspaceId) { try { await cli.workspaceClose(workspaceId); } catch { /* ignore */ } }
       return { dispatched: false, taskId: task.id, target, reason: 'prompt failed: ' + e.message };
     }
-    ledger.transition(task.id, 'working', { lastAgentStatus: null });
+    ledger.transition(task.id, 'working', { lastAgentStatus: kind === 'qwen' ? 'working' : null });
     watcher.start();
     return { dispatched: true, taskId: task.id, target, paneId, workspaceId, cwd: cwd || null };
   };

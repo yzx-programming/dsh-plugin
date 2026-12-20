@@ -8,8 +8,8 @@
 
 import { isAbsolute, resolve as resolvePath } from 'node:path';
 import { ACTIVE_STATUSES } from './ledger.js';
-import { ensureClaudeTrust } from './trust.js';
-import { newAgentName, startAgentWithRetry } from './agents.js';
+import { ensureAgentTrust } from './trust.js';
+import { agentStartArgs, newAgentName, startAgentWithRetry } from './agents.js';
 import { composePrompt, normalizePreamble } from './prompt.js';
 import {
   applySlotOverrides, dualLayout, firstLeaf, isInternal, normalizeLayout, presetLayout,
@@ -33,7 +33,7 @@ export function createWorkstationService(deps = {}) {
     rememberProject = rememberRecentProject,
     makeName = newAgentName,
     startAgent = startAgentWithRetry,
-    trust = ensureClaudeTrust,
+    trust = ensureAgentTrust,
     sleep,
   } = deps;
 
@@ -158,12 +158,12 @@ export function createWorkstationService(deps = {}) {
     if (autoTrust) {
       const seen = new Set();
       for (const pane of leaves) {
-        if (pane.kind !== 'claude' || !pane.cwd) continue;
+        if (!['claude', 'codex'].includes(String(pane.kind || '').toLowerCase()) || !pane.cwd) continue;
         const key = pane.cwd.toLowerCase();
         if (seen.has(key)) continue;
         seen.add(key);
         try {
-          const t = trust(pane.cwd, { logger });
+          const t = trust(pane.cwd, { logger, kind: pane.kind });
           log('info', '[herdr] trust: ' + JSON.stringify(t));
         } catch (e) {
           log('warn', '[herdr] trust failed: ' + (e && e.message));
@@ -253,6 +253,7 @@ export function createWorkstationService(deps = {}) {
       try {
         const started = await startAgent(cli, pane.agentName, {
           kind: pane.kind, pane: pane.paneId, timeoutMs: 60000, sleep, logger,
+          args: agentStartArgs(pane.kind, { autoTrust }),
         });
         log('info', `[herdr] workstation start ${pane.agentName}: ` + JSON.stringify(started));
       } catch (e) {
@@ -355,7 +356,7 @@ export function createWorkstationService(deps = {}) {
       ledger.updateWorkstation(station.id, { panes });
       try {
         await cli.prompt(pane.paneId, composePrompt(prefix, (boards ? boardPromptNote(pane) : '') + briefNote() + source.prompt));
-        ledger.transition(task.id, 'working', { lastAgentStatus: null });
+        ledger.transition(task.id, 'working', { lastAgentStatus: pane.kind === 'qwen' ? 'working' : null });
         pane.prompted = true;
         pane.promptError = null;
         anyPrompted = true;

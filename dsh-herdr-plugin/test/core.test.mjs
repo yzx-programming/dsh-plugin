@@ -12,7 +12,9 @@ import {
 } from '../lib/teams.js';
 import { TaskLedger, ACTIVE_STATUSES } from '../lib/ledger.js';
 import { composePrompt, normalizePreamble } from '../lib/prompt.js';
-import { newAgentName, startAgentWithRetry } from '../lib/agents.js';
+import { agentStartArgs, newAgentName, startAgentWithRetry } from '../lib/agents.js';
+import { ensureCodexTrust } from '../lib/trust.js';
+import { Watcher } from '../lib/watcher.js';
 import { tempDir, FakeCli, FakeServer, makeWatcher, quietLogger } from './helpers.mjs';
 import { createDispatcher } from '../lib/dispatch.js';
 
@@ -70,8 +72,8 @@ test('layout: rejects invalid definitions', () => {
   assert.throws(() => normalizeLayout(seven), /最多支持 6/);
 });
 
-test('layout presets: row, column and left-right-stack', () => {
-  assert.deepEqual(LAYOUT_PRESET_IDS, ['row', 'column', 'left-right-stack']);
+test('layout presets: row, column, left-right-stack and four-grid', () => {
+  assert.deepEqual(LAYOUT_PRESET_IDS, ['row', 'column', 'left-right-stack', 'four-grid']);
   const row = presetLayout('row');
   assert.deepEqual(row.leaves.map((l) => [l.slot, l.role, l.kind]), [['left', '前端', 'claude'], ['right', '后端', 'claude']]);
   assert.equal(row.layout.direction, 'right');
@@ -86,6 +88,17 @@ test('layout presets: row, column and left-right-stack', () => {
   ]);
   assert.equal(stack.layout.direction, 'right');
   assert.equal(stack.layout.second.direction, 'down');
+
+  const grid = presetLayout('four-grid');
+  assert.deepEqual(grid.leaves.map((l) => [l.slot, l.role, l.kind]), [
+    ['left-top', '左上', 'claude'],
+    ['left-bottom', '左下', 'claude'],
+    ['right-top', '右上', 'claude'],
+    ['right-bottom', '右下', 'claude'],
+  ]);
+  assert.equal(grid.layout.direction, 'right');
+  assert.equal(grid.layout.first.direction, 'down');
+  assert.equal(grid.layout.second.direction, 'down');
 
   assert.throws(() => presetLayout('grid'), /未知布局预设/);
   assert.throws(() => presetLayout(''), /未知布局预设/);

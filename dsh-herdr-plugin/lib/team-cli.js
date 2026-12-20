@@ -8,8 +8,8 @@ import {
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { ensureClaudeTrust } from './trust.js';
-import { newAgentName, startAgentWithRetry } from './agents.js';
+import { ensureAgentTrust } from './trust.js';
+import { agentStartArgs, newAgentName, startAgentWithRetry } from './agents.js';
 import { firstLeaf, isInternal } from './layout.js';
 import { loadTeamTemplates, slotLabel, teamTemplatesPath } from './teams.js';
 import { runBoardCli } from './board-cli.js';
@@ -129,7 +129,7 @@ export async function runTeamCli(argv = [], deps = {}) {
   const { cli, server } = deps;
   const makeName = deps.makeName || newAgentName;
   const startAgent = deps.startAgent || startAgentWithRetry;
-  const trust = deps.trust || ensureClaudeTrust;
+  const trust = deps.trust || ensureAgentTrust;
 
   if (cmd === 'status' || cmd === 'list') {
     const teams = loadTeams(file);
@@ -238,11 +238,11 @@ export async function runTeamCli(argv = [], deps = {}) {
     try {
       const seen = new Set();
       for (const leaf of leaves) {
-        if (leaf.kind !== 'claude') continue;
+        if (!['claude', 'codex'].includes(String(leaf.kind || '').toLowerCase())) continue;
         const key = leaf.cwd.toLowerCase();
         if (seen.has(key)) continue;
         seen.add(key);
-        try { trust(leaf.cwd, {}); } catch { /* non-fatal */ }
+        try { trust(leaf.cwd, { kind: leaf.kind }); } catch { /* non-fatal */ }
       }
     } catch { /* non-fatal */ }
 
@@ -309,6 +309,7 @@ export async function runTeamCli(argv = [], deps = {}) {
       try {
         await startAgent(cli, agentName, {
           kind: p.kind, pane: p.paneId, timeoutMs: 60000, sleep: deps.sleep, logger: deps.logger,
+          args: agentStartArgs(p.kind),
         });
       } catch (e) {
         return rollback(`agent 启动失败（${slotLabel(p.slot)} · ${p.role}）：${((e && e.message) || String(e))}`);
