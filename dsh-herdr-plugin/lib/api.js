@@ -52,7 +52,7 @@ function readBody(req) {
 }
 
 export function registerHerdrApi(webServer, {
-  cli, server, ledger, watcher, dispatcher, workstations, teams, boards, logger,
+  cli, server, ledger, watcher, dispatcher, workstations, teams, boards, inbox, logger,
 }) {
   const log = (level, msg) => { if (logger?.[level]) { try { logger[level](msg); } catch { /* ignore */ } } };
 
@@ -71,12 +71,25 @@ export function registerHerdrApi(webServer, {
           if (state === 'running') { try { agents = await cli.listAgents(); } catch (e) { log('warn', '[herdr] state list: ' + e.message); } }
           const templates = teams?.templates ? teams.templates() : loadTeamTemplates();
           const recentProjects = teams?.recent ? teams.recent() : loadRecentProjects();
+          const boardSummaries = boards && typeof boards.listSummaries === 'function' ? await boards.listSummaries() : [];
+          if (inbox && boardSummaries.length) {
+            for (const b of boardSummaries) {
+              try {
+                const summary = await inbox.inbox.summary(b.id);
+                const recent = (await inbox.inbox.list(b.id)).slice(-5).map((d) => ({
+                  eventId: d.eventId, slot: d.slot, state: d.state, type: d.type, summary: d.summary,
+                  createdAt: d.createdAt, lastError: d.lastError || '',
+                }));
+                b.inbox = { ...summary, recent };
+              } catch { /* inbox is a read-only enhancement; never break /state */ }
+            }
+          }
           send(res, 200, {
             server: server.snapshotState(),
             agents,
             tasks: ledger.list({}),
             workstations: workstations?.list ? workstations.list({}) : [],
-            boards: boards && typeof boards.listSummaries === 'function' ? await boards.listSummaries() : [],
+            boards: boardSummaries,
             templates,
             recentProjects,
           });
@@ -87,7 +100,13 @@ export function registerHerdrApi(webServer, {
           if (!id) { send(res, 400, { error: 'workstationId required' }); return; }
           if (!boards) { send(res, 503, { error: 'team board service unavailable' }); return; }
           const shown = await boards.summarize(id);
-          send(res, 200, { ok: true, board: shown.board, conflicts: shown.conflicts, text: shown.text });
+          let inboxData = null;
+          if (inbox) {
+            try {
+              inboxData = { summary: await inbox.inbox.summary(id), deliveries: (await inbox.inbox.list(id)).slice(-100) };
+            } catch { /* optional */ }
+          }
+          send(res, 200, { ok: true, board: shown.board, conflicts: shown.conflicts, text: shown.text, inbox: inboxData });
           return;
         }
         if (method === 'GET' && route === '/snapshot') {

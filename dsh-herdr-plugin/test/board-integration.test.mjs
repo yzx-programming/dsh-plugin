@@ -7,8 +7,9 @@ import { registerHerdrApi } from '../lib/api.js';
 import { BoardService } from '../lib/board.js';
 import { BoardStore } from '../lib/board-store.js';
 import { createTools } from '../lib/tools.js';
+import { InboxStore } from '../lib/inbox.js';
 
-function makeApiHarness(boards) {
+function makeApiHarness(boards, inbox = null) {
   let handler = null;
   const webServer = { register(opts) { handler = opts.handler; return { dispose() {} }; } };
   registerHerdrApi(webServer, {
@@ -20,6 +21,7 @@ function makeApiHarness(boards) {
     workstations: { list: () => [] },
     teams: { templates: () => [], recent: () => [] },
     boards,
+    inbox,
   });
   async function get(path) {
     let status = 0; let body = '';
@@ -69,8 +71,9 @@ function makeTools(boards, extra = {}) {
     ctx, cli: extra.cli || {}, server: extra.server || {}, ledger: extra.ledger || {},
     watcher: extra.watcher || {}, originAgents: new Map(), dispatcher: extra.dispatcher || {},
     workstations: extra.workstations || {}, boards, resolveCwd: () => process.cwd(), logger: quietLogger,
+    inbox: extra.inbox || null,
   });
-  return { boardTool: list.find((t) => t.name === 'herdr_board'), workstationTool: list.find((t) => t.name === 'herdr_workstation'), answers, list };
+  return { boardTool: list.find((t) => t.name === 'herdr_board'), workstationTool: list.find((t) => t.name === 'herdr_workstation'), inboxTool: list.find((t) => t.name === 'herdr_inbox'), answers, list };
 }
 
 test('herdr_board requires confirmation, then writes; show/closeout read-only', async () => {
@@ -116,4 +119,105 @@ test('herdr_workstation forwards contract/tasks to create and exposes new schema
   assert.equal(r.ok, true);
   assert.equal(received.contract, contract);
   assert.equal(received.tasks, tasks);
+});
+
+test('API /state and /board expose durable inbox summaries without board writes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'herdr-api-inbox-'));
+  const store = new BoardStore({ dir: join(dir, 'boards') });
+  const inboxStore = new InboxStore({ dir: store.dir, store });
+  const boards = new BoardService({
+    store, briefDir: join(dir, 'briefs'),
+    onEvents: async (board, events) => { for (const event of events) await inboxStore.ingest(board.id, { event, slots: event.audience, now: 1000 }); },
+  });
+  await boards.createTeam({ id: 'tm1', title: '收件箱 API', members: [{ slot: 'left', role: '前端', paneId: 'w1:p1' }] });
+  await boards.addTask('tm1', { title: 'A', ownerSlot: 'left' }, { actor: { kind: 'lead' } });
+  const events = (await boards.show('tm1')).board.outbox;
+  assert.ok(events.length >= 1);
+  for (const event of events) await inboxStore.ingest('tm1', { event, slots: event.audience, now: 1000 });
+  const revision = (await boards.show('tm1')).board.revision;
+  const h = makeApiHarness(boards, { inbox: inboxStore });
+  const state = await h.get('/state');
+  assert.equal(state.status, 200);
+  const summary = state.json.boards[0].inbox;
+  assert.equal(summary.total, events.reduce((n, e) => n + e.audience.length, 0));
+  assert.equal(summary.pending, summary.total);
+  assert.equal(summary.unread, summary.total);
+  assert.ok(summary.recent.length >= 1 && summary.recent.length <= 5);
+  assert.ok(summary.recent.every((r) => r.eventId && r.slot && r.state === 'pending' && r.summary));
+  const board = await h.get('/board?workstationId=tm1');
+  assert.equal(board.status, 200);
+  assert.equal(board.json.inbox.summary.total, summary.total);
+  assert.equal(board.json.inbox.deliveries.length, summary.total);
+  assert.equal((await boards.show('tm1')).board.revision, revision, 'inbox ingest never touches board revision');
+});
+
+test('herdr_inbox lists, confirms ack, and replays failed rows only through the tool', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'herdr-tool-inbox-'));
+  const store = new BoardStore({ dir: join(dir, 'boards') });
+  let boards;
+  const inboxStore = new InboxStore({ dir: store.dir, store });
+  inboxStore.leaseMs = 10;
+  boards = new BoardService({
+    store, briefDir: join(dir, 'briefs'),
+    onEvents: async (board, events) => { for (const event of events) await inboxStore.ingest(board.id, { event, slots: event.audience, now: 1000 }); },
+  });
+  await boards.createTeam({ id: 'tm1', title: '工具收件箱', members: [{ slot: 'left', role: '前端', paneId: 'w1:p1' }] });
+  await boards.addTask('tm1', { title: 'A', ownerSlot: 'left' }, { actor: { kind: 'lead' } });
+  const eventId = (await boards.show('tm1')).board.outbox[0].id;
+  const { inboxTool, answers, boardTool } = makeTools(boards, { inbox: { inbox: inboxStore } });
+  assert.ok(inboxTool, 'herdr_inbox 已注册');
+  assert.deepEqual(inboxTool.parameters.properties.action.enum, ['list', 'ack', 'replay']);
+  assert.ok(boardTool.parameters.properties.audience && boardTool.parameters.properties.overrideReason);
+  assert.equal(boardTool.parameters.properties.checks.items.properties.status.enum.join(','), 'pass,fail,unknown');
+
+  let r = await inboxTool.execute({ action: 'list', teamId: 'tm1', slot: 'left' });
+  assert.equal(r.ok, true);
+  assert.match(r.text, /待投递/);
+  assert.match(r.text, new RegExp(eventId));
+  assert.equal((await inboxStore.list('tm1')).find((d) => d.slot === 'left').state, 'pending');
+  r = await inboxTool.execute({ action: 'list', teamId: 'tm1', slot: 'ghost' });
+  assert.equal(r.ok, false);
+  r = await inboxTool.execute({ action: 'list', teamId: 'missing' });
+  assert.equal(r.ok, false);
+
+  answers.push([{ id: 'herdr_confirm', selected: '取消' }]);
+  r = await inboxTool.execute({ action: 'ack', teamId: 'tm1', slot: 'left', eventId });
+  assert.equal(r.ok, false);
+  assert.equal((await inboxStore.list('tm1')).find((d) => d.slot === 'left').state, 'pending');
+  answers.push([{ id: 'herdr_confirm', selected: '确认' }]);
+  r = await inboxTool.execute({ action: 'ack', teamId: 'tm1', slot: 'left', eventId });
+  assert.equal(r.ok, true);
+  assert.match(r.text, /已读：匹配 1 条，更新 1 条/);
+  assert.equal((await inboxStore.list('tm1')).find((d) => d.slot === 'left').state, 'acked');
+  const rev = (await boards.show('tm1')).board.revision;
+
+  r = await inboxTool.execute({ action: 'replay', teamId: 'tm1', eventId: 'all' });
+  assert.equal(r.ok, false);
+  assert.match(r.text, /必须指定 slot/);
+  r = await inboxTool.execute({ action: 'replay', teamId: 'tm1', slot: 'left', eventId, confirmed: true });
+  assert.equal(r.ok, true, 'acked rows are not replayed');
+  assert.match(r.text, /重置 0 条/);
+  assert.equal((await boards.show('tm1')).board.revision, rev);
+
+  // Deliver failure to failed, then confirm replay.
+  await inboxTool.execute({ action: 'ack', teamId: 'tm1', slot: 'lead', eventId, confirmed: true });
+  // ack lead does not matter for left; create a fresh event and fail it manually.
+  await boards.addTask('tm1', { title: 'B', ownerSlot: 'left' }, { actor: { kind: 'lead' } });
+  const second = (await boards.show('tm1')).board.outbox.filter((e) => e.type === 'task_added').at(-1);
+  for (let i = 0; i < 3; i += 1) {
+    await inboxStore.claim('tm1', { slot: 'left', now: 1000 + i, maxAttempts: 1, leaseMs: 10 });
+    await inboxStore.markFailed('tm1', { eventId: second.id, slot: 'left', error: 'pane gone', now: 1000 + i, maxAttempts: 1 });
+  }
+  assert.equal((await inboxStore.list('tm1')).find((d) => d.eventId === second.id && d.slot === 'left').state, 'failed');
+  r = await inboxTool.execute({ action: 'replay', teamId: 'tm1', slot: 'left', eventId: second.id, confirmed: false });
+  assert.equal(r.ok, false);
+  answers.push([{ id: 'herdr_confirm', selected: '确认' }]);
+  r = await inboxTool.execute({ action: 'replay', teamId: 'tm1', slot: 'left', eventId: second.id });
+  assert.equal(r.ok, true);
+  assert.match(r.text, /重置 1 条/);
+  const row = (await inboxStore.list('tm1')).find((d) => d.eventId === second.id && d.slot === 'left');
+  assert.deepEqual([row.state, row.attempts], ['pending', 0]);
+  r = await inboxTool.execute({ action: 'nope', teamId: 'tm1' });
+  assert.equal(r.ok, false);
+  assert.match(r.text, /未知 action/);
 });

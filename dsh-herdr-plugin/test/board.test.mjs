@@ -115,6 +115,8 @@ test('task FSM: claim, block, resume, submit, reject, resubmit, accept; illegal 
   await assert.rejects(() => s.transitionTask('tm1', 'T-001', 'submit', { actor: right }), { code: 'INVALID_TRANSITION' });
   r = await s.transitionTask('tm1', 'T-001', 'reject', { actor: lead, reason: '缺错误码' }); assert.equal(r.task.status, 'in_progress'); assert.equal(r.task.reviewNote, '缺错误码');
   r = await s.transitionTask('tm1', 'T-001', 'submit', { actor: right }); assert.equal(r.task.reviewNote, '');
+  await assert.rejects(() => s.transitionTask('tm1', 'T-001', 'accept', { actor: lead }), (e) => e.code === 'GATE_BLOCKED' && e.details.blockers.length > 0);
+  await s.addEvidence('tm1', { taskId: 'T-001', files: ['src/api/a.js'], checks: [{ command: 'npm test', result: '3 passed', status: 'pass' }] }, { actor: right });
   r = await s.transitionTask('tm1', 'T-001', 'accept', { actor: lead }); assert.equal(r.task.status, 'done'); assert.equal(r.task.completedAt, 1000);
   await assert.rejects(() => s.transitionTask('tm1', 'T-001', 'cancel', { actor: lead }), { code: 'INVALID_TRANSITION' });
 });
@@ -123,7 +125,9 @@ test('dependencies block claim until done; addTask/updateTask validate and detec
   const { s } = svc(); await s.createTeam({ ...base, tasks: [{ key: 'a', title: '先做', ownerSlot: 'left' }, { key: 'b', title: '后做', ownerSlot: 'right', dependsOn: ['a'] }] });
   const right = { kind: 'member', slot: 'right' }, left = { kind: 'member', slot: 'left' }, lead = { kind: 'lead' };
   await assert.rejects(() => s.transitionTask('tm1', 'T-002', 'claim', { actor: right }), { code: 'DEPENDENCIES_NOT_DONE' });
-  await s.transitionTask('tm1', 'T-001', 'claim', { actor: left }); await s.transitionTask('tm1', 'T-001', 'submit', { actor: left }); await s.transitionTask('tm1', 'T-001', 'accept', { actor: lead });
+  await s.transitionTask('tm1', 'T-001', 'claim', { actor: left }); await s.transitionTask('tm1', 'T-001', 'submit', { actor: left });
+  await s.addEvidence('tm1', { taskId: 'T-001', commits: ['abc123'], checks: [{ command: 'npm test', result: '3 passed', status: 'pass' }] }, { actor: left });
+  await s.transitionTask('tm1', 'T-001', 'accept', { actor: lead });
   assert.equal((await s.transitionTask('tm1', 'T-002', 'claim', { actor: right })).task.status, 'in_progress');
   await assert.rejects(() => s.addTask('tm1', { title: '坏依赖', ownerSlot: 'left', dependsOn: ['T-404'] }, { actor: lead }), { code: 'INVALID_DEPENDENCY' });
   await assert.rejects(() => s.updateTask('tm1', 'T-002', { dependsOn: ['T-002'] }, { actor: lead }), { code: 'DEPENDENCY_CYCLE' });
@@ -184,8 +188,8 @@ test('P1 exit scenario: two members update contract, tasks, decisions, evidence 
   await s.transitionTask('tm1', 'T-001', 'claim', { actor: left }); await s.transitionTask('tm1', 'T-002', 'claim', { actor: right });
   await s.addDecision('tm1', { title: '完成字段类型', conclusion: 'done 用 boolean', impact: ['前端', '后端'] }, { actor: right });
   await s.setContract('tm1', { interfaces: ['GET /todos -> [{id:number,title:string,done:boolean}]'] }, { actor: lead });
-  await s.addEvidence('tm1', { taskId: 'T-001', files: ['frontend/todo.js'], checks: [{ command: 'npm test', result: '2 passed' }] }, { actor: left });
-  await s.addEvidence('tm1', { taskId: 'T-002', files: ['server/todos.js'], checks: [{ command: 'npm test', result: '2 passed' }] }, { actor: right });
+  await s.addEvidence('tm1', { taskId: 'T-001', files: ['frontend/todo.js'], checks: [{ command: 'npm test', result: '2 passed', status: 'pass' }] }, { actor: left });
+  await s.addEvidence('tm1', { taskId: 'T-002', files: ['server/todos.js'], checks: [{ command: 'npm test', result: '2 passed', status: 'pass' }] }, { actor: right });
   await s.transitionTask('tm1', 'T-001', 'submit', { actor: left }); await s.transitionTask('tm1', 'T-002', 'submit', { actor: right });
   await s.transitionTask('tm1', 'T-001', 'accept', { actor: lead }); await s.transitionTask('tm1', 'T-002', 'accept', { actor: lead });
   const shown = await s.show('tm1');

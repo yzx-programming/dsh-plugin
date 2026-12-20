@@ -102,4 +102,33 @@ export class BoardStore {
       return { board: draft, result };
     });
   }
+
+  // Auxiliary per-team state (for example the durable P2 inbox). It shares
+  // the team's lock directory, so board writes and inbox delivery state never
+  // race, but it is a separate file and never advances the board revision.
+  _auxFile(id, name) {
+    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(String(name || ''))) throw new BoardStoreError('INVALID_AUX_NAME', `非法附属状态名：${name}`);
+    return join(this._dir(id), `${name}.json`);
+  }
+  async auxRead(id, name, initial = null) {
+    try { return JSON.parse(readFileSync(this._auxFile(id, name), 'utf8')); }
+    catch (e) {
+      if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return initial == null ? null : structuredClone(initial);
+      throw e;
+    }
+  }
+  async auxMutate(id, name, initial, mutator) {
+    return this._withLock(id, async () => {
+      let current;
+      try { current = JSON.parse(readFileSync(this._auxFile(id, name), 'utf8')); }
+      catch (e) {
+        if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) current = structuredClone(initial);
+        else throw e;
+      }
+      const draft = structuredClone(current);
+      const result = await mutator(draft);
+      atomicWriteText(this._auxFile(id, name), JSON.stringify(draft, null, 2));
+      return { state: draft, result };
+    });
+  }
 }

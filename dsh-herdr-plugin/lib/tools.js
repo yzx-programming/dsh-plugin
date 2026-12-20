@@ -42,7 +42,7 @@ function textResult(text) {
 }
 
 export function createTools({
-  ctx, cli, server, ledger, watcher, originAgents, dispatcher, workstations, boards, resolveCwd, logger,
+  ctx, cli, server, ledger, watcher, originAgents, dispatcher, workstations, boards, inbox, resolveCwd, logger,
 }) {
   const log = (level, msg) => { if (logger?.[level]) { try { logger[level](msg); } catch { /* ignore */ } } };
 
@@ -433,16 +433,17 @@ export function createTools({
   function boardTool() {
     const ACTIONS = ['show', 'closeout', 'contract_set', 'task_add', 'task_update', 'task_accept', 'task_reject', 'decision_add', 'evidence_add'];
     const WRITE = new Set(ACTIONS.filter((a) => a !== 'show' && a !== 'closeout'));
-    const boardChecksSchema = { type: 'array', items: { type: 'object', additionalProperties: false, required: ['command', 'result'], properties: { command: { type: 'string' }, result: { type: 'string' } } } };
+    const boardChecksSchema = { type: 'array', items: { type: 'object', additionalProperties: false, required: ['command', 'result'], properties: { command: { type: 'string' }, result: { type: 'string' }, status: { type: 'string', enum: ['pass', 'fail', 'unknown'] } } } };
     return {
       name: 'herdr_board',
-      description: 'Read and write the P1 team board for one workstation. Read-only: show, closeout. Tech Lead writes (require explicit user confirmation: first ask via ask_user_question, then call confirmed:true): contract_set (update interfaces/boundaries/acceptance/testCommand; version increments), task_add, task_update (title/description/ownerSlot/owns/dependsOn/acceptance, never status), task_accept, task_reject (reason required), decision_add, evidence_add. Tasks use T-001 ids; ownerSlot must be a member slot. evidence_add must include at least one of files/commits/checks/note. P1 outbox is record-only, no automatic notifications.',
+      description: 'Read and write the team board for one workstation. Read-only: show, closeout. Tech Lead writes (require explicit user confirmation: first ask via ask_user_question, then call confirmed:true): contract_set (update interfaces/boundaries/acceptance/testCommand; version increments; optional audience lists member slots, lead is added automatically), task_add, task_update (title/description/ownerSlot/owns/dependsOn/acceptance, never status), task_accept (blocked by evidence gate unless overrideReason gives an explicit human-approved waiver), task_reject (reason required), decision_add (optional audience), evidence_add. Tasks use T-001 ids; ownerSlot must be a member slot. evidence checks carry status pass/fail/unknown (omitted defaults to unknown); checks/fail/unknown without a pass block acceptance. Events are automatically written to the durable per-member inbox; handoff_ready fires when a completed task unblocks a dependent task.',
       parameters: obj({
         action: { type: 'string', enum: ACTIONS },
         workstationId: str(64), expectedRevision: { type: 'integer', minimum: 0 }, confirmed: { type: 'boolean' },
         interfaces: { type: 'array', items: { type: 'string' } }, boundaries: { type: 'array', items: { type: 'string' } }, acceptance: { type: 'array', items: { type: 'string' } }, testCommand: str(2000),
+        audience: { type: 'array', items: { type: 'string' } },
         title: str(160), description: str(4000), ownerSlot: str(32), owns: { type: 'array', items: { type: 'string' } }, dependsOn: { type: 'array', items: { type: 'string' } },
-        taskId: str(48), reason: str(2000), conclusion: str(4000), rationale: str(4000), impact: { type: 'array', items: { type: 'string' } },
+        taskId: str(48), reason: str(2000), overrideReason: str(1000), conclusion: str(4000), rationale: str(4000), impact: { type: 'array', items: { type: 'string' } },
         files: { type: 'array', items: { type: 'string' } }, commits: { type: 'array', items: { type: 'string' } }, checks: boardChecksSchema, unverified: { type: 'array', items: { type: 'string' } }, note: str(4000),
       }, ['action', 'workstationId']),
       output: { schema: obj({ ok: { type: 'boolean' }, text: { type: 'string' } }, ['ok', 'text']), render: (a, v) => [{ type: 'text', text: String(v.text || '').slice(0, 300) }] },
@@ -459,7 +460,8 @@ export function createTools({
           const opts = { actor: { kind: 'lead' }, expectedRevision: args.expectedRevision };
           if (action === 'contract_set') {
             const input = {}; for (const k of ['interfaces', 'boundaries', 'acceptance', 'testCommand']) if (args[k] !== undefined) input[k] = args[k];
-            label = `更新团队 ${id} 的契约（新版本会通知成员重新阅读 brief）`; call = () => boards.setContract(id, input, opts);
+            if (args.audience !== undefined) input.audience = args.audience;
+            label = `更新团队 ${id} 的契约（新版本会通知${args.audience ? '指定受众' : '全体成员'}重新阅读 brief）`; call = () => boards.setContract(id, input, opts);
           } else if (action === 'task_add') {
             label = `给团队 ${id} 添加任务「${args.title || ''}」（负责人 ${args.ownerSlot || '待认领'}）`;
             call = () => boards.addTask(id, { title: args.title, description: args.description, ownerSlot: args.ownerSlot || null, owns: args.owns, acceptance: args.acceptance, dependsOn: args.dependsOn }, opts);
@@ -471,11 +473,12 @@ export function createTools({
             label = `更新团队 ${id} 的任务 ${args.taskId}`; call = () => boards.updateTask(id, args.taskId, patch, opts);
           } else if (action === 'task_accept' || action === 'task_reject') {
             const act = action === 'task_accept' ? 'accept' : 'reject';
-            label = `${act === 'accept' ? '验收通过' : '退回'}团队 ${id} 的任务 ${args.taskId}${args.reason ? '：' + args.reason : ''}`;
-            call = () => boards.transitionTask(id, args.taskId, act, { ...opts, reason: args.reason });
+            const why = args.overrideReason || args.reason;
+            label = `${act === 'accept' ? (args.overrideReason ? '豁免验收' : '验收通过') : '退回'}团队 ${id} 的任务 ${args.taskId}${why ? '：' + why : ''}`;
+            call = () => boards.transitionTask(id, args.taskId, act, { ...opts, reason: args.reason, overrideReason: args.overrideReason });
           } else if (action === 'decision_add') {
             label = `记录团队 ${id} 的决策「${args.title || ''}」：${args.conclusion || ''}`;
-            call = () => boards.addDecision(id, { title: args.title, conclusion: args.conclusion, rationale: args.rationale, impact: args.impact }, opts);
+            call = () => boards.addDecision(id, { title: args.title, conclusion: args.conclusion, rationale: args.rationale, impact: args.impact, ...(args.audience !== undefined ? { audience: args.audience } : {}) }, opts);
           } else if (action === 'evidence_add') {
             label = `为团队 ${id} 的任务 ${args.taskId} 记录证据`;
             call = () => boards.addEvidence(id, { taskId: args.taskId, files: args.files, commits: args.commits, checks: args.checks, unverified: args.unverified, note: args.note }, opts);
@@ -492,5 +495,66 @@ export function createTools({
     };
   }
 
-  return [agentsTool, dispatchTool, readTool, respondTool, tasksTool, serverTool, workstationTool, boardTool()];
+  function inboxTool() {
+    const ACTIONS = ['list', 'ack', 'replay'];
+    return {
+      name: 'herdr_inbox',
+      description: 'Inspect or acknowledge the durable per-member inbox for one team. list is read-only (optional slot filter). ack marks one event or all events for a recipient slot as read; replay re-queues one event or all events for a slot. ack and replay require explicit user confirmation (ask via ask_user_question, then call with confirmed:true). Acknowledgements never change the board revision.',
+      parameters: obj({
+        action: { type: 'string', enum: ACTIONS },
+        teamId: str(64), slot: str(32), eventId: str(64), confirmed: { type: 'boolean' },
+      }, ['action', 'teamId']),
+      output: { schema: obj({ ok: { type: 'boolean' }, text: { type: 'string' } }, ['ok', 'text']), render: (a, v) => [{ type: 'text', text: String(v.text || '').slice(0, 300) }] },
+      async execute(args) {
+        const reply = (ok, text) => ({ ok: !!ok, text: String(text || '') });
+        if (!inbox) return reply(false, '收件箱服务不可用');
+        const teamId = String(args.teamId || '').trim();
+        const action = String(args.action || '').trim();
+        if (!teamId) return reply(false, '需要 teamId');
+        try {
+          let board;
+          try { board = await boards.store.read(teamId); } catch { return reply(false, `团队 ${teamId} 不存在`); }
+          const known = new Set([...(board.members || []).map((m) => m.slot), 'lead']);
+          const slot = args.slot ? String(args.slot).trim() : null;
+          if (action === 'list') {
+            if (slot && !known.has(slot)) return reply(false, `slot ${slot} 不是该团队成员`);
+            const rows = await inbox.inbox.list(teamId, { slot });
+            const summary = await inbox.inbox.summary(teamId, { slot });
+            const lines = [`收件箱 ${teamId}：共 ${summary.total} 条，待投递 ${summary.pending}，投递中 ${summary.delivering}，已投递 ${summary.delivered}，失败 ${summary.failed}，已读 ${summary.acked}，未读 ${summary.unread}`];
+            for (const d of rows.slice(-100)) {
+              lines.push(`- ${d.eventId} · ${d.slot} · ${d.state} · ${d.type}：${d.summary}${d.lastError ? `（错误：${d.lastError}）` : ''}`);
+            }
+            if (rows.length > 100) lines.push(`… 仅显示最近 100 条（共 ${rows.length} 条）`);
+            return reply(true, lines.join('\n'));
+          }
+          const eventId = String(args.eventId || 'all').trim() || 'all';
+          if (action === 'ack') {
+            if (!slot) return reply(false, 'ack 需要 slot');
+            if (!known.has(slot)) return reply(false, `slot ${slot} 不是该团队成员`);
+            const question = `确认把团队 ${teamId} 的 ${slot} 收件箱中${eventId === 'all' ? '全部事件' : `事件 ${eventId}`}标记为已读？`;
+            const c = await gate(args, question, '确认收件箱已读', [{ label: '确认', description: '标记已读，board revision 不变' }, { label: '取消', description: '不修改' }]);
+            if (c.needsConfirmation) return reply(false, CONFIRM_HINT + question);
+            if (!c.ok) return reply(false, c.choice ? '用户已取消' : (c.reason || 'skipped'));
+            const r = await inbox.inbox.ack(teamId, { slot, eventId });
+            return reply(true, `已读：匹配 ${r.matched} 条，更新 ${r.changed} 条（团队 ${teamId}，${slot}）`);
+          }
+          if (action === 'replay') {
+            if (eventId === 'all' && !slot) return reply(false, '重投全部事件必须指定 slot，避免误重投多人收件箱');
+            if (slot && !known.has(slot)) return reply(false, `slot ${slot} 不是该团队成员`);
+            const question = `确认由 Tech Lead 重投团队 ${teamId} 中${slot ? ` ${slot} ` : '所有成员'}的${eventId === 'all' ? '全部事件' : `事件 ${eventId}`}？`;
+            const c = await gate(args, question, '确认重投收件箱事件', [{ label: '确认', description: '重置为待投递并清除重试计数' }, { label: '取消', description: '不修改' }]);
+            if (c.needsConfirmation) return reply(false, CONFIRM_HINT + question);
+            if (!c.ok) return reply(false, c.choice ? '用户已取消' : (c.reason || 'skipped'));
+            const r = await inbox.inbox.replay(teamId, { slot, eventId });
+            return reply(true, `重投：匹配 ${r.matched} 条，重置 ${r.changed} 条（团队 ${teamId}${slot ? `，${slot}` : ''}）`);
+          }
+          return reply(false, '未知 action：' + action + '（可用 list/ack/replay）');
+        } catch (e) {
+          return reply(false, e && e.code ? `[${e.code}] ${e.message}` : ((e && e.message) || String(e)));
+        }
+      },
+    };
+  }
+
+  return [agentsTool, dispatchTool, readTool, respondTool, tasksTool, serverTool, workstationTool, boardTool(), inboxTool()];
 }

@@ -303,6 +303,7 @@ export function createWorkstationService(deps = {}) {
       try {
         const createdBoard = await boards.createTeam({
           id: station.id, title, cwd: baseCwd, objective, template: templateId, workspaceId, tabId,
+          leadSessionId: sid || null,
           members: recordPanes.map((p) => ({
             slot: p.slot, role: p.role, kind: p.kind, cwd: p.cwd, paneId: p.paneId, agentName: p.agentName,
           })),

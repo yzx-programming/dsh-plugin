@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { slotLabel } from './teams.js';
 import { atomicWriteText, BoardStore, defaultBoardsDir } from './board-store.js';
 import { renderBoard, renderBrief, renderCloseout } from './board-format.js';
+import { findConflicts, assessTaskGate, CHECK_STATUSES } from './gate.js';
+export { findConflicts };
 
 export class BoardError extends Error {
   constructor(code, message, details = {}) { super(message); this.name = 'BoardError'; this.code = code; this.details = details; }
@@ -50,6 +52,27 @@ function normActor(actor) {
   throw bad('INVALID_INPUT', '缺少合法的操作者（成员 slot 或 Tech Lead）');
 }
 function actorLabel(a) { return a.role === 'lead' ? 'lead' : a.slot; }
+function eventAudience(board, raw, { allByDefault = false } = {}) {
+  const members = (board.members || []).map((m) => m.slot);
+  if (raw == null) {
+    if (!allByDefault) throw bad('INVALID_INPUT', '缺少 audience');
+    // Default team-wide broadcasts keep the Tech Lead in the loop too.
+    return [...new Set([...members, 'lead'])];
+  }
+  if (!Array.isArray(raw)) throw bad('INVALID_INPUT', 'audience 必须是团队成员栏位名数组');
+  const allowed = new Set([...members, 'lead']);
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || !item.trim()) throw bad('INVALID_INPUT', 'audience 栏位名必须是非空字符串');
+    const slot = item.trim();
+    if (!allowed.has(slot)) throw bad('INVALID_INPUT', `audience 包含非团队成员栏位：${slot}`);
+    if (!out.includes(slot)) out.push(slot);
+  }
+  // Explicit audiences always include the Tech Lead so contract/decision
+  // changes affecting coordination are visible to the lead as well.
+  if (!out.includes('lead')) out.push('lead');
+  return out;
+}
 function assertLead(a) { if (a.role !== 'lead') throw bad('FORBIDDEN', '此操作仅 Tech Lead 可执行'); }
 function assertActive(board) { if (board.status !== 'active') throw bad('BOARD_CLOSED', `团队板已关闭：${board.id}`); }
 function assertMember(board, slot) { if (!board.members.some((m) => m.slot === slot)) throw bad('UNKNOWN_MEMBER', `不是团队成员：${slot}`); }
@@ -82,22 +105,6 @@ function assertNoCycle(tasks) {
   };
   for (const t of tasks) visit(t.id);
 }
-function pathsOverlap(a, b) {
-  const x = a.toLowerCase(), y = b.toLowerCase();
-  return x === y || x.startsWith(y + '/') || y.startsWith(x + '/');
-}
-export function findConflicts(board) {
-  const open = (board.tasks || []).filter((t) => !['done', 'cancelled'].includes(t.status) && t.owner);
-  const out = [];
-  for (let i = 0; i < open.length; i++) for (let j = i + 1; j < open.length; j++) {
-    const a = open[i], b = open[j]; if (a.owner === b.owner) continue;
-    let hit = null;
-    for (const pa of a.owns || []) for (const pb of b.owns || []) if (!hit && pathsOverlap(pa, pb)) hit = [pa, pb];
-    if (hit) out.push({ tasks: [a.id, b.id], owners: [a.owner, b.owner], paths: hit });
-  }
-  return out;
-}
-
 function normalizeContract(raw = {}) {
   if (!isObj(raw)) throw bad('INVALID_INPUT', 'contract 必须是对象');
   return { interfaces: strList(raw.interfaces, 'contract.interfaces', { itemMax: 2000 }), boundaries: strList(raw.boundaries, 'contract.boundaries', { itemMax: 2000 }), acceptance: strList(raw.acceptance, 'contract.acceptance', { itemMax: 2000 }), testCommand: optStr(raw.testCommand, 'contract.testCommand', 2000) };
@@ -147,12 +154,13 @@ function buildCreateBoard(input, fallback = {}) {
   const init = normalizeInitialTasks(input.tasks, members, counters, ts, 'lead');
   return { schema: 1, id, revision: 0, title, cwd, objective: optStr(input.objective, 'objective', 20000), brief: input.brief == null ? null : optStr(input.brief, 'brief', 12000), briefPath: null,
     template: input.template ? String(input.template) : null, status: 'active', createdAt: ts, updatedAt: ts, createdBy: 'lead', members,
+    leadSessionId: typeof input.leadSessionId === 'string' && input.leadSessionId.trim() ? input.leadSessionId.trim().slice(0, 200) : null,
     contract: { version: 1, updatedAt: ts, updatedBy: 'lead', ...contract }, tasks: init.tasks, decisions: [], evidence: [], outbox: [], counters: init.counters, closedAt: null, closeout: null, workspaceId: input.workspaceId || null };
 }
 
 export class BoardService {
-  constructor({ store = new BoardStore({ dir: defaultBoardsDir() }), briefDir = null, now = () => Date.now() } = {}) {
-    this.store = store; this.briefDir = briefDir ?? inputBriefDir(store.dir); this.now = now;
+  constructor({ store = new BoardStore({ dir: defaultBoardsDir() }), briefDir = null, now = () => Date.now(), onEvents = null } = {}) {
+    this.store = store; this.briefDir = briefDir ?? inputBriefDir(store.dir); this.now = now; this.onEvents = onEvents;
   }
   validateDraft(input = {}) {
     buildCreateBoard({ ...input, id: 'draft', title: input.title || 'draft', cwd: input.cwd || '.', brief: null }, { now: this.now(), id: 'draft', title: 'draft', cwd: '.' });
@@ -171,23 +179,33 @@ export class BoardService {
   async show(id) { const board = await this.store.read(id); const conflicts = findConflicts(board); return { board, conflicts, text: renderBoard({ board, conflicts }) }; }
   async _mutate(id, fn, { actor, expectedRevision } = {}) {
     const a = normActor(actor);
+    let created = [];
     const r = await this.store.mutate(id, async (draft) => {
       assertActive(draft); assertRevision(draft, expectedRevision);
       if (a.role === 'member') assertMember(draft, a.slot);
+      const before = draft.outbox.length;
       const result = await fn(draft, a);
+      created = draft.outbox.slice(before);
       if (draft.briefPath) atomicWriteText(draft.briefPath, renderBrief(draft));
       return result;
     });
+    // Routing is an after-commit side effect: a notification problem must
+    // never turn a committed board write into an apparent failure.
+    if (this.onEvents && created.length) {
+      try { await this.onEvents(r.board, created.map((e) => ({ ...e, refs: [...(e.refs || [])], audience: [...(e.audience || [])] }))); } catch { /* inbox is retried from durable delivery state */ }
+    }
     return { board: r.board, ...(r.result || {}) };
   }
   _enqueue(board, { type, audience = [], summary, refs = [] }) {
     const dedupeKey = `${type}|${refs.join(',')}`;
-    if (board.outbox.some((e) => e.dedupeKey === dedupeKey)) return;
+    if (board.outbox.some((e) => e.dedupeKey === dedupeKey)) return null;
     board.counters.event += 1;
-    board.outbox.push({ id: `O-${String(board.counters.event).padStart(4, '0')}`, type, audience, summary, refs, dedupeKey, status: 'pending', createdAt: this.now() });
+    const event = { id: `O-${String(board.counters.event).padStart(4, '0')}`, type, audience, summary, refs, dedupeKey, status: 'pending', createdAt: this.now() };
+    board.outbox.push(event);
+    return event;
   }
   _pushConflicts(board, conflicts) {
-    for (const f of conflicts) this._enqueue(board, { type: 'ownership_conflict', audience: [...new Set(f.owners)], summary: `写入范围重叠：${f.tasks.join(' ↔ ')}（${f.paths.join(' ↔ ')}）`, refs: ['ownership_conflict', f.tasks.join(','), ...f.paths] });
+    for (const f of conflicts) this._enqueue(board, { type: 'ownership_conflict', audience: [...new Set([...f.owners, 'lead'])], summary: `写入范围重叠：${f.tasks.join(' ↔ ')}（${f.paths.join(' ↔ ')}）`, refs: ['ownership_conflict', f.tasks.join(','), ...f.paths] });
   }
   async setContract(id, input = {}, opts = {}) {
     return this._mutate(id, (d, a) => {
@@ -197,7 +215,8 @@ export class BoardService {
       const next = { ...d.contract }; if (has(input, 'interfaces')) next.interfaces = strList(input.interfaces, 'interfaces', { itemMax: 2000 }); if (has(input, 'boundaries')) next.boundaries = strList(input.boundaries, 'boundaries', { itemMax: 2000 }); if (has(input, 'acceptance')) next.acceptance = strList(input.acceptance, 'acceptance', { itemMax: 2000 }); if (has(input, 'testCommand')) next.testCommand = optStr(input.testCommand, 'testCommand', 2000);
       if (JSON.stringify({ interfaces: next.interfaces, boundaries: next.boundaries, acceptance: next.acceptance, testCommand: next.testCommand }) === JSON.stringify({ interfaces: d.contract.interfaces, boundaries: d.contract.boundaries, acceptance: d.contract.acceptance, testCommand: d.contract.testCommand })) throw bad('NO_CHANGES', '契约没有变化');
       d.contract = { ...next, version: d.contract.version + 1, updatedAt: this.now(), updatedBy: actorLabel(a) };
-      this._enqueue(d, { type: 'contract_changed', audience: d.members.map((m) => m.slot), summary: `契约更新到 v${d.contract.version}`, refs: ['contract', `v${d.contract.version}`] });
+      const audience = eventAudience(d, has(input, 'audience') ? input.audience : opts.audience, { allByDefault: true });
+      this._enqueue(d, { type: 'contract_changed', audience, summary: `契约更新到 v${d.contract.version}`, refs: ['contract', `v${d.contract.version}`] });
       return { contract: d.contract };
     }, opts);
   }
@@ -209,7 +228,7 @@ export class BoardService {
       if (task.owner) assertOwner(d, task.owner);
       d.tasks.push(task); assertNoCycle(d.tasks);
       const conflicts = findConflicts(d);
-      this._enqueue(d, { type: 'task_added', audience: task.owner ? [task.owner] : [], summary: `新增任务 ${task.id} ${task.title}`, refs: ['task', task.id, 'added'] });
+      this._enqueue(d, { type: 'task_added', audience: [...new Set([task.owner, 'lead'].filter(Boolean))], summary: `新增任务 ${task.id} ${task.title}`, refs: ['task', task.id, 'added'] });
       this._pushConflicts(d, conflicts);
       return { task, conflicts };
     }, opts);
@@ -227,7 +246,7 @@ export class BoardService {
       if (has(input, 'dependsOn')) { task.dependsOn = strList(input.dependsOn, 'dependsOn', { itemMax: 48 }); assertNoCycle(d.tasks); }
       task.updatedAt = this.now();
       const conflicts = findConflicts(d);
-      this._enqueue(d, { type: 'task_updated', audience: task.owner ? [task.owner] : [], summary: `任务 ${task.id} 已更新`, refs: ['task', task.id, 'updated', String(task.updatedAt)] });
+      this._enqueue(d, { type: 'task_updated', audience: [...new Set([task.owner, 'lead'].filter(Boolean))], summary: `任务 ${task.id} 已更新`, refs: ['task', task.id, 'updated', String(task.updatedAt)] });
       this._pushConflicts(d, conflicts);
       return { task, conflicts };
     }, opts);
@@ -239,7 +258,7 @@ export class BoardService {
       accept: { from: ['pending_acceptance'], to: 'done', role: 'lead' }, reject: { from: ['pending_acceptance'], to: 'in_progress', role: 'lead', reason: true },
       cancel: { from: ['todo', 'in_progress', 'blocked', 'pending_acceptance'], to: 'cancelled', role: 'lead' },
     };
-    return this._mutate(id, (d, a) => {
+    const r = await this._mutate(id, (d, a) => {
       const rule = FLOW[action]; if (!rule) throw bad('INVALID_INPUT', `未知任务动作：${action}`);
       if (rule.role === 'lead') assertLead(a); else if (a.role !== 'member') throw bad('FORBIDDEN', `动作 ${action} 只能由负责成员执行`);
       const task = findTask(d, taskId);
@@ -250,18 +269,57 @@ export class BoardService {
       }
       const reason = optStr(opts.reason, 'reason', 2000);
       if (rule.reason && !reason) throw bad('REASON_REQUIRED', `${action} 需要非空 reason`);
+      let gate = null;
+      let overrideReason = '';
+      if (action === 'accept') {
+        gate = assessTaskGate(d, task);
+        overrideReason = optStr(opts.overrideReason, 'overrideReason', 1000) || '';
+        if (gate.blockers.length && !overrideReason) {
+          // Do not throw inside the mutation: the gate_blocked notification
+          // must commit to the outbox first so the worker can route it. The
+          // task itself stays pending_acceptance; the caller gets
+          // GATE_BLOCKED after this mutation settles.
+          const recipients = [...new Set([task.owner, 'lead'].filter(Boolean))];
+          this._enqueue(d, {
+            type: 'gate_blocked', audience: recipients,
+            summary: `任务 ${task.id} 验收被门禁阻断：${gate.blockers.slice(0, 3).join('；')}`,
+            refs: ['gate_blocked', task.id, ...gate.evidenceIds],
+          });
+          return { task, conflicts: findConflicts(d), gate, gateBlocked: true };
+        }
+      }
       const ts = this.now(); task.status = rule.to; task.updatedAt = ts;
       if (action === 'block') task.blockReason = reason;
       if (action === 'resume') task.blockReason = '';
       if (action === 'submit') { task.submittedAt = ts; task.reviewNote = ''; }
-      if (action === 'reject') { task.reviewNote = reason; task.submittedAt = null; }
+      if (action === 'reject') { task.reviewNote = reason; task.submittedAt = null; task.acceptanceRecord = null; }
       if (action === 'cancel') { task.blockReason = ''; task.reviewNote = ''; }
-      if (action === 'accept') { task.completedAt = ts; task.reviewNote = ''; }
+      if (action === 'submit') gate = assessTaskGate(d, task);
+      if (action === 'accept') {
+        const waived = !!overrideReason && gate.blockers.length > 0;
+        task.completedAt = ts; task.reviewNote = '';
+        task.acceptanceRecord = waived
+          ? { kind: 'waiver', reason: overrideReason, by: actorLabel(a), at: ts }
+          : { kind: 'verified', by: actorLabel(a), at: ts, contractVersion: d.contract?.version || 1, evidenceIds: gate ? [...gate.evidenceIds] : [] };
+        for (const down of d.tasks || []) {
+          if (down.id === task.id || !(down.dependsOn || []).includes(task.id) || ['done', 'cancelled'].includes(down.status)) continue;
+          this._enqueue(d, { type: 'handoff_ready', audience: [...new Set([down.owner, 'lead'].filter(Boolean))], summary: `上游 ${task.id} 已完成，${down.id} 前置依赖就绪`, refs: ['handoff', task.id, down.id] });
+        }
+        if (waived) {
+          const blockers = gate && gate.blockers.length ? `（原门禁问题：${gate.blockers.slice(0, 2).join('；')}）` : '';
+          this._enqueue(d, { type: 'gate_waived', audience: [...new Set([task.owner, 'lead'].filter(Boolean))], summary: `任务 ${task.id} 已豁免验收：${overrideReason}${blockers}`, refs: ['task', task.id, 'waived', String(ts)] });
+        }
+      }
       const conflicts = findConflicts(d);
-      this._enqueue(d, { type: `task_${action}`, audience: [task.owner, 'lead'].filter(Boolean), summary: `任务 ${task.id} ${task.status}`, refs: ['task', task.id, rule.to] });
+      const waivedNow = action === 'accept' && task.acceptanceRecord?.kind === 'waiver';
+      if (!waivedNow) this._enqueue(d, { type: `task_${action}`, audience: [task.owner, 'lead'].filter(Boolean), summary: `任务 ${task.id} ${task.status}`, refs: ['task', task.id, rule.to] });
       this._pushConflicts(d, conflicts);
-      return { task, conflicts };
+      return { task, conflicts, ...(gate ? { gate } : {}) };
     }, { ...opts, actor: opts.actor });
+    if (r.gateBlocked) {
+      throw new BoardError('GATE_BLOCKED', `验收门禁未通过：${r.gate.blockers.join('；')}`, { blockers: [...r.gate.blockers], gate: r.gate });
+    }
+    return r;
   }
 
   async addDecision(id, input = {}, opts = {}) {
@@ -270,7 +328,8 @@ export class BoardService {
       const title = reqStr(input.title, 'title', 120), conclusion = reqStr(input.conclusion, 'conclusion', 4000);
       const decision = { id: `D-${String(d.counters.decision + 1).padStart(3, '0')}`, title, conclusion, rationale: optStr(input.rationale, 'rationale', 4000), impact: strList(input.impact, 'impact', { itemMax: 300 }), recordedBy: actorLabel(a), recordedAt: this.now() };
       d.counters.decision += 1; d.decisions.push(decision);
-      this._enqueue(d, { type: 'decision_recorded', audience: d.members.map((m) => m.slot), summary: `决策 ${decision.id}：${title} → ${conclusion}`, refs: ['decision', decision.id] });
+      const audience = eventAudience(d, has(input, 'audience') ? input.audience : opts.audience, { allByDefault: true });
+      this._enqueue(d, { type: 'decision_recorded', audience, summary: `决策 ${decision.id}：${title} → ${conclusion}`, refs: ['decision', decision.id] });
       return { decision };
     }, opts);
   }
@@ -280,8 +339,13 @@ export class BoardService {
       const task = findTask(d, reqStr(input.taskId, 'taskId', 48));
       if (a.role === 'member' && task.owner !== a.slot) throw bad('NOT_TASK_OWNER', `只能给自己的任务记录证据：${task.id} 属于 ${task.owner || '未指派'}`);
       if (input.checks != null && !Array.isArray(input.checks)) throw bad('INVALID_INPUT', 'checks 必须是数组');
-      const checks = (input.checks || []).map((c, i) => { if (!isObj(c)) throw bad('INVALID_INPUT', `checks[${i}] 必须是对象`); return { command: reqStr(c.command, `checks[${i}].command`, 1000), result: reqStr(c.result, `checks[${i}].result`, 1000) }; });
-      const evidence = { id: `E-${String(d.counters.evidence + 1).padStart(3, '0')}`, taskId: task.id, files: strList(input.files, 'files', { itemMax: 500 }), commits: strList(input.commits, 'commits', { itemMax: 100 }), checks, unverified: strList(input.unverified, 'unverified', { itemMax: 1000 }), note: optStr(input.note, 'note', 4000), recordedBy: actorLabel(a), recordedAt: this.now() };
+      const checks = (input.checks || []).map((c, i) => {
+        if (!isObj(c)) throw bad('INVALID_INPUT', `checks[${i}] 必须是对象`);
+        const status = c.status == null || c.status === '' ? 'unknown' : String(c.status).toLowerCase();
+        if (!CHECK_STATUSES.includes(status)) throw bad('INVALID_INPUT', `checks[${i}].status 只能是 pass / fail / unknown`);
+        return { command: reqStr(c.command, `checks[${i}].command`, 1000), result: reqStr(c.result, `checks[${i}].result`, 1000), status };
+      });
+      const evidence = { id: `E-${String(d.counters.evidence + 1).padStart(3, '0')}`, taskId: task.id, files: strList(input.files, 'files', { itemMax: 500 }), commits: strList(input.commits, 'commits', { itemMax: 100 }), checks, unverified: strList(input.unverified, 'unverified', { itemMax: 1000 }), note: optStr(input.note, 'note', 4000), contractVersion: d.contract?.version || 1, recordedBy: actorLabel(a), recordedAt: this.now() };
       if (!evidence.files.length && !evidence.commits.length && !evidence.checks.length && !evidence.note) throw bad('INVALID_INPUT', '证据至少需要 files、commits、checks、note 之一');
       d.counters.evidence += 1; d.evidence.push(evidence);
       this._enqueue(d, { type: 'evidence_added', audience: ['lead'], summary: `任务 ${task.id} 新增证据 ${evidence.id}`, refs: ['evidence', evidence.id] });
@@ -294,7 +358,7 @@ export class BoardService {
       let board; try { board = await this.store.read(id); } catch { continue; }
       if (!includeClosed && board.status !== 'active') continue;
       out.push({ id: board.id, title: board.title, status: board.status, objective: board.objective || '', revision: board.revision, updatedAt: board.updatedAt, contractVersion: board.contract?.version || 1, closedAt: board.closedAt || null,
-        tasks: (board.tasks || []).map((t) => ({ id: t.id, title: t.title, owner: t.owner || null, status: t.status, blockReason: t.blockReason || '', evidenceCount: (board.evidence || []).filter((e) => e.taskId === t.id).length, owns: t.owns || [] })),
+        tasks: (board.tasks || []).map((t) => ({ id: t.id, title: t.title, owner: t.owner || null, status: t.status, blockReason: t.blockReason || '', evidenceCount: (board.evidence || []).filter((e) => e.taskId === t.id).length, owns: t.owns || [], gate: assessTaskGate(board, t) })),
         conflicts: findConflicts(board) });
     }
     out.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)); return out;
@@ -324,7 +388,6 @@ function inputBriefDir(storeDir) {
 }
 
 import { briefsDir } from './teams.js';
-export function createBoardService({ dir = defaultBoardsDir(), briefDir = briefsDir(), now } = {}) {
-  return new BoardService({ store: new BoardStore({ dir }), briefDir, now });
+export function createBoardService({ dir = defaultBoardsDir(), briefDir = briefsDir(), now, onEvents, store } = {}) {
+  return new BoardService({ store: store || new BoardStore({ dir }), briefDir, now, onEvents });
 }
-

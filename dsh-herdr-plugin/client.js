@@ -36,6 +36,19 @@ window.__ModuleLoader__.load({
     };
     var SLOT_LABELS = { left: '左栏', right: '右栏', top: '上栏', bottom: '下栏' };
     function slotLabel(slot) { return SLOT_LABELS[slot] || slot || '栏位'; }
+    var GATE_LABEL = { ready: '门禁就绪', blocked: '门禁阻断', incomplete: '门禁未就绪', missing_evidence: '缺证据', waived: '已豁免完成' };
+    function gateText(task) {
+      var g = task && task.gate;
+      if (!g) return '';
+      if (g.level === 'waived' || task.status === 'done' && g.level === 'ready') return g.level === 'waived' ? '已豁免完成' : '证据通过';
+      return GATE_LABEL[g.level] || g.level;
+    }
+    function gateColor(g) {
+      if (!g) return C.dim;
+      if (g.level === 'ready') return C.ok;
+      if (g.level === 'blocked') return C.err;
+      return C.warn;
+    }
     var KIND_OPTIONS = ['claude', 'codex', 'gemini', 'qwen', 'pi'];
     var SLOT_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,15}$/;
     var LAYOUT_UI = {
@@ -649,9 +662,22 @@ window.__ModuleLoader__.load({
                   return h('div', { key: b.id, style: { padding: '8px 0', borderBottom: '1px solid ' + C.border } },
                     h('div', { style: { fontWeight: 600 } }, b.title + ' · ' + b.id + (b.status === 'closed' ? '（已关闭）' : '')),
                     h('div', { style: { fontSize: 11, color: C.dim, marginTop: 2 } }, '契约 v' + b.contractVersion + ' · r' + b.revision + (b.objective ? ' · ' + b.objective : '')),
+                    b.inbox
+                      ? h('div', { style: { fontSize: 11, color: b.inbox.unread ? C.warn : C.dim, marginTop: 3 } },
+                          '收件箱：未读 ' + b.inbox.unread + '（待投递 ' + b.inbox.pending + ' / 投递中 ' + b.inbox.delivering + ' / 已投递 ' + b.inbox.delivered + ' / 失败 ' + b.inbox.failed + ' / 已读 ' + b.inbox.acked + '）'
+                          + ((b.inbox.recent || []).length ? ' · 最近事件：' + b.inbox.recent.slice(-3).map(function (d) { return d.eventId + '→' + d.slot + ' [' + d.state + '] ' + d.summary; }).join('；') : ''))
+                      : null,
                     (b.tasks || []).map(function (t) {
+                      var g = t.gate || null;
                       return h('div', { key: t.id, style: { fontSize: 12, marginTop: 4 } },
-                        t.id + ' [' + t.status + '] ' + t.title + ' · ' + (t.owner || '—') + ' · 证据 ' + (t.evidenceCount || 0) + (t.blockReason ? ' · 阻塞：' + t.blockReason : ''));
+                        h('div', null,
+                          t.id + ' [' + t.status + '] ' + t.title + ' · ' + (t.owner || '—') + ' · 证据 ' + (t.evidenceCount || 0)
+                          + (g ? ' · ' + gateText(t) + (g.checks && g.checks.total ? '（pass ' + g.checks.pass + ' / fail ' + g.checks.fail + ' / unknown ' + g.checks.unknown + '）' : '') : '')
+                          + (t.blockReason ? ' · 阻塞：' + t.blockReason : '')),
+                        g ? h('div', { style: { fontSize: 11, color: gateColor(g), marginTop: 1 } }, (g.level === 'waived' ? '◐ ' : (g.level === 'ready' ? '✓ ' : '⚠ ')) + gateText(t)) : null,
+                        g && g.blockers && g.blockers.length ? h('div', { style: { fontSize: 11, color: g.level === 'waived' ? C.warn : C.err, marginTop: 1 } }, '门禁问题：' + g.blockers.slice(0, 3).join('；') + (g.blockers.length > 3 ? ' …' : '')) : null,
+                        g && g.warnings && g.warnings.length ? h('div', { style: { fontSize: 11, color: C.warn, marginTop: 1 } }, '门禁提示：' + g.warnings.join('；')) : null,
+                      );
                     }),
                     (b.conflicts || []).length > 0
                       ? h('div', { style: { fontSize: 11, color: C.err, marginTop: 4 } }, '⚠ 写入重叠：' + b.conflicts.map(function (f) { return f.tasks.join(' ↔ ') + '（' + f.paths.join(' ↔ ') + '）'; }).join('；'))
@@ -790,6 +816,7 @@ window.__ModuleLoader__.load({
       herdr_server: { label: 'Herdr 服务', glyph: '服' },
       herdr_workstation: { label: '团队工位', glyph: '位' },
       herdr_board: { label: '团队板', glyph: '板' },
+      herdr_inbox: { label: '收件箱', glyph: '箱' },
     };
     var HC_WORKSTATION_ACTIONS = {
       create: '创建工位', list: '工位列表', templates: '工位模板', close: '关闭工位',
@@ -800,6 +827,7 @@ window.__ModuleLoader__.load({
       task_update: '更新任务', task_accept: '验收任务', task_reject: '退回任务',
       decision_add: '记录决策', evidence_add: '记录证据',
     };
+    var HC_INBOX_ACTIONS = { list: '查看收件箱', ack: '确认收件箱已读', replay: '重投收件箱事件' };
     var HC_STATUS_TEXT = {
       preparing: '准备调用', running: '进行中', ok: '已完成', error: '失败',
       confirm: '待确认', warn: '注意', cancelled: '已取消',
@@ -844,7 +872,8 @@ window.__ModuleLoader__.load({
     function hcFirstLineLooksFailure(first) {
       if (!first) return false;
       if (/^\[[A-Z][A-Z0-9_]*\]/.test(first)) return true;
-      if (/^(?:需要|未知 action|团队板服务不可用|部分发送成功)/.test(first)) return true;
+      if (/^(?:需要|重投全部事件必须|ack 需要|未知 action|团队板服务不可用|收件箱服务不可用|部分发送成功)/.test(first)) return true;
+      if (/^(?:团队\s+\S+\s+不存在|slot\s+\S+\s+不是该团队成员)/.test(first)) return true;
       if (/(?:失败|不可用|未找到|不存在|不允许|拒绝)[：:！!。]?$/.test(first)) return true;
       return false;
     }
@@ -933,6 +962,12 @@ window.__ModuleLoader__.load({
         if (phase === 'result') return '查看团队板';
         return '团队板';
       }
+      if (name === 'herdr_inbox') {
+        var ia = hcStr(args.action).trim();
+        if (ia && HC_INBOX_ACTIONS[ia]) return HC_INBOX_ACTIONS[ia];
+        if (phase === 'result') return '查看收件箱';
+        return '收件箱';
+      }
       return meta ? meta.label : (name && name !== 'herdr' ? name : 'Herdr 工具');
     }
     function hcArgFacts(name, args, facts) {
@@ -979,6 +1014,12 @@ window.__ModuleLoader__.load({
         if (Array.isArray(args.files)) hcAddFact(facts, '证据文件', args.files.join('、'));
         if (Array.isArray(args.commits)) hcAddFact(facts, '提交', args.commits.join('、'));
         if (Array.isArray(args.checks)) hcAddFact(facts, '检查项', args.checks.length + ' 项');
+        if (Array.isArray(args.audience)) hcAddFact(facts, '通知受众', args.audience.join('、'));
+        hcAddFact(facts, '豁免理由', hcClip(args.overrideReason, 500));
+      } else if (name === 'herdr_inbox') {
+        hcAddFact(facts, '团队', args.teamId);
+        hcAddFact(facts, '接收栏位', args.slot);
+        hcAddFact(facts, '事件', args.eventId);
       } else {
         var keys = Object.keys(args).filter(function (k) { return k !== 'confirmed'; });
         if (keys.length) {
@@ -1030,6 +1071,8 @@ window.__ModuleLoader__.load({
           model.summary = label + (args.workstationId ? ' · ' + hcOneLine(args.workstationId, 40) : '') + (args.title ? ' · ' + hcOneLine(args.title, 80) : '');
         } else if (name === 'herdr_board') {
           model.summary = label + (args.workstationId ? ' · 团队 ' + hcOneLine(args.workstationId, 48) : '') + (args.taskId ? ' · ' + hcOneLine(args.taskId, 32) : '');
+        } else if (name === 'herdr_inbox') {
+          model.summary = label + (args.teamId ? ' · 团队 ' + hcOneLine(args.teamId, 48) : '') + (args.slot ? ' · ' + hcOneLine(args.slot, 24) : '');
         } else {
           model.summary = phase === 'start' ? '正在执行…' : '准备调用…';
         }
@@ -1206,6 +1249,23 @@ window.__ModuleLoader__.load({
         var br = text.match(/(?:修订|revision)\s*[:：]?\s*(\d+)/i);
         if (br) hcAddFact(facts, '修订', br[1]);
         return finish('ok', '已读取', bFirst ? '团队板 · ' + bFirst : (text ? '团队板已读取' : '执行完成（无文本输出）'));
+      }
+
+      if (name === 'herdr_inbox') {
+        var iOk = structured && typeof structured.ok === 'boolean' ? structured.ok : null;
+        var iFirst = hcFirstLine(text, 170);
+        if (/^用户已?取消/.test(iFirst) || hcLooksCancelled(iFirst)) return finish('cancelled', '已取消', iFirst || '操作已取消');
+        if (iOk === false || hcFirstLineLooksFailure(iFirst)) {
+          var iCode = (text.match(/^\[([A-Z][A-Z0-9_]*)\]/) || [])[1];
+          if (iCode) hcAddFact(facts, '错误码', iCode);
+          return finish('error', '操作失败', iFirst || '收件箱操作失败');
+        }
+        var iAction = hcStr(args.action).trim();
+        if (iAction === 'ack') return finish('ok', '已确认', iFirst || '已标记已读');
+        if (iAction === 'replay') return finish('ok', '已重投', iFirst || '事件已重置为待投递');
+        var iSummary = text.match(/未读\s+(\d+)/);
+        if (iSummary) hcAddFact(facts, '未读', iSummary[1]);
+        return finish('ok', '已读取', iFirst ? '收件箱 · ' + iFirst : '收件箱已读取');
       }
 
       // 未知/未来工具：显示实际名称和结果摘要，不伪装成“未知”。
@@ -1442,7 +1502,7 @@ window.__ModuleLoader__.load({
           return ctx.slots.register({ name: 'sidebar.session.row.leading', id: 'herdr-orchestrator.dot', order: 50, label: 'Herdr state' }, SessionHerdrDot);
         });
       } catch (e) { console.error('[herdr] 注册会话行首状态点失败：', e); }
-      ['herdr_dispatch', 'herdr_tasks', 'herdr_agents', 'herdr_read', 'herdr_respond', 'herdr_server', 'herdr_workstation', 'herdr_board'].forEach(function (toolName) {
+      ['herdr_dispatch', 'herdr_tasks', 'herdr_agents', 'herdr_read', 'herdr_respond', 'herdr_server', 'herdr_workstation', 'herdr_board', 'herdr_inbox'].forEach(function (toolName) {
         try {
           ctx.slots.inject('tool.call.toolview', function () {
             return ctx.slots.register({ name: 'tool.call.toolview', key: toolName }, HerdrToolView);

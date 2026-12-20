@@ -143,7 +143,7 @@ test('确认提示/取消/拒绝不会冒充成功', () => {
   assert.match(board.summary, /GATE_BLOCKED/);
 });
 
-test('8 个 Herdr 工具在结果阶段都有中文动作与摘要，不出现未知/结果 0', () => {
+test('9 个 Herdr 工具在结果阶段都有中文动作与摘要，不出现未知/结果 0', () => {
   const cases = [
     ['herdr_dispatch', 'dispatched T-009 -> w9:p1', 'ok', '分派任务'],
     ['herdr_agents', '3 agent(s)', 'ok', 'Agent 名册'],
@@ -153,6 +153,7 @@ test('8 个 Herdr 工具在结果阶段都有中文动作与摘要，不出现�
     ['herdr_server', 'server running', 'ok', 'Herdr 服务'],
     ['herdr_workstation', '已创建工位 WS-7「订单页」· workspace w7', 'ok', '创建工位'],
     ['herdr_board', '# 团队板 w7 · 修订 3\n- 任务 T-1', 'ok', '查看团队板'],
+    ['herdr_inbox', '收件箱 tm7：共 2 条，待投递 1，投递中 0，已投递 1，失败 0，已读 0，未读 2', 'ok', '查看收件箱'],
   ];
   for (const [name, text, status, label] of cases) {
     const m = build(result(name, text));
@@ -161,6 +162,18 @@ test('8 个 Herdr 工具在结果阶段都有中文动作与摘要，不出现�
     assert.ok(m.summary && m.summary.length > 0, name);
     assert.doesNotMatch(`${m.title} ${m.statusText} ${m.summary}`, /未知|结果 0/, name);
   }
+});
+
+test('收件箱 ack/replay 与豁免说明在卡片中可读', () => {
+  const ack = build(result('herdr_inbox', '已读：匹配 1 条，更新 1 条（团队 tm1，left）'));
+  assert.equal(ack.status, 'ok');
+  assert.match(ack.summary, /已读|匹配|确认/);
+  const bad = build(result('herdr_inbox', '重投全部事件必须指定 slot，避免误重投多人收件箱'));
+  assert.equal(bad.status, 'error');
+  assert.match(bad.summary, /指定 slot/);
+  const waived = build(result('herdr_board', '# 团队板 tm1 · 修订 4\n门禁警告：1 条\n- T-001（waived）已豁免完成', { args: { action: 'task_accept', overrideReason: '用户确认先验收' } }));
+  assert.equal(waived.status, 'ok');
+  assert.match(JSON.stringify(waived), /豁免|验收/);
 });
 
 test('各工具常见成功/失败/空输出文案映射正确', () => {

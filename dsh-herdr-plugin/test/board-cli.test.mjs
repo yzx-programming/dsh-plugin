@@ -29,6 +29,10 @@ test('CLI: lead adds task, member claims/blocks/resumes/submits, lead rejects/ac
   assert.equal(await h.run('task', 'submit', 'tm1', 'T-001', '--as', 'right'), 0);
   assert.equal(await h.run('task', 'reject', 'tm1', 'T-001', '--as', 'lead', '--reason', '补测试'), 0);
   assert.equal(await h.run('task', 'submit', 'tm1', 'T-001', '--as', 'right'), 0);
+  assert.equal(await h.run('task', 'accept', 'tm1', 'T-001', '--as', 'lead'), 1);
+  assert.match(h.err.at(-1), /GATE_BLOCKED/);
+  h.err.length = 0;
+  assert.equal(await h.run('evidence', 'add', 'tm1', '--as', 'right', '--task', 'T-001', '--files', 'server/api/a.js', '--check', 'npm test => 3 passed => pass'), 0);
   assert.equal(await h.run('task', 'accept', 'tm1', 'T-001', '--as', 'lead'), 0);
   const shown = await h.boards.show('tm1');
   assert.equal(shown.board.tasks[0].status, 'done'); assert.equal(shown.board.tasks[0].owns.length, 2);

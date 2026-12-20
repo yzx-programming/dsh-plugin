@@ -8,7 +8,7 @@
 //   - lib/dispatch.js createDispatcher：分派核心（工具与面板共用）
 //   - lib/board.js    团队板领域服务（契约、任务、决策、证据、收尾与事件 outbox）
 //   - lib/workstation.js  双栏/多栏工位领域服务（创建/追加消息/广播/收口/关闭）
-//   - lib/tools.js    8 个聊天工具（agents/dispatch/read/respond/tasks/server/workstation/board）
+//   - lib/tools.js    9 个聊天工具（agents/dispatch/read/respond/tasks/server/workstation/board）
 //   - lib/api.js      /herdr-orchestrator/api/* 本机 HTTP 路由（浏览器面板用）
 //   - client.js       浏览器半边：Herdr 团队工作台主面板 + 侧栏「Herdr 协作」入口
 //
@@ -25,6 +25,7 @@ import { createBoardService } from './board.js';
 import { createTools } from './tools.js';
 import { registerHerdrApi } from './api.js';
 import { registerHerdrCommand } from './command.js';
+import { InboxService, createInboxTransport } from './inbox.js';
 
 export const name = 'herdr-orchestrator';
 
@@ -126,8 +127,23 @@ export function apply(ctx, config = {}) {
   }
 
   const dispatcher = createDispatcher({ cli, server, ledger, watcher, logger, resolveCwd, preamble: standingInstructions, autoTrust: config.autoTrustWorkspace !== false });
-  // P1 团队板：随工位创建、由 herdr_board 读写；outbox 暂只落盘（后续批次接线）。
-  const boards = createBoardService();
+  // 团队板：随工位创建、由 herdr_board 读写；每次新事件提交后写入持久收件箱。
+  let inbox = null;
+  const boards = createBoardService({
+    onEvents: async (board, events) => {
+      if (!inbox) return;
+      for (const event of events) {
+        try { await inbox.route(board, event); } catch (e) { log('warn', '[herdr] inbox route 失败：' + ((e && e.message) || e)); }
+      }
+    },
+  });
+  const inboxTransport = createInboxTransport({ cli, resolveAgent, logger });
+  inbox = new InboxService({
+    boards, dir: boards?.store?.dir, transport: inboxTransport, logger,
+    windowMs: Number.isFinite(config.inboxWindowMs) ? config.inboxWindowMs : 2000,
+    leaseMs: Number.isFinite(config.inboxLeaseMs) ? config.inboxLeaseMs : 15000,
+    maxAttempts: Number.isFinite(config.inboxMaxAttempts) ? config.inboxMaxAttempts : 3,
+  });
   const workstations = createWorkstationService({
     cli, server, ledger, watcher, logger, resolveCwd,
     boards,
@@ -138,7 +154,7 @@ export function apply(ctx, config = {}) {
   // 注册聊天工具
   const tools = ctx.get?.('tools');
   if (tools && typeof tools.register === 'function') {
-    const defs = createTools({ ctx, cli, server, ledger, watcher, originAgents, dispatcher, workstations, boards, resolveCwd, logger });
+    const defs = createTools({ ctx, cli, server, ledger, watcher, originAgents, dispatcher, workstations, boards, inbox, resolveCwd, logger });
     for (const t of defs) {
       ctx.effect(() => tools.register(t), 'herdr: tool ' + t.name);
     }
@@ -152,7 +168,7 @@ export function apply(ctx, config = {}) {
   // 注册浏览器面板 HTTP 路由
   const webServer = ctx.webServer || ctx.get?.('webServer');
   if (webServer && typeof webServer.register === 'function') {
-    ctx.effect(() => registerHerdrApi(webServer, { cli, server, ledger, watcher, dispatcher, workstations, boards, logger }), 'herdr: api');
+    ctx.effect(() => registerHerdrApi(webServer, { cli, server, ledger, watcher, dispatcher, workstations, boards, inbox, logger }), 'herdr: api');
   } else {
     log('warn', '[herdr] webServer 服务不可用，面板路由未注册');
   }
@@ -163,9 +179,10 @@ export function apply(ctx, config = {}) {
   if (systemPrompt && typeof systemPrompt.section === 'function') {
     const text = [
       '## Herdr 协作',
-      '本机装有「Herdr 协作」插件：你是 Tech Lead，可以带一队由 Herdr（coding agent 终端复用器）管理的 coding agent 在同一个项目中分工。已支持一键开隔离团队工位、按角色启动多个 Agent、共享 brief、统一分派/追加/汇总；团队板已落盘并支持结构化契约、任务、依赖、文件所有权重叠检查、决策与证据记录、收尾。事件 outbox 仅落盘，尚未自动推送；质量门禁与按栏位动态布局仍需后续实现。',
+      '本机装有「Herdr 协作」插件：你是 Tech Lead，可以带一队由 Herdr（coding agent 终端复用器）管理的 coding agent 在同一个项目中分工。已支持一键开隔离团队工位、按角色启动多个 Agent、共享 brief、统一分派/追加/汇总；团队板已落盘并支持结构化契约、任务、依赖、文件所有权重叠检查、决策与证据记录、收尾。事件 outbox 会写入持久收件箱并按受众投递/重试/确认；任务验收有证据门禁（checks 需明确 pass/fail/unknown 状态，显式豁免要 overrideReason），面板与 CLI 可查看收件箱和门禁。',
       '当前不要假设团队成员会自动知道彼此的计划或改动：开工前把目标、边界与接口契约写进共同 brief/团队板；接口或决策变化时，用 herdr_board 更新并用 herdr_workstation 的 message 或 broadcast 显式通知受影响成员；收口时用 summarize 收集素材并由你核验，不能把成员自述直接当作完成证据。能先把契约与边界写清楚再并行；说不清时先由主 Agent 收敛问题。',
-      '- herdr_board：读写团队板（P1：show/closeout 只读；contract_set/task_add/task_update/task_accept/task_reject/decision_add/evidence_add 需确认）。任务用 T-001 编号，ownerSlot 必须是成员栏位；写操作前先读 brief/契约。',
+      '- herdr_board：读写团队板（show/closeout 只读；contract_set/task_add/task_update/task_accept/task_reject/decision_add/evidence_add 需确认）。任务用 T-001 编号，ownerSlot 必须是成员栏位；写操作前先读 brief/契约。checks 每项应带 status（pass/fail/unknown）；accept 被门禁阻断时先让成员补证据；仅在有明确理由时传 overrideReason 豁免。',
+      '- herdr_inbox：查看团队投递收件箱（list 只读）、ack 确认已读、replay 由 Tech Lead 显式重投（后两者需确认）。',
       '- herdr_agents：只读查看当前 agent 名册（target/kind/状态/cwd），分派前先找目标。',
       '- herdr_dispatch：分派单任务。不带 target 会新建隔离 workspace 并启动 agent；带 target（如 wM:p3）分派到现有 pane。会先请用户确认。',
       '- herdr_workstation：开团队工位（默认左前端右后端、同屏双 Claude）；可带共同目标/首条任务、列工位、给某栏发消息、广播、汇总收口素材、关闭。write 操作先请用户确认。',
@@ -194,6 +211,12 @@ export function apply(ctx, config = {}) {
     return () => clearInterval(h);
   }, 'herdr: undelivered replay');
 
-  // 清理：停 watcher
-  ctx.effect(() => () => { watcher.stop(); }, 'herdr: cleanup');
+  // 清理：停 watcher 与收件箱 worker
+  ctx.effect(() => () => { watcher.stop(); inbox.stop(); }, 'herdr: cleanup');
+
+  // 收件箱后台 worker：扫描活跃团队的 pending/failed/过期租约，合并同栏位事件后投递。
+  ctx.effect(() => {
+    inbox.start(Number.isFinite(config.inboxPollMs) ? config.inboxPollMs : 2000);
+    return () => inbox.stop();
+  }, 'herdr: inbox worker');
 }

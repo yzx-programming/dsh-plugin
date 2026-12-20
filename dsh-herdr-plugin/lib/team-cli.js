@@ -34,6 +34,9 @@ const USAGE = [
   '  herdr-team contract set <团队 id> --as lead ...',
   '  herdr-team decision add <团队 id> --as <slot|lead> ...',
   '  herdr-team evidence add <团队 id> --as <slot|lead> ...',
+  '  herdr-team inbox [list] <团队 id> [--as <slot>] [--unread]',
+  '  herdr-team inbox ack <团队 id> --as <slot> --event <E-id|all>',
+  '  herdr-team inbox replay <团队 id> --as lead [--slot <slot>] --event <E-id|all>',
   '',
   '模板：内置 frontend-backend（左右前端×后端）、builder-reviewer（实现×评审）、',
   '      top-bottom（上下前端×后端）、left-right-stack（左前端 / 右上后端 / 右下测试）；',
@@ -115,10 +118,10 @@ export async function runTeamCli(argv = [], deps = {}) {
     return 0;
   }
 
-  if (['board', 'task', 'contract', 'decision', 'evidence'].includes(cmd)) {
+  if (['board', 'task', 'contract', 'decision', 'evidence', 'inbox'].includes(cmd)) {
     return runBoardCli(argv, {
       boards: deps.boards || createBoardService(),
-      out, err, env: deps.env || process.env,
+      inbox: deps.inbox, out, err, env: deps.env || process.env, now: deps.now,
     });
   }
 
