@@ -1,4 +1,4 @@
-// 浏览器半边：Herdr 多 agent 控制台。
+// 浏览器半边：「Herdr 协作」团队工作台。
 // 全局主面板（main slot）+ 侧栏入口（sidebar.panellist），和 ai-workbench 同构。
 // 纯读宿主 HTTP 路由 /herdr-orchestrator/api/*（lib/api.js），不直接碰 herdr。
 // 手写懒加载 CJS 包（window.__ModuleLoader__.load），无需打包工具。
@@ -34,6 +34,110 @@ window.__ModuleLoader__.load({
       working: '运行中', blocked: '等待输入', done: '已完成', failed: '失败',
       cancelled: '已取消', dispatching: '分派中', idle: '空闲', unknown: '未知',
     };
+    var SLOT_LABELS = { left: '左栏', right: '右栏', top: '上栏', bottom: '下栏' };
+    function slotLabel(slot) { return SLOT_LABELS[slot] || slot || '栏位'; }
+    var KIND_OPTIONS = ['claude', 'codex', 'gemini', 'qwen', 'pi'];
+    var SLOT_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,15}$/;
+    var LAYOUT_UI = {
+      row: {
+        label: '左右双栏',
+        panes: [
+          { slot: 'left', label: '左栏', role: '前端', kind: 'claude' },
+          { slot: 'right', label: '右栏', role: '后端', kind: 'claude' },
+        ],
+      },
+      column: {
+        label: '上下双栏',
+        panes: [
+          { slot: 'top', label: '上栏', role: '前端', kind: 'claude' },
+          { slot: 'bottom', label: '下栏', role: '后端', kind: 'claude' },
+        ],
+      },
+      'left-right-stack': {
+        label: '左一右二（三栏）',
+        panes: [
+          { slot: 'left', label: '左栏', role: '前端', kind: 'claude' },
+          { slot: 'right', label: '右栏', role: '后端', kind: 'claude' },
+          { slot: 'bottom', label: '下栏', role: '测试', kind: 'claude' },
+        ],
+        note: '第三栏（下栏）默认 测试 · claude，无首条任务；下面可逐栏修改角色、引擎、目录和首条任务。',
+      },
+    };
+    var DRAFT_KEY = 'herdr-orchestrator.workstation-draft.v1';
+    var DRAFT_DEFAULTS = {
+      title: '', cwd: '', template: 'custom', layoutPreset: 'row', objective: '', brief: '',
+      slotDrafts: {}, focus: false,
+    };
+    function emptySlotDraft() {
+      return { role: '', kind: 'claude', cwd: '', prompt: '' };
+    }
+    function normalizeSlotDraft(raw) {
+      var out = emptySlotDraft();
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        if (typeof raw.role === 'string') out.role = raw.role;
+        if (typeof raw.kind === 'string' && raw.kind) out.kind = raw.kind;
+        if (typeof raw.cwd === 'string') out.cwd = raw.cwd;
+        if (typeof raw.prompt === 'string') out.prompt = raw.prompt;
+      }
+      return out;
+    }
+    function readDraft() {
+      try {
+        var raw = window.localStorage.getItem(DRAFT_KEY);
+        var parsed = raw ? JSON.parse(raw) : null;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          var next = Object.assign({}, DRAFT_DEFAULTS, { slotDrafts: {} });
+          ['title', 'cwd', 'template', 'layoutPreset', 'objective', 'brief'].forEach(function (k) {
+            if (typeof parsed[k] === 'string') next[k] = parsed[k];
+          });
+          if (typeof parsed.focus === 'boolean') next.focus = parsed.focus;
+          if (parsed.slotDrafts && typeof parsed.slotDrafts === 'object' && !Array.isArray(parsed.slotDrafts)) {
+            Object.keys(parsed.slotDrafts).forEach(function (slot) {
+              if (SLOT_RE.test(slot)) next.slotDrafts[slot] = normalizeSlotDraft(parsed.slotDrafts[slot]);
+            });
+          } else {
+            // 旧版草稿只有 left*/right* 两栏字段：原键原地迁移，刷新后不丢已填内容。
+            ['left', 'right'].forEach(function (slot) {
+              var legacy = {
+                role: parsed[slot + 'Role'], kind: parsed[slot + 'Kind'],
+                cwd: parsed[slot + 'Cwd'], prompt: parsed[slot + 'Prompt'],
+              };
+              if (typeof legacy.role === 'string' || typeof legacy.cwd === 'string' || typeof legacy.prompt === 'string') {
+                next.slotDrafts[slot] = normalizeSlotDraft(legacy);
+              }
+            });
+          }
+          return next;
+        }
+      } catch (e) { /* localStorage 不可用或草稿损坏 */ }
+      return Object.assign({}, DRAFT_DEFAULTS, { slotDrafts: {} });
+    }
+    function saveDraft(draft) {
+      try { window.localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch (e) { /* ignore */ }
+    }
+    // 选中模板时把模板的默认角色/引擎写进对应栏位；已填的目录和 prompt 保留。
+    function seedSlotDraftsFromTemplate(map, template) {
+      var next = Object.assign({}, map || {});
+      var panes = (template && template.panes) || [];
+      for (var i = 0; i < panes.length; i++) {
+        var p = panes[i];
+        if (!p || typeof p.slot !== 'string' || !SLOT_RE.test(p.slot)) continue;
+        var prev = next[p.slot] && typeof next[p.slot] === 'object' && !Array.isArray(next[p.slot]) ? next[p.slot] : null;
+        var merged = prev ? normalizeSlotDraft(prev) : emptySlotDraft();
+        merged.role = typeof p.role === 'string' ? p.role : '';
+        merged.kind = typeof p.kind === 'string' && p.kind ? p.kind : 'claude';
+        if (!prev || typeof prev.cwd !== 'string') merged.cwd = typeof p.cwd === 'string' ? p.cwd : '';
+        if (!prev || typeof prev.prompt !== 'string') merged.prompt = typeof p.prompt === 'string' ? p.prompt : '';
+        next[p.slot] = merged;
+      }
+      return next;
+    }
+    function taskOf(data, taskId) {
+      if (!taskId) return null;
+      var list = (data && data.tasks) || [];
+      for (var i = 0; i < list.length; i++) if (list[i] && list[i].id === taskId) return list[i];
+      return null;
+    }
 
     // ------------------------------------------------------------ HTTP
     function api(pathname, body) {
@@ -115,7 +219,7 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------ 主面板
     function HerdrPanel() {
       var visible = usePanelVisible();
-      var _d = useState({ server: null, agents: [], tasks: [], error: null, loading: true });
+      var _d = useState({ server: null, agents: [], tasks: [], workstations: [], templates: [], recentProjects: [], error: null, loading: true });
       var data = _d[0]; var setData = _d[1];
       var _sel = useState(null); var selected = _sel[0]; var setSelected = _sel[1];
       var _out = useState(''); var output = _out[0]; var setOutput = _out[1];
@@ -124,11 +228,19 @@ window.__ModuleLoader__.load({
       // 分派表单
       var _f = useState({ prompt: '', kind: 'claude', title: '', cwd: '' });
       var form = _f[0]; var setForm = _f[1];
+      // 团队工位表单（草稿持久化，刷新/重启不丢）
+      var _draft = useState(readDraft);
+      var draft = _draft[0]; var setDraft = _draft[1];
+      var _sum = useState(null); var summary = _sum[0]; var setSummary = _sum[1];
       var timerRef = useRef(null);
 
       var refresh = useCallback(function () {
         return api('/state').then(function (s) {
-          setData({ server: s.server, agents: s.agents || [], tasks: s.tasks || [], error: null, loading: false });
+          setData({
+            server: s.server, agents: s.agents || [], tasks: s.tasks || [],
+            workstations: s.workstations || [], templates: s.templates || [],
+            recentProjects: s.recentProjects || [], error: null, loading: false,
+          });
         }).catch(function (e) {
           setData(function (prev) { return Object.assign({}, prev, { error: e.message, loading: false }); });
         });
@@ -140,6 +252,7 @@ window.__ModuleLoader__.load({
         timerRef.current = setInterval(refresh, 3000);
         return function () { if (timerRef.current) clearInterval(timerRef.current); };
       }, [visible, refresh]);
+      useEffect(function () { saveDraft(draft); }, [draft]);
 
       var loadOutput = useCallback(function (target) {
         setSelected(target);
@@ -152,7 +265,8 @@ window.__ModuleLoader__.load({
       var act = useCallback(function (fn, okMsg) {
         setBusy(true); setMsg(null);
         Promise.resolve().then(fn).then(function (r) {
-          setMsg({ ok: true, text: okMsg || '完成' });
+          var m = typeof okMsg === 'function' ? okMsg(r) : { ok: true, text: okMsg || '完成' };
+          setMsg(m || { ok: true, text: '完成' });
           return refresh();
         }).catch(function (e) {
           setMsg({ ok: false, text: e.message });
@@ -174,6 +288,194 @@ window.__ModuleLoader__.load({
         act(function () { return api('/respond', Object.assign({ target: target }, payload)); }, '已发送');
       };
 
+      // ---------------- 团队工位操作
+      var patchDraft = function (patch) {
+        setDraft(function (d) { return Object.assign({}, d, patch); });
+      };
+      var templates = data.templates || [];
+      var recentProjects = data.recentProjects || [];
+      var workstations = data.workstations || [];
+      var layoutId = LAYOUT_UI[draft.layoutPreset] ? draft.layoutPreset : 'row';
+      var layoutSpec = LAYOUT_UI[layoutId];
+      var isTemplateDraft = !!draft.template && draft.template !== 'custom';
+      var selectedTemplate = null;
+      for (var ti = 0; ti < templates.length; ti++) if (templates[ti].id === draft.template) selectedTemplate = templates[ti];
+      var draftPanes = isTemplateDraft && selectedTemplate ? (selectedTemplate.panes || []) : layoutSpec.panes;
+      if (!draftPanes || !draftPanes.length) draftPanes = layoutSpec.panes;
+      // 表单按布局/模板里的真实栏位生成（2–6 栏），草稿按 slot 保存，不再写死 left/right。
+      var paneDefs = draftPanes.map(function (p, index) {
+        var spec = p && typeof p === 'object' ? p : {};
+        var slot = typeof spec.slot === 'string' && spec.slot ? spec.slot : ('pane' + index);
+        var saved = draft.slotDrafts && draft.slotDrafts[slot] && typeof draft.slotDrafts[slot] === 'object' ? draft.slotDrafts[slot] : null;
+        var defaultPrompt = typeof spec.prompt === 'string' ? spec.prompt : '';
+        return {
+          key: slot + '-' + index, slot: slot,
+          label: (typeof spec.label === 'string' && spec.label) || slotLabel(slot),
+          role: saved && typeof saved.role === 'string' ? saved.role : (typeof spec.role === 'string' ? spec.role : ''),
+          kind: saved && typeof saved.kind === 'string' && saved.kind ? saved.kind : (typeof spec.kind === 'string' && spec.kind ? spec.kind : 'claude'),
+          cwd: saved && typeof saved.cwd === 'string' ? saved.cwd : (typeof spec.cwd === 'string' ? spec.cwd : ''),
+          prompt: saved && typeof saved.prompt === 'string' ? saved.prompt : defaultPrompt,
+          defaultPrompt: defaultPrompt,
+        };
+      });
+      var patchSlot = function (pane, field, value) {
+        setDraft(function (d) {
+          var map = Object.assign({}, d.slotDrafts || {});
+          var base = Object.assign(
+            { role: pane.role, kind: pane.kind, cwd: pane.cwd, prompt: pane.prompt },
+            map[pane.slot] && typeof map[pane.slot] === 'object' ? map[pane.slot] : {}
+          );
+          base[field] = value;
+          map[pane.slot] = base;
+          return Object.assign({}, d, { slotDrafts: map });
+        });
+      };
+      var applyTemplate = function (id) {
+        setDraft(function (d) {
+          if (id === 'custom') return Object.assign({}, d, { template: 'custom' });
+          var t = null;
+          for (var i = 0; i < templates.length; i++) if (templates[i].id === id) t = templates[i];
+          if (!t) return Object.assign({}, d, { template: id });
+          return Object.assign({}, d, { template: id, slotDrafts: seedSlotDraftsFromTemplate(d.slotDrafts, t) });
+        });
+      };
+      var useRecent = function (p) {
+        if (!p) return;
+        setDraft(function (d) {
+          // 最近项目里 template 为空表示「自定义布局」，不能沿用当前选中的模板。
+          var wanted = typeof p.template === 'string' ? p.template : '';
+          var template = 'custom';
+          if (wanted && wanted !== 'custom') {
+            for (var ti = 0; ti < templates.length; ti++) {
+              if (templates[ti].id === wanted) { template = wanted; break; }
+            }
+          }
+          var map = Object.assign({}, d.slotDrafts || {});
+          if (template && template !== 'custom') {
+            var t = null;
+            for (var i = 0; i < templates.length; i++) if (templates[i].id === template) t = templates[i];
+            if (t) map = seedSlotDraftsFromTemplate(map, t);
+          }
+          var next = Object.assign({}, d, {
+            template: template, cwd: p.cwd || d.cwd, title: p.title || d.title, slotDrafts: map,
+          });
+          if (template === 'custom' && p.layoutPreset && LAYOUT_UI[p.layoutPreset]) next.layoutPreset = p.layoutPreset;
+          return next;
+        });
+      };
+      var paneOverrides = function (role, kind, cwd, prompt) {
+        var out = {};
+        if (role && role.trim()) out.role = role.trim();
+        if (kind) out.kind = kind;
+        if (cwd && cwd.trim()) out.cwd = cwd.trim();
+        if (prompt && prompt.trim()) out.prompt = prompt.trim();
+        return out;
+      };
+      var doCreateStation = function () {
+        var cwd = (draft.cwd || '').trim();
+        if (!cwd) { setMsg({ ok: false, text: '请填写工位项目目录' }); return; }
+        var isTemplate = draft.template && draft.template !== 'custom';
+        if (isTemplate) {
+          var known = false;
+          for (var i = 0; i < templates.length; i++) if (templates[i].id === draft.template) known = true;
+          if (!known) { setMsg({ ok: false, text: '所选模板已不存在，请重新选择' }); return; }
+        }
+        var body = {
+          cwd: cwd, focus: !!draft.focus,
+          overrides: {},
+        };
+        if (!paneDefs.length) { setMsg({ ok: false, text: '当前布局没有可提交的栏位' }); return; }
+        paneDefs.forEach(function (pane) {
+          body.overrides[pane.slot] = paneOverrides(pane.role, pane.kind, pane.cwd, pane.prompt);
+        });
+        if (draft.title && draft.title.trim()) body.title = draft.title.trim();
+        if (draft.objective && draft.objective.trim()) body.objective = draft.objective.trim();
+        if (draft.brief && draft.brief.trim()) body.brief = draft.brief.trim();
+        if (isTemplate) body.template = draft.template;
+        else body.layoutPreset = layoutId;
+        var paneLines = paneDefs.map(function (pane) {
+          var roleText = pane.role && pane.role.trim() ? pane.role.trim() : '（默认角色）';
+          var prompt = pane.prompt && pane.prompt.trim();
+          return pane.label + '：' + roleText + ' / ' + (pane.kind || 'claude')
+            + (prompt ? '，首条任务：' + pane.prompt.trim().slice(0, 120) : '，不发任务');
+        }).join('\n');
+        var confirmText = '确认在 Herdr 新建团队工位？\n\n'
+          + (isTemplate ? '模板：' + ((selectedTemplate && selectedTemplate.title) || draft.template) : '布局：' + layoutSpec.label) + '\n'
+          + '目录：' + cwd + '\n'
+          + paneLines + '\n\n'
+          + '将新建隔离 workspace，只影响新工位。';
+        if (!window.confirm(confirmText)) return;
+        act(function () { return api('/workstation', body); }, function (r) {
+          if (!r || !r.created) return { ok: false, text: '创建工位失败：' + ((r && r.reason) || '未知原因') };
+          setDraft(function (d) {
+            var map = Object.assign({}, d.slotDrafts || {});
+            paneDefs.forEach(function (pane) {
+              var saved = map[pane.slot];
+              var currentPrompt = saved && typeof saved.prompt === 'string' ? saved.prompt : pane.defaultPrompt;
+              if (currentPrompt !== pane.prompt) return;
+              var base = saved ? Object.assign({}, saved) : { role: pane.role, kind: pane.kind, cwd: pane.cwd, prompt: pane.prompt };
+              base.prompt = '';
+              map[pane.slot] = base;
+            });
+            return Object.assign({}, d, { slotDrafts: map });
+          });
+          var text = '已开工位 ' + r.workstationId + '「' + r.title + '」 · workspace ' + r.workspaceId
+            + (r.briefPath ? ' · brief 已生成' : '');
+          if (r.warnings && r.warnings.length) text += '。注意：' + r.warnings.join('；');
+          return { ok: true, text: text };
+        });
+      };
+      var focusPane = function (target) {
+        if (!target) return;
+        act(function () { return api('/focus', { target: target }); }, function (r) {
+          return r && r.focused ? { ok: true, text: '已在 Herdr 内定位到 ' + target } : { ok: false, text: '定位失败' };
+        });
+      };
+      var messagePane = function (ws, pane) {
+        var text = window.prompt('向 ' + slotLabel(pane.slot) + ' · ' + pane.role + ' 追加消息（会发到该栏当前 agent）：', '');
+        if (text == null || !text.trim()) return;
+        if (!window.confirm('确认把这条消息发给 ' + slotLabel(pane.slot) + ' · ' + pane.role + '？\n\n' + text.slice(0, 300))) return;
+        act(function () { return api('/workstation/message', { workstationId: ws.id, slot: pane.slot, text: text }); }, function (r) {
+          if (!r || !r.sent) return { ok: false, text: '发送失败：' + ((r && r.reason) || '未知原因') };
+          return { ok: true, text: '已发给 ' + slotLabel(pane.slot) + ' · ' + pane.role + '（task ' + (r.taskId || '') + '）' };
+        });
+      };
+      var broadcastWs = function (ws) {
+        var text = window.prompt('向工位「' + (ws.title || ws.id) + '」所有栏广播：', '');
+        if (text == null || !text.trim()) return;
+        if (!window.confirm('确认广播给该工位所有栏？\n\n' + text.slice(0, 300))) return;
+        act(function () { return api('/workstation/broadcast', { workstationId: ws.id, text: text }); }, function (r) {
+          if (!r) return { ok: false, text: '广播失败' };
+          if (r.sent) return { ok: true, text: '已广播给 ' + r.sentCount + ' 栏' };
+          return { ok: false, text: (r.partial ? '部分栏发送成功（' + r.sentCount + '）：' : '广播失败：') + ((r.warnings || []).join('；') || (r.reason || '未知原因')) };
+        });
+      };
+      var summarizeWs = function (ws) {
+        act(function () { return api('/workstation/summarize', { workstationId: ws.id }); }, function (r) {
+          if (!r || !r.ok) return { ok: false, text: '生成收口素材失败：' + ((r && r.reason) || '未知原因') };
+          setSummary({ workstationId: ws.id, title: ws.title || ws.id, text: r.text || '', generatedAt: r.generatedAt, listError: r.listError || null });
+          return { ok: true, text: '已生成收口素材（只读，不关闭工位）' };
+        });
+      };
+      var closeWs = function (ws) {
+        if (!window.confirm('确认关闭工位「' + (ws.title || ws.id) + '」？\n\n会关闭它的 Herdr workspace（' + ws.workspaceId + '）；未完成任务标记为已取消，记录保留。')) return;
+        act(function () { return api('/workstation/close', { workstationId: ws.id }); }, function (r) {
+          if (!r || !r.closed) return { ok: false, text: '关闭工位失败：' + ((r && r.reason) || '未知原因') };
+          setSummary(function (s) { return s && s.workstationId === ws.id ? null : s; });
+          return { ok: true, text: '已关闭工位 ' + ws.id + '（workspace ' + (r.workspaceId || ws.workspaceId) + '）' };
+        });
+      };
+      var copySummary = function () {
+        if (!summary || !summary.text) return;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(summary.text).then(function () { setMsg({ ok: true, text: '收口素材已复制' }); }, function () { setMsg({ ok: false, text: '复制失败，请手动选择文本' }); });
+            return;
+          }
+        } catch (e) { /* fallthrough */ }
+        setMsg({ ok: false, text: '当前环境不支持剪贴板复制，请手动选择文本' });
+      };
+
       var inputStyle = {
         background: C.panel2, color: C.text, border: '1px solid ' + C.border, borderRadius: 6,
         padding: '6px 9px', fontSize: 12, fontFamily: 'inherit', width: '100%', boxSizing: 'border-box',
@@ -184,7 +486,7 @@ window.__ModuleLoader__.load({
       },
         // 顶栏
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18 } },
-          h('div', { style: { fontSize: 18, fontWeight: 600 } }, 'Herdr 控制台'),
+          h('div', { style: { fontSize: 18, fontWeight: 600 } }, 'Herdr 团队工作台'),
           h('span', { style: { fontSize: 12, color: C.dim } }, '通过聊天把任务分派给其他 agent'),
           h('div', { style: { flex: 1 } }),
           h(Badge, { status: running ? 'working' : (serverState === 'denied' ? 'failed' : 'idle') }),
@@ -210,6 +512,131 @@ window.__ModuleLoader__.load({
             h(Btn, { danger: true, onClick: function () { if (window.confirm('停止由本插件启动的 server？')) act(function () { return api('/server/stop', {}); }, '已停止'); }, disabled: busy || !running }, '停止'),
             server.selfStarted ? h('span', { style: { fontSize: 11, color: C.dim, alignSelf: 'center' } }, '（本插件启动，可停止）') : h('span', { style: { fontSize: 11, color: C.dim, alignSelf: 'center' } }, '（用户自有 server，不会停止）'),
           ),
+        ),
+
+        // 团队工位：双栏/多栏开工表单 + 现有工位
+        h(Section, { title: '团队工位 · ' + workstations.length + ' 个进行中' },
+          h('div', { style: { background: C.panel, border: '1px solid ' + C.border, borderRadius: 8, padding: 14, marginBottom: 12 } },
+            h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 } },
+              h('span', { style: { fontSize: 12, color: C.dim } }, '模板'),
+              h('select', {
+                value: draft.template, onChange: function (e) { applyTemplate(e.target.value); },
+                style: Object.assign({}, inputStyle, { width: 220 }),
+              },
+                h('option', { value: 'custom' }, '自定义布局'),
+                templates.map(function (t) { return h('option', { key: t.id, value: t.id }, (t.title || t.id) + (t.builtin ? '' : '（自定义）')); }),
+              ),
+              draft.template === 'custom' ? h('select', {
+                value: layoutId, onChange: function (e) { patchDraft({ layoutPreset: e.target.value }); },
+                style: Object.assign({}, inputStyle, { width: 180 }),
+              }, Object.keys(LAYOUT_UI).map(function (id) { return h('option', { key: id, value: id }, '布局：' + LAYOUT_UI[id].label); })) : null,
+              h('span', { style: { fontSize: 11, color: C.dim } }, '模板会带出默认角色/引擎；仍可在下面微调'),
+            ),
+            draft.template === 'custom' && layoutSpec.note ? h('div', { style: { fontSize: 11, color: C.dim, marginBottom: 8 } }, layoutSpec.note) : null,
+            h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
+              h('input', { value: draft.title, placeholder: '工位标题（可选）', onChange: function (e) { patchDraft({ title: e.target.value }); }, style: Object.assign({}, inputStyle, { width: 220 }) }),
+              h('input', { value: draft.cwd, placeholder: '项目目录（必填，如 D:\\repo）', onChange: function (e) { patchDraft({ cwd: e.target.value }); }, style: Object.assign({}, inputStyle, { flex: '1 1 280px', width: 'auto' }) }),
+            ),
+            recentProjects.length ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 } },
+              h('span', { style: { fontSize: 11, color: C.dim } }, '最近：'),
+              recentProjects.map(function (p, i) {
+                return h('button', {
+                  key: i, type: 'button', title: p.cwd,
+                  onClick: function () { useRecent(p); },
+                  style: { background: 'transparent', color: C.accent, border: '1px solid ' + C.border, borderRadius: 10, padding: '2px 8px', fontSize: 11, cursor: 'pointer', fontFamily: 'inherit', maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                }, (p.title || p.cwd.split(/[\\/]/).pop() || p.cwd) + (p.template ? ' · ' + p.template : ''));
+              }),
+            ) : null,
+            h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 10 } },
+              paneDefs.map(function (pane) {
+                var kinds = KIND_OPTIONS.indexOf(pane.kind) === -1 ? [pane.kind].concat(KIND_OPTIONS) : KIND_OPTIONS;
+                return h('div', { key: pane.key, style: { flex: '1 1 250px', minWidth: 230, background: C.panel2, border: '1px solid ' + C.border, borderRadius: 6, padding: 10 } },
+                  h('div', { style: { fontSize: 12, color: C.text, fontWeight: 600, marginBottom: 6 } }, pane.label),
+                  h('div', { style: { display: 'flex', gap: 6, marginBottom: 6 } },
+                    h('input', { value: pane.role, placeholder: '角色（如 前端）', onChange: function (e) { patchSlot(pane, 'role', e.target.value); }, style: Object.assign({}, inputStyle, { flex: 1, width: 'auto' }) }),
+                    h('select', { value: pane.kind, onChange: function (e) { patchSlot(pane, 'kind', e.target.value); }, style: Object.assign({}, inputStyle, { width: 92 }) },
+                      kinds.map(function (k) { return h('option', { key: k, value: k }, k); }),
+                    ),
+                  ),
+                  h('input', { value: pane.cwd, placeholder: '单独工作目录（可选，默认用项目目录）', onChange: function (e) { patchSlot(pane, 'cwd', e.target.value); }, style: Object.assign({}, inputStyle, { marginBottom: 6 }) }),
+                  h('textarea', { value: pane.prompt, placeholder: '首条任务 prompt（留空只开环境不发任务）', rows: 2, onChange: function (e) { patchSlot(pane, 'prompt', e.target.value); }, style: Object.assign({}, inputStyle, { resize: 'vertical' }) }),
+                );
+              }),
+            ),
+            h('textarea', { value: draft.objective, placeholder: '共同目标（可选）：写进共同 brief，让各栏围绕同一目标协作', rows: 2, onChange: function (e) { patchDraft({ objective: e.target.value }); }, style: Object.assign({}, inputStyle, { resize: 'vertical', marginBottom: 6 }) }),
+            h('details', { style: { fontSize: 11, color: C.dim, marginBottom: 8 } },
+              h('summary', { style: { cursor: 'pointer', marginBottom: 6 } }, '共同 brief 自定义（可选，留空自动生成团队 brief 文件）'),
+              h('textarea', { value: draft.brief, placeholder: '粘贴自定义 brief Markdown；留空则按标题/目标/各栏角色自动生成', rows: 3, onChange: function (e) { patchDraft({ brief: e.target.value }); }, style: Object.assign({}, inputStyle, { resize: 'vertical' }) }),
+            ),
+            h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
+              h('label', { style: { fontSize: 12, color: C.dim, display: 'flex', alignItems: 'center', gap: 5 } },
+                h('input', { type: 'checkbox', checked: !!draft.focus, onChange: function (e) { patchDraft({ focus: e.target.checked }); } }),
+                '创建后在 Herdr 内切到新工位',
+              ),
+              h('div', { style: { flex: 1 } }),
+              h(Btn, { onClick: function () { if (window.confirm('恢复工位表单默认值？（只清表单，不影响已创建工位）')) patchDraft(Object.assign({}, DRAFT_DEFAULTS, { slotDrafts: {} })); }, disabled: busy }, '重置表单'),
+              h(Btn, { primary: true, onClick: doCreateStation, disabled: busy }, '开工位'),
+            ),
+            h('div', { style: { fontSize: 11, color: C.dim, marginTop: 8 } }, '开工位会新建隔离 workspace：先按布局拆栏，再启动各栏 agent，写共同 brief，再发送填写了 prompt 的首条任务。表单草稿自动保存在本机浏览器。'),
+          ),
+
+          // 收口素材（只读）
+          summary ? h('div', { style: { background: '#101722', border: '1px solid ' + C.accent, borderRadius: 8, padding: 12, marginBottom: 12 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 12, color: C.text, fontWeight: 600 } }, '收口素材 · ' + summary.title),
+              h('span', { style: { fontSize: 11, color: C.dim } }, '只读素材，不关闭工位；可由聊天里的 DSH 整理成最终收口'),
+              h('div', { style: { flex: 1 } }),
+              h(Btn, { onClick: copySummary, disabled: busy }, '复制素材'),
+              h(Btn, { onClick: function () { setSummary(null); } }, '收起'),
+            ),
+            summary.listError ? h('div', { style: { fontSize: 11, color: C.warn, marginBottom: 6 } }, '实时名册读取失败，状态/输出可能不完整：' + summary.listError) : null,
+            h('pre', { style: { background: '#0d0f13', color: '#c9d1d9', border: '1px solid ' + C.border, borderRadius: 6, padding: 10, fontSize: 11.5, lineHeight: 1.5, maxHeight: 280, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: 0 } }, summary.text || '(空)'),
+          ) : null,
+
+          // 进行中的工位
+          workstations.length === 0
+            ? h('div', { style: { fontSize: 12, color: C.dim, padding: '4px 2px 10px' } }, '暂无进行中的团队工位。填好上面的表单点「开工位」。')
+            : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+              workstations.map(function (ws) {
+                return h('div', { key: ws.id, style: { background: C.panel, border: '1px solid ' + C.border, borderRadius: 8, padding: 12 } },
+                  h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
+                    h('span', { style: { fontSize: 13, fontWeight: 600, color: C.text } }, ws.title || ws.id),
+                    h('span', { style: { fontFamily: 'monospace', fontSize: 11, color: C.accent } }, ws.id),
+                    h('span', { style: { fontFamily: 'monospace', fontSize: 11, color: C.dim } }, 'workspace ' + (ws.workspaceId || '')),
+                    ws.template ? h('span', { style: { fontSize: 11, color: C.dim } }, '模板 ' + ws.template) : null,
+                    h('div', { style: { flex: 1 } }),
+                    h(Btn, { onClick: function () { broadcastWs(ws); }, disabled: busy }, '广播'),
+                    h(Btn, { onClick: function () { summarizeWs(ws); }, disabled: busy }, '汇总收口'),
+                    h(Btn, { danger: true, onClick: function () { closeWs(ws); }, disabled: busy }, '关闭工位'),
+                  ),
+                  h('div', { style: { fontSize: 11, color: C.dim, marginBottom: 8, wordBreak: 'break-all' } },
+                    '目录：' + (ws.cwd || '（未知）') + (ws.briefPath ? ' · brief：' + ws.briefPath : ''),
+                  ),
+                  h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+                    (ws.panes || []).map(function (pane) {
+                      var task = taskOf(data, pane.taskId);
+                      var status = task ? task.status : (pane.promptError ? 'failed' : 'idle');
+                      return h('div', { key: pane.slot || pane.paneId, style: { background: C.panel2, borderRadius: 6, padding: '7px 9px', border: '1px solid ' + C.border } },
+                        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                          h('span', { style: { fontSize: 12, fontWeight: 600, color: C.text, minWidth: 42 } }, slotLabel(pane.slot)),
+                          h('span', { style: { fontSize: 12, color: C.text } }, (pane.role || '') + '（' + (pane.kind || '') + '）'),
+                          h(Badge, { status: status }),
+                          h('span', { style: { fontFamily: 'monospace', fontSize: 11, color: C.accent } }, pane.agentName || ''),
+                          h('span', { style: { fontFamily: 'monospace', fontSize: 11, color: C.dim } }, 'pane ' + (pane.paneId || '')),
+                          task ? h('span', { style: { fontFamily: 'monospace', fontSize: 11, color: C.dim } }, 'task ' + task.id) : null,
+                          h('div', { style: { flex: 1 } }),
+                          h(Btn, { onClick: function () { focusPane(pane.paneId); }, disabled: busy || !pane.paneId }, '定位'),
+                          h(Btn, { onClick: function () { loadOutput(pane.paneId); }, disabled: busy || !pane.paneId }, '查看输出'),
+                          h(Btn, { onClick: function () { messagePane(ws, pane); }, disabled: busy || !pane.paneId }, '追加消息'),
+                        ),
+                        pane.promptError ? h('div', { style: { fontSize: 11, color: C.err, marginTop: 5 } }, '首条任务发送失败：' + pane.promptError) : null,
+                        h('div', { style: { fontSize: 11, color: C.dim, marginTop: 5, wordBreak: 'break-all' } }, '目录：' + (pane.cwd || '—')),
+                      );
+                    }),
+                  ),
+                );
+              }),
+            ),
         ),
 
         // 快捷分派
@@ -330,6 +757,14 @@ window.__ModuleLoader__.load({
           rows.push(['任务数', String(tasks.length)]);
         } else if (name === 'herdr_agents') {
           rows.push(['agent 数', String((result.agents || []).length)]);
+        } else if (name === 'herdr_workstation') {
+          rows.push(['动作', args.action || '']);
+          if (result.workstationId) rows.push(['工位', result.workstationId]);
+          if (result.created) rows.push(['结果', '已创建工位']);
+          if (result.closed) rows.push(['结果', '已关闭工位']);
+          var wsText = result.text || result.reason || result.error || '';
+          if (!wsText && result.content && result.content[0]) wsText = result.content[0].text || '';
+          if (wsText) rows.push(['说明', String(wsText).slice(0, 600)]);
         } else {
           rows.push(['结果', typeof result === 'object' ? JSON.stringify(result).slice(0, 200) : String(result)]);
         }
@@ -434,7 +869,7 @@ window.__ModuleLoader__.load({
       } catch (e) { console.error('[herdr] 注册主面板失败：', e); }
       try {
         ctx.slots.inject('sidebar.panellist', function () {
-          return ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: -90, label: 'Herdr 编排' }, HerdrIcon);
+          return ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: -90, label: 'Herdr 协作' }, HerdrIcon);
         });
       } catch (e) { console.error('[herdr] 注册侧栏入口失败：', e); }
       try {
@@ -447,7 +882,7 @@ window.__ModuleLoader__.load({
           return ctx.slots.register({ name: 'sidebar.session.row.leading', id: 'herdr-orchestrator.dot', order: 50, label: 'Herdr state' }, SessionHerdrDot);
         });
       } catch (e) { console.error('[herdr] 注册会话行首状态点失败：', e); }
-      ['herdr_dispatch', 'herdr_tasks', 'herdr_agents', 'herdr_read', 'herdr_respond', 'herdr_server'].forEach(function (toolName) {
+      ['herdr_dispatch', 'herdr_tasks', 'herdr_agents', 'herdr_read', 'herdr_respond', 'herdr_server', 'herdr_workstation'].forEach(function (toolName) {
         try {
           ctx.slots.inject('tool.call.toolview', function () {
             return ctx.slots.register({ name: 'tool.call.toolview', key: toolName }, HerdrToolView);

@@ -3,12 +3,14 @@
 // (existing pane, or create an isolated workspace + start an agent) -> ledger
 // create -> prompt -> mark working -> start watcher.
 import { ensureClaudeTrust } from './trust.js';
+import { composePrompt, normalizePreamble } from './prompt.js';
+import { startAgentWithRetry } from './agents.js';
 
 export function createDispatcher({ cli, server, ledger, watcher, logger, resolveCwd, preamble, autoTrust = true }) {
   const log = (level, msg) => { if (logger?.[level]) { try { logger[level](msg); } catch { /* ignore */ } } };
   //  standing instructions（DSH 约定）前置到每次发送的 prompt；空串关闭。
-  const prefix = typeof preamble === 'string' && preamble.trim() ? preamble.trim() : '';
-  const compose = (taskPrompt) => (prefix ? prefix + '\n\n---\n本次任务：\n' + taskPrompt : taskPrompt);
+  const prefix = normalizePreamble(preamble);
+  const compose = (taskPrompt) => composePrompt(prefix, taskPrompt);
 
   return async function dispatch(args, { sid } = {}) {
     const prompt = String(args.prompt || '').trim();
@@ -51,21 +53,13 @@ export function createDispatcher({ cli, server, ledger, watcher, logger, resolve
       workspaceId = ws?.workspace?.workspace_id ?? ws?.workspace_id ?? null;
       if (!paneId) return { dispatched: false, reason: 'workspace create returned no root pane: ' + JSON.stringify(ws) };
       const name = title.slice(0, 40) || 'task';
-      // workspace create 刚生成的 root pane 需 1~3s 才到 shell 提示符；立即 agent start
-      // 会报 "pane ... is not an available shell"。对 shell 就绪类错误退避重试。
-      const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+      // workspace create 刚生成的 root pane 需 1~3s 才到 shell 提示符；对 shell
+      // 就绪类错误退避重试（公共逻辑在 agents.js，工位与独立 CLI 共用同一保底）。
       let started = null; let startErr = null;
-      for (let attempt = 0; attempt < 10; attempt++) {
-        try {
-          started = await cli.startAgent(name, { kind, pane: paneId, timeoutMs: 60000 });
-          startErr = null; break;
-        } catch (e) {
-          startErr = e;
-          const msg = (e && e.message) || '';
-          if (!/shell|not an available|available shell/i.test(msg)) break; // 非 shell 就绪错误，不重试
-          log('info', `[herdr] pane ${paneId} shell not ready (attempt ${attempt + 1}), retrying: ${msg}`);
-          await sleep(1000);
-        }
+      try {
+        started = await startAgentWithRetry(cli, name, { kind, pane: paneId, timeoutMs: 60000, logger });
+      } catch (e) {
+        startErr = e;
       }
       if (startErr || !started) {
         if (workspaceId) { try { await cli.workspaceClose(workspaceId); } catch { /* ignore */ } }

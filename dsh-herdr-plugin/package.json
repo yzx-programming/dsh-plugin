@@ -1,7 +1,7 @@
 {
   "name": "dsh-herdr-orchestrator",
-  "version": "0.1.0",
-  "description": "Herdr 编排：在 DSH 桌面端会话窗口通过聊天把任务分派给 Herdr 管理的其他 agent，跟踪状态、回注事件、经确认批准其输入。",
+  "version": "0.2.0",
+  "description": "Herdr 协作：DSH 里多 Agent 协作开发团队的底座——一键开出隔离的多角色 Herdr 工位，共享目标与 brief、统一调度与汇总收口，保留单 agent 分派、任务账本与事件回注。",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -10,8 +10,15 @@
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
+  "bin": {
+    "herdr-team": "bin/herdr-team.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
   "files": [
     "lib",
+    "bin",
     "client.js",
     "cordis.patch.yml",
     "README.md"

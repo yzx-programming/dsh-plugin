@@ -11,6 +11,8 @@
 // ctx.agents.currentInitiator() and keep it in originAgents (sessionId->agent)
 // so the watcher can followup() state-change events back into that session.
 
+import { loadTeamTemplates, slotLabel } from './teams.js';
+
 const str = (maxLength) => ({ type: 'string', maxLength });
 const obj = (properties, required) => ({ type: 'object', additionalProperties: false, properties, required });
 
@@ -39,7 +41,9 @@ function textResult(text) {
   return { content: [{ type: 'text', text }] };
 }
 
-export function createTools({ ctx, cli, server, ledger, watcher, originAgents, dispatcher, resolveCwd, logger }) {
+export function createTools({
+  ctx, cli, server, ledger, watcher, originAgents, dispatcher, workstations, resolveCwd, logger,
+}) {
   const log = (level, msg) => { if (logger?.[level]) { try { logger[level](msg); } catch { /* ignore */ } } };
 
   async function confirm(question, header, options) {
@@ -239,5 +243,178 @@ export function createTools({ ctx, cli, server, ledger, watcher, originAgents, d
     },
   };
 
-  return [agentsTool, dispatchTool, readTool, respondTool, tasksTool, serverTool];
+  const workstationTool = {
+    name: 'herdr_workstation',
+    description: 'Open and manage a Herdr team workstation: an isolated workspace with one agent per pane (default one pane split to the right: left 前端/claude, right 后端/claude). create supports title, cwd (defaults to current DSH session directory), template (frontend-backend | builder-reviewer | top-bottom | left-right-stack | custom), layoutPreset (row = 左右双栏, column = 上下双栏, left-right-stack = 左一右二三栏), objective (shared goal written into a team brief), optional custom brief, focus, and per-pane overrides leftRole/leftKind/leftCwd/leftPrompt, rightRole/rightKind/rightCwd/rightPrompt (for named layouts left/right target the first/second pane). Empty prompts just open the environment; filled prompts are sent as first tasks and tracked. create/close/message/broadcast are side effects and require explicit user confirmation: FIRST ask via ask_user_question, then call with confirmed:true. list/templates/summarize are read-only. summarize returns read-only material for you to synthesize the final closeout report; it does not close the team. Use message to add a follow-up for one pane (slot like left/right/top/bottom), broadcast to send the same text to every pane.',
+    parameters: obj({
+      action: { type: 'string', enum: ['create', 'list', 'templates', 'close', 'message', 'broadcast', 'summarize'] },
+      title: str(120),
+      cwd: { type: 'string', maxLength: 500 },
+      template: str(48),
+      layoutPreset: { type: 'string', enum: ['row', 'column', 'left-right-stack'] },
+      objective: str(4000),
+      brief: str(12000),
+      focus: { type: 'boolean' },
+      leftRole: str(40), leftKind: str(32), leftCwd: { type: 'string', maxLength: 500 }, leftPrompt: str(8000),
+      rightRole: str(40), rightKind: str(32), rightCwd: { type: 'string', maxLength: 500 }, rightPrompt: str(8000),
+      workstationId: str(64),
+      slot: str(32),
+      text: str(8000),
+      confirmed: { type: 'boolean' },
+    }, ['action']),
+    output: {
+      schema: obj({
+        ok: { type: 'boolean' },
+        created: { type: 'boolean' },
+        closed: { type: 'boolean' },
+        text: { type: 'string' },
+      }, ['ok', 'created', 'closed', 'text']),
+      render: (args, value) => [{ type: 'text', text: String(value.text || '').slice(0, 300) }],
+    },
+    async execute(args, exec) {
+      const action = String(args.action || '');
+      const reply = (ok, text, extra = {}) => ({
+        ok: !!ok, created: false, closed: false, text: String(text || ''), ...extra,
+      });
+      const wsId = String(args.workstationId || '').trim();
+
+      if (action === 'templates') {
+        const templates = typeof workstations.templates === 'function'
+          ? workstations.templates()
+          : loadTeamTemplates();
+        const text = templates.length
+          ? templates.map((t) => `- ${t.id} · ${t.title}${t.description ? '：' + t.description : ''}`).join('\n')
+          : '（暂无工位模板）';
+        return reply(true, text);
+      }
+      if (action === 'list') {
+        const list = workstations.list({});
+        if (!list.length) return reply(true, '暂无进行中的工位。');
+        const lines = [];
+        for (const ws of list) {
+          lines.push(`${ws.id} · ${ws.title} · workspace ${ws.workspaceId} · ${ws.cwd || ''}`);
+          for (const p of ws.panes || []) {
+            lines.push(`  ${slotLabel(p.slot)} · ${p.role}（${p.kind}）· ${p.agentName} · pane ${p.paneId}${p.taskId ? ' · task ' + p.taskId : ''}`);
+          }
+          if (ws.briefPath) lines.push(`  brief: ${ws.briefPath}`);
+        }
+        return reply(true, lines.join('\n'));
+      }
+      if (action === 'summarize') {
+        if (!wsId) return reply(false, 'summarize 需要 workstationId');
+        const r = await workstations.summarize({ workstationId: wsId });
+        if (!r.ok) return reply(false, '汇总失败：' + (r.reason || '未知原因'));
+        return reply(true, r.text);
+      }
+      if (action === 'create') {
+        const { sid } = captureOrigin(exec?.agent);
+        const template = String(args.template || '').trim();
+        const layoutPreset = String(args.layoutPreset || '').trim();
+        const layoutLabel = { row: '左右双栏', column: '上下双栏', 'left-right-stack': '左一右二三栏' }[layoutPreset] || layoutPreset;
+        const leftDefault = template ? '（按模板）' : '前端';
+        const rightDefault = template ? '（按模板）' : '后端';
+        const leftRole = args.leftRole || leftDefault;
+        const rightRole = args.rightRole || rightDefault;
+        const cwd = args.cwd || (typeof resolveCwd === 'function' ? (resolveCwd(sid) || '') : '');
+        const q = [
+          '创建 Herdr 团队工位？',
+          '',
+          `标题：${args.title || `${leftRole} × ${rightRole}`}`,
+          template ? `模板：${template}` : `角色：左 ${leftRole}（${args.leftKind || 'claude'}） / 右 ${rightRole}（${args.rightKind || 'claude'}）`,
+          !template && layoutPreset ? `布局：${layoutLabel}` : null,
+          `目录：${cwd || '（未指定）'}`,
+          `共同目标：${args.objective ? String(args.objective).slice(0, 500) : '（未填写）'}`,
+          args.leftPrompt || args.rightPrompt ? `首条任务：左「${String(args.leftPrompt || '').slice(0, 180)}」 右「${String(args.rightPrompt || '').slice(0, 180)}」` : '首条任务：不发送（只开环境）',
+          '',
+          '将新建隔离 workspace 并启动各栏 agent；只关闭由本插件创建的这个 workspace。',
+        ].filter(Boolean).join('\n');
+        const c = await gate(args, q, '确认创建工位', [
+          { label: '确认创建', description: '在 Herdr 新建隔离工位并启动 agent' },
+          { label: '取消', description: '不创建' },
+        ]);
+        if (c.needsConfirmation) return reply(false, CONFIRM_HINT + q);
+        if (!c.ok) return reply(false, c.choice ? '用户已取消创建工位' : (c.reason || 'skipped'));
+
+        const createArgs = {
+          title: args.title, cwd: args.cwd || undefined, focus: args.focus === true,
+          template: template || undefined, objective: args.objective || undefined, brief: args.brief || undefined,
+          layoutPreset: !template && layoutPreset ? layoutPreset : undefined,
+        };
+        const left = {};
+        for (const [k, v] of [['role', args.leftRole], ['kind', args.leftKind], ['cwd', args.leftCwd], ['prompt', args.leftPrompt]]) {
+          if (v != null && v !== '') left[k] = v;
+        }
+        const right = {};
+        for (const [k, v] of [['role', args.rightRole], ['kind', args.rightKind], ['cwd', args.rightCwd], ['prompt', args.rightPrompt]]) {
+          if (v != null && v !== '') right[k] = v;
+        }
+        if (Object.keys(left).length) createArgs.left = left;
+        if (Object.keys(right).length) createArgs.right = right;
+
+        let r;
+        try {
+          r = await workstations.create(createArgs, { sid });
+        } catch (e) {
+          return reply(false, '创建工位失败：' + ((e && e.message) || String(e)));
+        }
+        if (!r.created) return reply(false, '创建工位失败：' + (r.reason || '未知原因'));
+        const lines = [
+          `已创建工位 ${r.workstationId}「${r.title}」· workspace ${r.workspaceId}`,
+          `目录：${r.cwd}${r.briefPath ? ' · brief: ' + r.briefPath : ''}`,
+        ];
+        for (const p of r.panes) {
+          lines.push(`${slotLabel(p.slot)} · ${p.role}（${p.kind}）· ${p.agentName} · pane ${p.paneId} · ${p.prompted ? '首条任务已发送 ' + (p.taskId || '') : '待命（未发任务）'}${p.promptError ? ' · 发送失败：' + p.promptError : ''}`);
+        }
+        if (r.warnings && r.warnings.length) lines.push('注意：' + r.warnings.join('；'));
+        return reply(true, lines.join('\n'), { created: true });
+      }
+      if (action === 'close') {
+        if (!wsId) return reply(false, 'close 需要 workstationId');
+        const { sid } = captureOrigin(exec?.agent);
+        const c = await gate(args, `关闭团队工位 ${wsId} 的 workspace？\n\n只关闭由本插件创建的这个 workspace；其未完成任务会标为 cancelled，其他 workspace 不受影响。`, '确认关闭工位', [
+          { label: '确认关闭', description: '关闭该工位的 Herdr workspace' },
+          { label: '取消', description: '保留工位' },
+        ]);
+        if (c.needsConfirmation) return reply(false, CONFIRM_HINT + `关闭工位 ${wsId}`);
+        if (!c.ok) return reply(false, c.choice ? '用户已取消关闭工位' : (c.reason || 'skipped'));
+        const r = await workstations.close({ workstationId: wsId }, { sid });
+        if (!r.closed) return reply(false, '关闭工位失败：' + (r.reason || '未知原因'));
+        return reply(true, `已关闭工位 ${wsId}（workspace ${r.workspaceId || ''}）`, { closed: true });
+      }
+      if (action === 'message') {
+        if (!wsId) return reply(false, 'message 需要 workstationId');
+        const text = String(args.text || '').trim();
+        if (!text) return reply(false, 'message 需要 text');
+        const { sid } = captureOrigin(exec?.agent);
+        const c = await gate(args, `向工位 ${wsId} 的 ${slotLabel(args.slot)} 追加消息？\n\n内容：\n${text.slice(0, 1200)}`, '确认发送消息', [
+          { label: '确认发送', description: '发送该追加消息' },
+          { label: '取消', description: '不发送' },
+        ]);
+        if (c.needsConfirmation) return reply(false, CONFIRM_HINT + `向工位 ${wsId} 的 ${slotLabel(args.slot)} 发送追加消息：${text.slice(0, 500)}`);
+        if (!c.ok) return reply(false, c.choice ? '用户已取消发送' : (c.reason || 'skipped'));
+        const r = await workstations.message({ workstationId: wsId, slot: args.slot, text }, { sid });
+        if (!r.sent) return reply(false, '消息发送失败：' + (r.reason || '未知原因'));
+        return reply(true, `已发送给工位 ${wsId} · ${slotLabel(r.slot)} · ${r.role}（task ${r.taskId || ''}）`);
+      }
+      if (action === 'broadcast') {
+        if (!wsId) return reply(false, 'broadcast 需要 workstationId');
+        const text = String(args.text || '').trim();
+        if (!text) return reply(false, 'broadcast 需要 text');
+        const { sid } = captureOrigin(exec?.agent);
+        const c = await gate(args, `向工位 ${wsId} 的所有栏广播？\n\n内容：\n${text.slice(0, 1200)}`, '确认广播', [
+          { label: '确认广播', description: '发送给工位内所有 agent' },
+          { label: '取消', description: '不发送' },
+        ]);
+        if (c.needsConfirmation) return reply(false, CONFIRM_HINT + `向工位 ${wsId} 所有栏广播：${text.slice(0, 500)}`);
+        if (!c.ok) return reply(false, c.choice ? '用户已取消广播' : (c.reason || 'skipped'));
+        const r = await workstations.broadcast({ workstationId: wsId, text }, { sid });
+        const lines = r.results.map((x) => `${slotLabel(x.slot)} · ${x.role}：${x.sent ? '已发送 ' + (x.taskId || '') : '失败：' + x.reason}`);
+        if (!r.sent) return reply(false, (r.partial ? '部分发送成功：\n' : '广播失败：\n') + lines.join('\n'));
+        return reply(true, `已广播给工位 ${wsId}（${r.sentCount} 栏）：\n` + lines.join('\n'));
+      }
+      return reply(false, '未知 action：' + action + '（可用 create/list/templates/close/message/broadcast/summarize）');
+    },
+  };
+
+  return [agentsTool, dispatchTool, readTool, respondTool, tasksTool, serverTool, workstationTool];
 }

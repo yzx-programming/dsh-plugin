@@ -181,14 +181,21 @@ export class HerdrCli {
     return this.run(['agent', 'rename', target, name]);
   }
 
+  // Focus a live agent inside Herdr (does not force the OS window foreground).
+  agentFocus(target) {
+    return this.run(['agent', 'focus', target]);
+  }
+
   // --- panes ---
-  paneSplit({ pane, direction, ratio, cwd, env } = {}) {
+  paneSplit({ pane, direction, ratio, cwd, env, focus = false } = {}) {
     const args = ['pane', 'split'];
     if (pane) args.push('--pane', pane);
     if (direction) args.push('--direction', direction);
     if (ratio != null) args.push('--ratio', String(ratio));
     if (cwd) args.push('--cwd', cwd);
     if (env) for (const [k, v] of Object.entries(env)) args.push('--env', `${k}=${v}`);
+    // 显式传焦点标志：工位与调度是后台开摊，默认不抢用户焦点。
+    args.push(focus === true ? '--focus' : '--no-focus');
     return this.run(args);
   }
 

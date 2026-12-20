@@ -6,9 +6,10 @@
 //   - lib/ledger.js   TaskLedger：任务账本（~/.dsh/herdr/tasks.json）
 //   - lib/watcher.js  Watcher：轮询 agent_status，状态变化回注原会话
 //   - lib/dispatch.js createDispatcher：分派核心（工具与面板共用）
-//   - lib/tools.js    6 个聊天工具（herdr_agents/dispatch/read/respond/tasks/server）
+//   - lib/workstation.js  双栏/多栏工位领域服务（创建/追加消息/广播/收口/关闭）
+//   - lib/tools.js    7 个聊天工具（agents/dispatch/read/respond/tasks/server/workstation）
 //   - lib/api.js      /herdr-orchestrator/api/* 本机 HTTP 路由（浏览器面板用）
-//   - client.js       浏览器半边：Herdr 控制台主面板 + 侧栏入口
+//   - client.js       浏览器半边：Herdr 团队工作台主面板 + 侧栏「Herdr 协作」入口
 //
 // 关键约束：herdr 命名管道在 DSH 沙箱下被拒（error 5），所有 herdr 调用需
 // danger-full-access 会话权限。server 安全：只停止由本插件启动的 server。
@@ -18,6 +19,7 @@ import { ServerManager } from './server.js';
 import { TaskLedger } from './ledger.js';
 import { Watcher } from './watcher.js';
 import { createDispatcher } from './dispatch.js';
+import { createWorkstationService } from './workstation.js';
 import { createTools } from './tools.js';
 import { registerHerdrApi } from './api.js';
 import { registerHerdrCommand } from './command.js';
@@ -122,11 +124,16 @@ export function apply(ctx, config = {}) {
   }
 
   const dispatcher = createDispatcher({ cli, server, ledger, watcher, logger, resolveCwd, preamble: standingInstructions, autoTrust: config.autoTrustWorkspace !== false });
+  const workstations = createWorkstationService({
+    cli, server, ledger, watcher, logger, resolveCwd,
+    preamble: standingInstructions,
+    autoTrust: config.autoTrustWorkspace !== false,
+  });
 
   // 注册聊天工具
   const tools = ctx.get?.('tools');
   if (tools && typeof tools.register === 'function') {
-    const defs = createTools({ ctx, cli, server, ledger, watcher, originAgents, dispatcher, resolveCwd, logger });
+    const defs = createTools({ ctx, cli, server, ledger, watcher, originAgents, dispatcher, workstations, resolveCwd, logger });
     for (const t of defs) {
       ctx.effect(() => tools.register(t), 'herdr: tool ' + t.name);
     }
@@ -140,24 +147,26 @@ export function apply(ctx, config = {}) {
   // 注册浏览器面板 HTTP 路由
   const webServer = ctx.webServer || ctx.get?.('webServer');
   if (webServer && typeof webServer.register === 'function') {
-    ctx.effect(() => registerHerdrApi(webServer, { cli, server, ledger, watcher, dispatcher, logger }), 'herdr: api');
+    ctx.effect(() => registerHerdrApi(webServer, { cli, server, ledger, watcher, dispatcher, workstations, logger }), 'herdr: api');
   } else {
     log('warn', '[herdr] webServer 服务不可用，面板路由未注册');
   }
 
-  // 提示词上下文：让模型知道本机有 Herdr 可分派、该用哪些工具。
+  // 提示词上下文：同步「Herdr 协作」定位、能力边界与人工同步约定。
   // 用 section（已知形状 {name,order,text}）；实时名册由 herdr_agents 工具按需拉取。
   const systemPrompt = ctx.get?.('systemPrompt');
   if (systemPrompt && typeof systemPrompt.section === 'function') {
     const text = [
-      '## Herdr 多 agent 编排',
-      '本机运行着 Herdr（coding agent 终端复用器），你可以把任务分派给其他 agent 并行处理：',
+      '## Herdr 协作',
+      '本机装有「Herdr 协作」插件：你是 Tech Lead，可以带一队由 Herdr（coding agent 终端复用器）管理的 coding agent 在同一个项目中分工。当前版本是「多 Agent 协作开发团队运行时」的底座——已支持一键开隔离团队工位、按角色启动多个 Agent、共享静态 brief、统一分派/追加/汇总；共享团队板、结构化契约与文件所有权、事件自动传播和质量门禁尚未实现。',
+      '当前不要假设团队成员会自动知道彼此的计划或改动：开工前把目标、边界与接口契约写进共同 brief；接口或决策变化时，用 herdr_workstation 的 message 或 broadcast 显式通知受影响成员；收口时用 summarize 收集素材并由你核验，不能把成员自述直接当作完成证据。能先把契约与边界说清楚再并行；说不清时先由主 Agent 收敛问题。',
       '- herdr_agents：只读查看当前 agent 名册（target/kind/状态/cwd），分派前先找目标。',
-      '- herdr_dispatch：分派任务。不带 target 会新建隔离 workspace 并启动 agent；带 target（如 wM:p3）分派到现有 pane。会先请用户确认。',
+      '- herdr_dispatch：分派单任务。不带 target 会新建隔离 workspace 并启动 agent；带 target（如 wM:p3）分派到现有 pane。会先请用户确认。',
+      '- herdr_workstation：开团队工位（默认左前端右后端、同屏双 Claude）；可带共同目标/首条任务、列工位、给某栏发消息、广播、汇总收口素材、关闭。write 操作先请用户确认。',
       '- herdr_read：读取某 agent 终端输出。herdr_respond：经确认后向 agent 发按键/文本（如批准）。',
       '- herdr_tasks：任务账本。herdr_server：server 生命周期。',
       '任务状态变化（完成/等待输入/失败）会自动以 [herdr-event] 回注本会话，据此继续编排。',
-      '注意：Herdr 控制需 danger-full-access 会话权限；不要打扰用户正在使用的 agent，优先新建隔离 workspace。',
+      '注意：Herdr 控制需 danger-full-access 会话权限；不要打扰用户正在使用的 agent，优先新建隔离 workspace。用户要把一个需求交给多角色并行或同屏协作时，优先用 herdr_workstation。',
     ].join('\n');
     try {
       const order = typeof systemPrompt.getSectionOrder === 'function'

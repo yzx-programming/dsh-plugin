@@ -10,10 +10,18 @@
 //   POST /herdr-orchestrator/api/server/start    -> start detached server
 //   POST /herdr-orchestrator/api/server/stop     -> stop plugin-owned server
 //   POST /herdr-orchestrator/api/server/probe    -> probe server state
+//   POST /herdr-orchestrator/api/workstation       -> create a team workstation
+//   POST /herdr-orchestrator/api/workstation/close -> close a workstation's workspace
+//   POST /herdr-orchestrator/api/workstation/message   -> message one pane
+//   POST /herdr-orchestrator/api/workstation/broadcast -> message every pane
+//   POST /herdr-orchestrator/api/workstation/summarize -> read-only closeout material
+//   POST /herdr-orchestrator/api/focus             -> focus an agent inside Herdr
 //
 // Panel actions are user-initiated (button clicks), so the UI is the
 // confirmation; these endpoints do not re-ask. Chat dispatch uses the
 // ask-confirmed tool path instead.
+
+import { loadRecentProjects, loadTeamTemplates } from './teams.js';
 
 const BASE = '/herdr-orchestrator/api';
 const ACTIVE = new Set(['dispatching', 'working', 'blocked']);
@@ -43,7 +51,9 @@ function readBody(req) {
   });
 }
 
-export function registerHerdrApi(webServer, { cli, server, ledger, watcher, dispatcher, logger }) {
+export function registerHerdrApi(webServer, {
+  cli, server, ledger, watcher, dispatcher, workstations, teams, logger,
+}) {
   const log = (level, msg) => { if (logger?.[level]) { try { logger[level](msg); } catch { /* ignore */ } } };
 
   return webServer.register({
@@ -59,7 +69,16 @@ export function registerHerdrApi(webServer, { cli, server, ledger, watcher, disp
           const state = await server.probe();
           let agents = [];
           if (state === 'running') { try { agents = await cli.listAgents(); } catch (e) { log('warn', '[herdr] state list: ' + e.message); } }
-          send(res, 200, { server: server.snapshotState(), agents, tasks: ledger.list({}) });
+          const templates = teams?.templates ? teams.templates() : loadTeamTemplates();
+          const recentProjects = teams?.recent ? teams.recent() : loadRecentProjects();
+          send(res, 200, {
+            server: server.snapshotState(),
+            agents,
+            tasks: ledger.list({}),
+            workstations: workstations?.list ? workstations.list({}) : [],
+            templates,
+            recentProjects,
+          });
           return;
         }
         if (method === 'GET' && route === '/snapshot') {
@@ -114,6 +133,54 @@ export function registerHerdrApi(webServer, { cli, server, ledger, watcher, disp
           if (t) { ledger.transition(t.id, 'working', { approvals: (t.approvals || 0) + 1 }); ledger.appendEvent(t.id, { type: 'responded', keys: body.keys, text: body.text }); }
           watcher.start();
           send(res, 200, { sent: true });
+          return;
+        }
+        if (method === 'POST' && route === '/focus') {
+          const body = await readBody(req);
+          const target = String(body.target || '');
+          if (!target) { send(res, 400, { error: 'target required' }); return; }
+          await cli.agentFocus(target);
+          send(res, 200, { focused: true, target });
+          return;
+        }
+        if (method === 'POST' && route === '/workstation') {
+          const body = await readBody(req);
+          const result = await workstations.create(body, { sid: null });
+          send(res, 200, result);
+          return;
+        }
+        if (method === 'POST' && route === '/workstation/close') {
+          const body = await readBody(req);
+          const id = body.workstationId || body.id;
+          if (!id) { send(res, 400, { error: 'workstationId required' }); return; }
+          send(res, 200, await workstations.close({ workstationId: id }, { sid: null }));
+          return;
+        }
+        if (method === 'POST' && route === '/workstation/message') {
+          const body = await readBody(req);
+          const id = body.workstationId || body.id;
+          if (!id) { send(res, 400, { error: 'workstationId required' }); return; }
+          const result = await workstations.message({
+            workstationId: id, slot: body.slot, text: body.text,
+          }, { sid: null });
+          send(res, 200, result);
+          return;
+        }
+        if (method === 'POST' && route === '/workstation/broadcast') {
+          const body = await readBody(req);
+          const id = body.workstationId || body.id;
+          if (!id) { send(res, 400, { error: 'workstationId required' }); return; }
+          const result = await workstations.broadcast({
+            workstationId: id, text: body.text,
+          }, { sid: null });
+          send(res, 200, result);
+          return;
+        }
+        if (method === 'POST' && route === '/workstation/summarize') {
+          const body = await readBody(req);
+          const id = body.workstationId || body.id;
+          if (!id) { send(res, 400, { error: 'workstationId required' }); return; }
+          send(res, 200, await workstations.summarize({ workstationId: id }));
           return;
         }
         if (method === 'POST' && route === '/server/start') {

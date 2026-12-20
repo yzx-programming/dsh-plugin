@@ -1,8 +1,9 @@
-// TaskLedger — durable JSON record of dispatched herdr tasks.
+// TaskLedger — durable JSON record of dispatched herdr tasks and team workstations.
 //
 // Each task ties a herdr agent pane to the DSH session that dispatched it, so
 // the watcher can route state-change events back to the right conversation.
-// Persisted atomically to ~/.dsh/herdr/tasks.json.
+// Persisted atomically to ~/.dsh/herdr/tasks.json (schema v2 adds `workstations`
+// and optional task links workstationId/slot/role; v1 files load unchanged).
 //
 // status machine:
 //   dispatching -> working | blocked | done | failed | cancelled
@@ -39,6 +40,7 @@ export class TaskLedger {
     this.file = file;
     this.logger = logger || null;
     this.tasks = new Map();
+    this.workstations = new Map();
     this._load();
   }
 
@@ -47,6 +49,9 @@ export class TaskLedger {
       const j = JSON.parse(readFileSync(this.file, 'utf8'));
       for (const t of j.tasks || []) {
         if (t && t.id) this.tasks.set(t.id, t);
+      }
+      for (const w of j.workstations || []) {
+        if (w && w.id) this.workstations.set(w.id, w);
       }
     } catch {
       /* first run or corrupt file: start empty */
@@ -57,14 +62,18 @@ export class TaskLedger {
     try {
       mkdirSync(dirname(this.file), { recursive: true });
       const tmp = this.file + '.tmp';
-      writeFileSync(tmp, JSON.stringify({ version: 1, tasks: [...this.tasks.values()] }, null, 1));
+      writeFileSync(tmp, JSON.stringify({
+        version: 2,
+        tasks: [...this.tasks.values()],
+        workstations: [...this.workstations.values()],
+      }, null, 1));
       renameSync(tmp, this.file);
     } catch (e) {
       if (this.logger?.warn) this.logger.warn('[herdr] ledger save failed: ' + e.message);
     }
   }
 
-  create({ sessionId, target, paneId, workspaceId, kind, title, prompt, cwd }) {
+  create({ sessionId, target, paneId, workspaceId, kind, title, prompt, cwd, workstationId, slot, role }) {
     const id = 't' + now().toString(36) + randomBytes(3).toString('hex');
     const t = {
       id,
@@ -85,6 +94,9 @@ export class TaskLedger {
       approvals: 0,
       events: [],
     };
+    if (workstationId) t.workstationId = workstationId;
+    if (slot) t.slot = slot;
+    if (role) t.role = role;
     this.tasks.set(id, t);
     this._save();
     return t;
@@ -161,5 +173,63 @@ export class TaskLedger {
 
   activeTasks() {
     return [...this.tasks.values()].filter((t) => ACTIVE_STATUSES.has(t.status));
+  }
+
+  // --- workstations (team 工位) ---
+  createWorkstation({
+    sessionId, title, cwd, workspaceId, tabId, panes, template, layout,
+    briefPath, objective,
+  }) {
+    const id = 'ws' + now().toString(36) + randomBytes(4).toString('hex');
+    const w = {
+      id,
+      sessionId: sessionId || null,
+      title: title || '',
+      cwd: cwd || null,
+      workspaceId: workspaceId || null,
+      tabId: tabId || null,
+      panes: Array.isArray(panes) ? panes.map((p) => ({ ...p })) : [],
+      template: template || null,
+      layout: layout || null,
+      briefPath: briefPath || null,
+      objective: objective || '',
+      createdAt: now(),
+      updatedAt: now(),
+      closedAt: null,
+    };
+    this.workstations.set(id, w);
+    this._save();
+    return w;
+  }
+
+  getWorkstation(id) {
+    return this.workstations.get(id) || null;
+  }
+
+  updateWorkstation(id, patch = {}) {
+    const w = this.workstations.get(id);
+    if (!w) return null;
+    Object.assign(w, patch);
+    w.id = id;
+    w.updatedAt = now();
+    this._save();
+    return w;
+  }
+
+  // 关闭只打 closedAt 标记（保留记录与 brief 路径供审计）；默认只列未关闭工位。
+  closeWorkstation(id) {
+    const w = this.workstations.get(id);
+    if (!w) return null;
+    if (!w.closedAt) w.closedAt = now();
+    w.updatedAt = now();
+    this._save();
+    return w;
+  }
+
+  listWorkstations({ sessionId, includeClosed = false } = {}) {
+    let arr = [...this.workstations.values()];
+    if (sessionId) arr = arr.filter((w) => w.sessionId === sessionId);
+    if (!includeClosed) arr = arr.filter((w) => !w.closedAt);
+    return arr.sort((a, b) => b.createdAt - a.createdAt);
   }
 }
