@@ -22,7 +22,7 @@
 - **任务账本**：持久化到 `~/.dsh/herdr/tasks.json`，重启后恢复监控。
 - **Tech Lead 提示**：`systemPrompt.section` 注入「Herdr 协作」定位与工具说明，让主 Agent 知道如何组队、调度、读写团队板与收口；outbox 会写入持久收件箱并自动投递，但接口/决策变更仍需显式 `message`/`broadcast` 说明，不能假设成员只靠收件箱就完成了上下文同步。
 - **`/herdr` 命令**（UI 侧入口）：`list | tasks [active] | dispatch <prompt> [--kind --cwd --title --target] | read <target> | server status|start|stop | help`。人类亲自输入命令即确认。
-- **Herdr 团队工作台面板**：侧栏「Herdr 协作」入口 + 主面板（团队工位表单与卡片、模板/布局选择、草稿记忆、读取/定位/补发/汇总/关闭、server 状态/一键启停、单 agent 分派、agent 名册、任务账本、只读团队板（任务状态/负责人/证据数/写入重叠提示/每个任务的门禁状态与阻断项/收件箱统计与最近投递失败原因）、输出预览、批准按钮）。
+- **Herdr 团队工作台面板**：侧栏「Herdr 协作」入口 + 主面板。默认按「待我处理 → 工位 → 高级信息与工具（折叠）」重排：待办卡只汇总真实需要人动作的事项（阻塞、待验收、门禁阻断、执行失败）并把原因前置，证据按需展开；新建工位表单默认收起，工位卡自适应双列；读取/定位/补发/汇总/关闭等操作在工位卡内，服务控制、单 agent 分派、全局 agent 名册、任务账本与只读团队板诊断收进默认折叠的高级区。仍支持模板/布局选择、草稿记忆、输出预览、批准按钮和只读门禁/收件箱信息。
 - **toolview 任务卡**：`tool.call.toolview` 按工具名渲染全部 9 个 herdr 工具调用为可读任务卡片（含工位创建/追加/汇总、`herdr_board` 的证据门禁/豁免提示与 `herdr_inbox` 收件箱回执）。
 - **server 安全**：只停止由本插件启动的 server（`selfStarted`），绝不杀用户自有 server。
 
@@ -206,6 +206,7 @@ DSH 内也可用 `herdr_inbox`（`list` 只读；`ack`/`replay` 需确认）。�
 - **团队板 P1（2026-12-20）**：`npm test` 全量 **55/55** 通过，覆盖团队板领域（契约校验、任务依赖/状态机、角色权限、决策与证据、冲突检测、brief/收尾渲染、存储锁与原子写）、`herdr-team` 原生团队板 CLI、DSH 侧 `herdr_workstation`/`herdr_board` 工具与装配、工位创建→团队板→关闭联动、HTTP API 与面板数据；并发用例用 4 个独立进程各对同一团队板写 5 次 `decision_add`，结果为 20 条决策、revision=20、编号连续无丢失。实现与验证记录见任务目录 `E:\Desktop\Shared AI\dsh-workspace\dsh插件开发\20261220\004-P1实施计划\`。
 - **团队板 P2/P3（2026-12-20）**：`npm test` 全量 **85/85** 通过（约 22s），覆盖收件箱状态机/租约/确认/重投/幂等/合并窗口/close 后停投、证据门禁各阻断项与显式豁免、`herdr_inbox` 工具与 CLI、API/面板数据与 toolview 卡片渲染。真实面板冒烟用临时只读夹具（不建 workspace、不启 agent）在 `127.0.0.1:55649` 实测「Herdr 团队工作台」显示收件箱统计（临时板无真实 pane/Lead 来源，17+ 次投递均按预期进入失败重试并保留原因）以及 `ready/waived/blocked/missing_evidence` 四种门禁状态；冒烟后临时板已 close 并删除，脚本和记录在 `E:\Desktop\Shared AI\dsh-workspace\dsh插件开发\20261220\006-团队板卡片与提醒方案\smoke-fixture.mjs`。本轮只做确定性/冒烟验证，未进行真实 blocked 长跑，也未触发 mock 之外的副作用。
 - **四宫格与 Codex/Qwen 适配（2026-12-20，晚）**：`npm test` 全量 **92/92** 通过（约 27s），新增 `four-grid` 布局、`overrides` 与 Codex 项目信任/启动参数、Pane 启动回退和 Codex 自动 Enter 的确定性测试。真实冒烟：Qwen 新工位 `startAgentWithRetry` 42.4s 就绪→`cli.prompt` pane 回退→spinner→`QWEN_START_OK`；Codex 新工位 `startAgentWithRetry` 13.8s 就绪→自动提交→`CODEX_ADAPTER_OK`；Codex 长任务观察 Herdr 状态 working 约 23s 后 idle 并出现 `CODEX_LONG_OK`。探测用工作区均已关闭，脚本与日志留在 `E:\Desktop\Shared AI\dsh-workspace\dsh插件开发\20261220\008-协作体验共创\`（`.qwen-*`、`.codex-*`）。**未做到**：没有用真实四个 agent 同时长跑四宫格；Codex/Qwen 的 TUI 首启提示文案随版本可能变化，若超时应看该 pane 实际屏幕。
+- **协作页可读性与操作区优化（2026-12-21）**：`npm test` 全量 **99/99** 通过；新增分组重排、待办卡、证据按需展开、可读标题与顶部避让的实现与测试。真实 DSH GUI（Chromium 1280×800，`127.0.0.1:55649`）重载后验证：页头位于 y58–85，避让 `dsh-plugin-dock` 顶栏；待我处理 4 张门禁阻断卡前置，旧脏数据标题显示为 `T-001 · 红队挑刺者` 且悬浮可看完整原文；工位卡双列（两列各 469px），高级区默认折叠，新建工位表单默认仅 2 个输入；点「查看证据」后按需出现证据、再点可收起。脚本、截图与 JSON 记录在 `E:\Desktop\Shared AI\dsh-workspace\dsh插件开发\20261220\009-工位可读性与操作区优化\`。本轮为只读展示与页面交互验证，未创建/关闭工位或发送消息。
 
 ## 设计决策
 

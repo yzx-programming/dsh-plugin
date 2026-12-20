@@ -154,7 +154,25 @@ export function registerHerdrApi(webServer, {
           const body = await readBody(req);
           const target = String(body.target || '');
           if (!target) { send(res, 400, { error: 'target required' }); return; }
-          if (Array.isArray(body.keys)) await cli.sendKeys(target, body.keys.map(String));
+          if (Array.isArray(body.keys)) {
+            const keys = body.keys.map(String);
+            // 「批准回车」只对真正停在 blocked 的 Agent 生效。先读实时名册再发键，
+            // 避免界面状态滞后时把普通输入/工作中断误当成批准，也不替用户选项。
+            if (keys.some((k) => /^enter$/i.test(k.trim()))) {
+              let agents;
+              try { agents = await cli.listAgents(); }
+              catch (e) { send(res, 503, { error: '暂时无法读取 Agent 状态，未发送批准：' + (e && e.message), code: 'AGENT_STATUS_UNAVAILABLE' }); return; }
+              const hit = (agents || []).find((a) => a && (a.pane_id === target || a.target === target));
+              if (!hit || hit.agent_status !== 'blocked') {
+                send(res, 409, {
+                  error: hit ? '仅等待输入（blocked）的 Agent 可以批准回车，当前状态：' + (hit.agent_status || 'unknown') : '名册中找不到该 Agent，无法确认它正在等待输入，未发送批准',
+                  code: 'AGENT_NOT_BLOCKED', agentStatus: hit ? (hit.agent_status || 'unknown') : 'missing',
+                });
+                return;
+              }
+            }
+            await cli.sendKeys(target, keys);
+          }
           else if (body.text != null) await cli.prompt(target, String(body.text));
           else { send(res, 400, { error: 'keys or text required' }); return; }
           const t = ledger.findByTarget(target);
